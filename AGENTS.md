@@ -36,16 +36,20 @@ Supply `HONUA_GITHUB_PACKAGES_USER` and `HONUA_GITHUB_PACKAGES_TOKEN` privately 
 package-read access; never print or commit the token.
 
 `scripts/validate-local.sh` uses a temporary NuGet config built from those
-vars and removes it on exit; without them it falls back to existing credentials
+vars; its cleanup tracking currently runs in a subshell, so removal on exit is
+not reliable. Prefer existing credentials in an isolated build-host environment;
+without the vars it falls back to existing credentials
 configured for the `github-honua` source.
 
 ## Commands
 
-Full local validation baseline (restore, build, test, smoke, format, embed
-build/tests):
+Validation script (restore, build, test, smoke, embed build/tests):
+The default format stage still names the removed `Honua.Mobile.Field` project;
+use `--skip-format` until that script is corrected. Run .NET work only through
+the approved build-host shims.
 
 ```bash
-scripts/validate-local.sh
+scripts/validate-local.sh --skip-format
 # options: --configuration <name> --skip-dotnet --skip-format --skip-npm --skip-npm-ci
 ```
 
