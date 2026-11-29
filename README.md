@@ -140,6 +140,7 @@ GeoPackage-backed offline storage with queue-based sync:
 - **Conflict resolution** -- ClientWins, ServerWins, or ManualReview strategies
 - **Background sync** -- connectivity-aware with periodic timer and semaphore gating
 - **Map area download** -- offline basemap packages with path traversal protection
+- **SQLite XYZ tile storage** -- app-managed raster tiles by source and coordinate, available after restart without network access
 - **Delta sync** -- replica-based incremental downloads with cursor persistence
 - **Cache governance** -- per-layer TTL eviction and R-tree-backed bbox lookups for replicated features
 

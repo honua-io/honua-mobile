@@ -169,7 +169,7 @@ public static class MauiProgram
                             Source = new SourceDescriptor
                             {
                                 Id = "mobile-offline-field-sites",
-                                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                                Protocol = FeatureProtocolIds.Grpc,
                                 Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
                             },
                             Where = "1=1",

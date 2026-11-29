@@ -89,7 +89,7 @@ var manifest = new OfflinePackageManifest
             Source = new SourceDescriptor
             {
                 Id = "mobile-offline-field-sites",
-                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                Protocol = FeatureProtocolIds.Grpc,
                 Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
             },
             Where = "1=1",
@@ -103,7 +103,7 @@ var manifest = new OfflinePackageManifest
             Source = new SourceDescriptor
             {
                 Id = "mobile-offline-work-zones",
-                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                Protocol = FeatureProtocolIds.Grpc,
                 Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68920 },
             },
             Where = "1=1",
@@ -153,6 +153,40 @@ builder.Services
 The adapter partitions cached features and queued edits by SDK package ID and source ID, so multiple offline packages can safely include the same source without overwriting feature rows or claiming each other's pending edits.
 
 `AddHonuaGeoPackageOfflineSync(...)` remains available as lower-level mobile runtime plumbing for existing apps that already use the mobile-owned sync engine and uploader. New apps should prefer `AddHonuaSdkGeoPackageOfflineSync(...)` so portable package manifests, feature query/edit clients, journal, checkpoint, sync state, and `Honua.Sdk.Offline.OfflineSyncEngine` stay aligned with `honua-sdk-dotnet`, while this repo continues to own GeoPackage/SQLite storage, native file placement, connectivity, background scheduling, and permissions.
+
+## Store raster basemap tiles for offline rendering
+
+Use `SqliteXyzTileStore` when the app downloads or imports individual raster
+tiles. Configure the [native SQLite provider](../getting-started/installation.md#select-one-sqlite-provider)
+before opening the store. Choose an app-private path and a stable, non-secret
+source identifier for each provider, style, or other variant with different tile
+bytes. The following example opens a plaintext cache for public tiles.
+
+```csharp
+using Honua.Mobile.Offline.MapAreas;
+
+var store = await SqliteXyzTileStore.OpenAsync(
+    Path.Combine(FileSystem.Current.AppDataDirectory, "basemaps", "tiles.sqlite"),
+    cancellationToken);
+await store.WriteAsync("streets-v1", zoom, x, y, downloadedTileBytes, cancellationToken);
+var tileBytes = await store.ReadAsync("streets-v1", zoom, x, y, cancellationToken);
+```
+
+For private tiles, use `OpenEncryptedAsync(databasePath, encryptionKey, cancellationToken)`
+with the app-managed key from secure storage and the SQLCipher provider. Choose
+a separate file from the public cache and scope it to the account when access
+varies by account. Reopen it with the same key. Keyed open fails if SQLCipher
+is unavailable, the key is wrong, or the path points to an existing plaintext
+cache. To move an existing cache to encrypted storage, import eligible tiles
+into a new encrypted file and retire the old file through the app's cache
+lifecycle.
+
+Use top-left-origin XYZ coordinates. Reopen the same path after restart to read
+the saved tiles. A missing tile returns `null`, and reads use only the local
+database. The app handles tile decoding, download policy, and any import from
+its existing cache. Run bulk work off the UI thread. Use `ClearSourceAsync` to
+remove tiles for one source. Before removing the database file and any SQLite
+sidecar files, stop all store operations and other users of the database.
 
 ## Cache Policy And Spatial Indexing
 
