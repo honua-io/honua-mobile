@@ -8,6 +8,12 @@ namespace Honua.Mobile.Sdk;
 
 public sealed partial class HonuaMobileClient
 {
+    internal bool CanReplayKeyedGrpcEdits =>
+        _options.SupportsDurableGrpcEditReceipts &&
+        _canUseGrpcEndpoint &&
+        _options.Timeout > TimeSpan.Zero &&
+        _options.Timeout <= TimeSpan.FromMinutes(5);
+
     internal HonuaGrpcClient GetGrpcClient()
     {
         if (Volatile.Read(ref _disposed) != 0)

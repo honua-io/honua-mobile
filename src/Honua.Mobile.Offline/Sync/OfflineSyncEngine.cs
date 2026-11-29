@@ -60,8 +60,11 @@ public sealed class OfflineSyncEngine : IOfflineSyncRunner
 
                     if (operation.AttemptCount >= _options.MaxAttempts)
                     {
-                        await _store.MarkFailedAsync(operation.OperationId, "max attempts reached", retryable: false, ct).ConfigureAwait(false);
-                        failures.Add(new SyncFailure(operation.OperationId, "max attempts reached"));
+                        var exhaustedReason = operation.FirstGeoGrpcAttemptAtUtc.HasValue
+                            ? "Geo gRPC confirmation attempts exhausted. Review the server before requeuing. The add may already have been applied."
+                            : "max attempts reached";
+                        await _store.MarkFailedAsync(operation.OperationId, exhaustedReason, retryable: false, ct).ConfigureAwait(false);
+                        failures.Add(new SyncFailure(operation.OperationId, exhaustedReason));
                         continue;
                     }
 

@@ -511,3 +511,27 @@ Custom stores and decorators that do not override `MarkUploadedAsync` keep
 working: the default implementation calls `MarkSucceededAsync` and does not
 retain server IDs. Forward `MarkUploadedAsync` and `GetUploadAcknowledgementAsync`
 to retain them.
+
+### Geo gRPC replay for queued adds
+
+For the mobile GeoPackage queue and mobile uploader, deployments with durable
+Geo gRPC edit receipts can set
+`GeoPackageSyncStoreOptions.QueueFeatureServerAddsForGeoGrpc` and
+`HonuaMobileClientOptions.SupportsDurableGrpcEditReceipts` to `true`.
+This requires a Honua Server deployment that honors Geo gRPC edit idempotency
+keys, persists receipts for at least 24 hours, and keeps replay on the same
+endpoint, database, tenant, and authenticated actor. Use an RPC timeout of five
+minutes or less and keep client and server clocks synchronized.
+
+Eligible new ordinary FeatureServer adds then persist a `geogrpc` protocol marker when
+enqueued. Supply scalar JSON attributes and geometry in the layer coordinate
+system with the `spatialReference` member omitted. Adds carrying an explicit
+geometry spatial reference continue over HTTP. Previously queued
+FeatureServer edits use their original HTTP transport. Updates, deletes, and
+the SDK-owned offline journal keep their existing transport behavior.
+
+The queue records its first possible dispatch time before network I/O. An add
+captured while offline can wait for connectivity before this window starts.
+If confirmation is lost, retries use the original key over Geo gRPC for up to
+23 hours from that timestamp. After the window or when confirmation cannot be
+recovered, check the server for the edit before manually requeuing.

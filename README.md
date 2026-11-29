@@ -142,6 +142,12 @@ GeoPackage-backed offline storage with queue-based sync:
 
 The opt-in .NET 11 assigned-work adapter caches a worker’s assignments and pinned form versions in the encrypted store. A worker can queue a transition or completion offline and recover its receipt after reconnecting. Building this adapter requires a version of `Honua.Sdk.Field` that includes `WorkTaskClient`. [Offline assigned work](docs/offline-assigned-work.md)
 
+With the mobile queue and uploader, you can opt in to Geo gRPC for eligible new
+FeatureServer adds on servers with durable edit receipts. Set
+`SupportsDurableGrpcEditReceipts` on the options passed to `AddHonuaMobileSdk`
+and `QueueFeatureServerAddsForGeoGrpc` on the store options passed to
+`AddHonuaGeoPackageOfflineSync`.
+
 See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 [encrypted offline storage](docs/guides/encrypted-offline-storage.md).
 

@@ -7,8 +7,10 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Honua.Mobile.Offline;
+using Honua.Mobile.Offline.Sync;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
 using Microsoft.Data.Sqlite;
@@ -113,6 +115,7 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     priority INTEGER NOT NULL,
     created_at_utc TEXT NOT NULL,
     claimed_at_utc TEXT,
+    first_geogrpc_attempt_at_utc TEXT,
     attempt_count INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
@@ -218,6 +221,7 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
         await InitializeUploadResultsAsync(connection, ct).ConfigureAwait(false);
 
         await EnsureColumnExistsAsync(connection, "honua_sync_queue", "claimed_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await EnsureColumnExistsAsync(connection, "honua_sync_queue", "first_geogrpc_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
         await EnsureColumnExistsAsync(
             connection,
             "honua_scene_packages",
@@ -251,7 +255,7 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
         }
     }
 
-    private static async Task EnqueueCoreAsync(SqliteConnection connection, OfflineEditOperation operation, CancellationToken ct)
+    private async Task EnqueueCoreAsync(SqliteConnection connection, OfflineEditOperation operation, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         await RejectAcknowledgedOperationAsync(connection, operation.OperationId, ct).ConfigureAwait(false);
@@ -268,19 +272,71 @@ ON CONFLICT(operation_id) DO UPDATE SET
   claimed_at_utc = NULL,
   attempt_count = excluded.attempt_count,
   status = 'pending',
-  last_error = NULL;
+  last_error = NULL
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(honua_sync_queue.payload_json) THEN honua_sync_queue.payload_json ELSE '{}' END)
+    WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+)
+AND NOT EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(excluded.payload_json) THEN excluded.payload_json ELSE '{}' END)
+    WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+);
 ";
 
         command.Parameters.AddWithValue("$operation_id", operation.OperationId);
         command.Parameters.AddWithValue("$layer_key", operation.LayerKey);
         command.Parameters.AddWithValue("$target_collection", operation.TargetCollection);
         command.Parameters.AddWithValue("$operation_type", operation.OperationType.ToString().ToLowerInvariant());
-        command.Parameters.AddWithValue("$payload_json", operation.PayloadJson);
+        command.Parameters.AddWithValue("$payload_json", SelectEnqueuePayload(operation));
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
 
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
+        {
+            throw new InvalidOperationException("A queued operation cannot be replaced when either payload uses geogrpc.");
+        }
+    }
+
+    private string SelectEnqueuePayload(OfflineEditOperation operation)
+    {
+        if (!_options.QueueFeatureServerAddsForGeoGrpc || operation.OperationType != OfflineOperationType.Add ||
+            !HonuaApiOfflineOperationUploader.CanQueueGeoGrpcAdd(operation.PayloadJson))
+        {
+            return operation.PayloadJson;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(operation.PayloadJson) is not JsonObject payload ||
+                payload.Any(pair => string.Equals(pair.Key, "packageId", StringComparison.OrdinalIgnoreCase)))
+            {
+                return operation.PayloadJson;
+            }
+
+            var protocols = payload.Where(pair => string.Equals(pair.Key, "protocol", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (protocols.Length > 1)
+            {
+                return operation.PayloadJson;
+            }
+
+            var protocol = protocols.SingleOrDefault();
+            var protocolName = (protocol.Value as JsonValue)?.TryGetValue<string>(out var name) == true ? name : null;
+            if (protocol.Key is null || string.Equals(protocolName, "featureserver", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(protocolName, "esri", StringComparison.OrdinalIgnoreCase))
+            {
+                payload[protocol.Key ?? "protocol"] = "geogrpc";
+                return payload.ToJsonString();
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            // Preserve malformed payloads for the uploader's existing failure handling.
+        }
+
+        return operation.PayloadJson;
     }
 
     /// <inheritdoc />
@@ -335,7 +391,14 @@ ON CONFLICT(operation_id) DO UPDATE SET
                 claimCommand.CommandText = $@"
 UPDATE honua_sync_queue
 SET status = 'in_progress',
-    claimed_at_utc = $claimed_at_utc
+    claimed_at_utc = $claimed_at_utc,
+    first_geogrpc_attempt_at_utc = CASE
+        WHEN first_geogrpc_attempt_at_utc IS NOT NULL THEN first_geogrpc_attempt_at_utc
+        WHEN EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{{}}' END)
+            WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+        ) THEN $claimed_at_utc
+    END
 WHERE status IN ('pending', 'retry', 'in_progress')
   AND operation_id IN ({idParameters});
 ";
@@ -349,7 +412,7 @@ WHERE status IN ('pending', 'retry', 'in_progress')
             {
                 var idParameters = AddOperationIdParameters(command, claimedOperationIds);
                 command.CommandText = $@"
-SELECT operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, attempt_count
+SELECT operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, attempt_count, first_geogrpc_attempt_at_utc
 FROM honua_sync_queue
 WHERE operation_id IN ({idParameters})
 ORDER BY priority ASC, created_at_utc ASC;
@@ -2075,6 +2138,9 @@ LIMIT $limit;
             Priority = reader.GetInt32(5),
             CreatedAtUtc = createdAt,
             AttemptCount = reader.GetInt32(7),
+            FirstGeoGrpcAttemptAtUtc = reader.IsDBNull(8)
+                ? null
+                : DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
         };
     }
 
