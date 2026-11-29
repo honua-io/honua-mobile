@@ -160,7 +160,7 @@ Use `SqliteXyzTileStore` when the app downloads or imports individual raster
 tiles. Configure the [native SQLite provider](../getting-started/installation.md#select-one-sqlite-provider)
 before opening the store. Choose an app-private path and a stable, non-secret
 source identifier for each provider, style, or other variant with different tile
-bytes. Use a separate database per account if access rules differ by account.
+bytes. The following example opens a plaintext cache for public tiles.
 
 ```csharp
 using Honua.Mobile.Offline.MapAreas;
@@ -171,6 +171,15 @@ var store = await SqliteXyzTileStore.OpenAsync(
 await store.WriteAsync("streets-v1", zoom, x, y, downloadedTileBytes, cancellationToken);
 var tileBytes = await store.ReadAsync("streets-v1", zoom, x, y, cancellationToken);
 ```
+
+For private tiles, use `OpenEncryptedAsync(databasePath, encryptionKey, cancellationToken)`
+with the app-managed key from secure storage and the SQLCipher provider. Choose
+a separate file from the public cache and scope it to the account when access
+varies by account. Reopen it with the same key. Keyed open fails if SQLCipher
+is unavailable, the key is wrong, or the path points to an existing plaintext
+cache. To move an existing cache to encrypted storage, import eligible tiles
+into a new encrypted file and retire the old file through the app's cache
+lifecycle.
 
 Use top-left-origin XYZ coordinates. Reopen the same path after restart to read
 the saved tiles. A missing tile returns `null`, and reads use only the local

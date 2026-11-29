@@ -1,7 +1,9 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Text;
 using Honua.Mobile.Offline.MapAreas;
+using Microsoft.Data.Sqlite;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -55,6 +57,59 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             store.WriteAsync("streets", 0, 0, 0, [2], new CancellationToken(canceled: true)));
         Assert.Equal(new byte[] { 1 }, await store.ReadAsync("streets", 0, 0, 0));
+    }
+
+    [Fact]
+    public async Task PrivateTilePersistsAcrossReopenAsEncryptedBytes()
+    {
+        const string tile = "private-raster-tile-bytes";
+        const string key = "app; managed \"test\" key";
+        var store = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
+        await store.WriteAsync("private", 1, 1, 0, Encoding.UTF8.GetBytes(tile));
+
+        var reopened = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
+        Assert.Equal(Encoding.UTF8.GetBytes(tile), await reopened.ReadAsync("private", 1, 1, 0));
+
+        var bytes = await File.ReadAllBytesAsync(DatabasePath);
+        Assert.False(bytes.AsSpan().StartsWith("SQLite format 3"u8));
+        Assert.DoesNotContain(tile, Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WrongOrMissingKeyLeavesEncryptedTilesIntact()
+    {
+        const string key = "original-key";
+        var store = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
+        await store.WriteAsync("private", 0, 0, 0, [7]);
+
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, "wrong-key"));
+        await Assert.ThrowsAsync<SqliteException>(() => SqliteXyzTileStore.OpenAsync(DatabasePath));
+
+        var reopened = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
+        Assert.Equal(new byte[] { 7 }, await reopened.ReadAsync("private", 0, 0, 0));
+    }
+
+    [Fact]
+    public async Task EncryptedOpenRefusesAnExistingPlaintextTileCache()
+    {
+        var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        await store.WriteAsync("public", 0, 0, 0, [9]);
+
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, "new-key"));
+
+        var reopened = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        Assert.Equal(new byte[] { 9 }, await reopened.ReadAsync("public", 0, 0, 0));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task EmptyEncryptionKeyCreatesNoFiles(string key)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key));
+        Assert.False(Directory.Exists(_root));
     }
 
     [Theory]

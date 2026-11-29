@@ -20,15 +20,44 @@ public sealed class SqliteXyzTileStore
     /// Configure the application's native SQLite provider before opening the store.
     /// Connections are scoped to individual calls and can be used from independent workers.
     /// </summary>
-    public static async Task<SqliteXyzTileStore> OpenAsync(string databasePath, CancellationToken ct = default)
+    public static Task<SqliteXyzTileStore> OpenAsync(string databasePath, CancellationToken ct = default) =>
+        OpenCoreAsync(databasePath, null, ct);
+
+    /// <summary>
+    /// Opens or creates a store encrypted by the app's registered SQLCipher provider.
+    /// Supply the same app-managed key on every reopen. Use a different path for a plaintext cache.
+    /// </summary>
+    public static Task<SqliteXyzTileStore> OpenEncryptedAsync(
+        string databasePath, string encryptionKey, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(encryptionKey);
+        return OpenCoreAsync(databasePath, encryptionKey, ct);
+    }
+
+    private static async Task<SqliteXyzTileStore> OpenCoreAsync(
+        string databasePath, string? encryptionKey, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ct.ThrowIfCancellationRequested();
         var fullPath = Path.GetFullPath(databasePath);
+        if (encryptionKey is not null)
+        {
+            // Probe before creating any on-disk state. Ordinary SQLite silently ignores PRAGMA key.
+            await using var probe = new SqliteConnection("Data Source=:memory:;Pooling=False");
+            await probe.OpenAsync(ct).ConfigureAwait(false);
+            await using var cipherCommand = probe.CreateCommand();
+            cipherCommand.CommandText = "PRAGMA cipher_version;";
+            if (await cipherCommand.ExecuteScalarAsync(ct).ConfigureAwait(false) is not string { Length: > 0 })
+            {
+                throw new InvalidOperationException("Encrypted offline storage requires a SQLCipher-capable native provider.");
+            }
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         var store = new SqliteXyzTileStore(new SqliteConnectionStringBuilder
         {
             DataSource = fullPath,
+            Password = encryptionKey ?? string.Empty,
             Pooling = false,
         }.ToString());
 
