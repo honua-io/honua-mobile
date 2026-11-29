@@ -31,14 +31,21 @@ public static class MauiProgram
                 BaseUri = new Uri("https://api.honua.io"),
             })
             .AddHonuaMobileFieldCollection()
+#if HONUA_NATIVE_REPLICA_SDK
+            .AddHonuaNativeGeoPackageOfflineSync(
+#else
             .AddHonuaSdkGeoPackageOfflineSync(
+#endif
                 new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = offlineDb,
                     DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
                 },
                 CreateCloudDemoOfflineManifest(),
-                new SdkOfflineSyncEngineOptions
+#if HONUA_NATIVE_REPLICA_SDK
+                accountScope: "demo-anonymous",
+#endif
+                syncOptions: new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = 50,
                     ConflictStrategy = OfflineConflictStrategy.ManualReview,
@@ -71,7 +78,7 @@ public static class MauiProgram
                     Source = new SourceDescriptor
                     {
                         Id = "mobile-offline-field-sites",
-                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Protocol = FeatureProtocolIds.Grpc,
                         Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
                     },
                     Where = "1=1",
@@ -97,7 +104,7 @@ public static class MauiProgram
                     Source = new SourceDescriptor
                     {
                         Id = "mobile-offline-work-zones",
-                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Protocol = FeatureProtocolIds.Grpc,
                         Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68920 },
                     },
                     Where = "1=1",

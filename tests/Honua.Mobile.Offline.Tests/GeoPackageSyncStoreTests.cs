@@ -1,6 +1,9 @@
 using System.Globalization;
+using Grpc.Core;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Offline.Sync;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Grpc;
 using Microsoft.Data.Sqlite;
 
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
@@ -82,6 +85,249 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         var claimed = Assert.Single(await store.GetPendingAsync(1));
         Assert.Equal(operation.PayloadJson, claimed.PayloadJson);
         Assert.Null(claimed.FirstGeoGrpcAttemptAtUtc);
+    }
+
+#if HONUA_NATIVE_REPLICA_SDK
+    [Fact]
+    public async Task NativeReplicaDownload_IndexesByWireIdAndPreservesIndependentAttributesAfterRestart()
+    {
+        const string layer = "assets";
+        const string globalId = "e8c4a8d3-b387-40a2-a826-03b741308f95";
+        var source = new Honua.Sdk.Offline.Abstractions.OfflineSourceDescriptor
+        {
+            SourceId = layer,
+            Source = new SourceDescriptor { Id = layer, Protocol = FeatureProtocolIds.Grpc, Locator = new SourceLocator { ServiceId = "demo", LayerId = 1 } },
+            OutFields = ["OBJECTID"],
+        };
+        var page = NativeSdkOfflineSyncRunner.ToCachePage(source, new Honua.Sdk.Grpc.Models.DownloadReplicaPageResponse
+        {
+            Checkpoint = "baseline",
+            Upserts = [new Honua.Sdk.Grpc.Models.Feature
+            {
+                Id = 42,
+                GlobalId = globalId,
+                Attributes = new Dictionary<string, object?> { ["OBJECTID"] = "survey-42", ["ignored"] = true },
+            }],
+        });
+        await NativeReplicaDownload.RunAsync(CreateStore(), "account", "demo", 1, layer, (_, _, _) => Task.FromResult(page), default);
+
+        var reopened = CreateStore();
+        using var json = System.Text.Json.JsonDocument.Parse(Assert.Single(await reopened.GetFeaturesAsync(layer)));
+        Assert.Equal(globalId, json.RootElement.GetProperty("globalId").GetString());
+        var attribute = Assert.Single(json.RootElement.GetProperty("attributes").EnumerateObject());
+        Assert.Equal("OBJECTID", attribute.Name);
+        Assert.Equal("survey-42", attribute.Value.GetString());
+        await NativeReplicaDownload.RunAsync(reopened, "account", "demo", 1, layer, (checkpoint, token, _) =>
+        {
+            Assert.Equal("baseline", checkpoint);
+            Assert.Null(token);
+            return Task.FromResult(new NativeReplicaCachePage([], [42], null, "delta"));
+        }, default);
+        Assert.Empty(await reopened.GetFeaturesAsync(layer));
+    }
+#endif
+
+    [Fact]
+    public async Task NativeReplicaBaseline_StagesAcrossRestartAndReplacesCacheOnTerminalPage()
+    {
+        const string scope = "native-replica:v1:source";
+        const string layer = "assets";
+        const string old = """{"attributes":{"OBJECTID":1}}""";
+        const string first = """{"attributes":{"OBJECTID":2}}""";
+        const string second = """{"attributes":{"OBJECTID":3}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAsync(layer, old);
+        await store.UpsertFeatureAsync("another-service", old);
+
+        var cursor = await store.GetNativeReplicaCursorAsync(scope, default);
+        var continuation = new NativeReplicaCursor(null, "page-2");
+        await store.CommitNativeReplicaPageAsync(scope, layer, cursor, continuation, [first], [], default);
+
+        var reopened = CreateStore();
+        Assert.Equal([old], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(continuation, await reopened.GetNativeReplicaCursorAsync(scope, default));
+        var checkpoint = new NativeReplicaCursor("checkpoint-1", null);
+        await reopened.CommitNativeReplicaPageAsync(scope, layer, continuation, checkpoint, [second], [], default);
+        var actual = await reopened.GetFeaturesAsync(layer);
+        Assert.Equal(2, actual.Count);
+        Assert.Contains(first, actual);
+        Assert.Contains(second, actual);
+        Assert.Equal([old], await reopened.GetFeaturesAsync("another-service"));
+        Assert.Equal(checkpoint, await reopened.GetNativeReplicaCursorAsync(scope, default));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            reopened.CommitNativeReplicaPageAsync(scope, layer, continuation, checkpoint, [old], [], default));
+    }
+
+    [Fact]
+    public async Task NativeReplicaDownload_ResumeUsesOnlyContinuationAndSeparatesSource()
+    {
+        var store = CreateStore();
+        const string first = """{"attributes":{"OBJECTID":1}}""";
+        const string second = """{"attributes":{"OBJECTID":2}}""";
+        await Assert.ThrowsAsync<IOException>(() =>
+            NativeReplicaDownload.RunAsync(store, "https://example.test", "service", 1, "assets",
+                (checkpoint, token, _) =>
+                {
+                    Assert.Null(checkpoint);
+                    if (token is null)
+                    {
+                        return Task.FromResult(new NativeReplicaCachePage([first], [], "resume", null));
+                    }
+
+                    Assert.Equal("resume", token);
+                    throw new IOException("simulated lost connection");
+                }, default));
+
+        var reopened = CreateStore();
+        await NativeReplicaDownload.RunAsync(reopened, "https://example.test", "service", 1, "assets",
+            (checkpoint, token, _) =>
+            {
+                Assert.Null(checkpoint);
+                Assert.Equal("resume", token);
+                return Task.FromResult(new NativeReplicaCachePage([second], [], null, "complete"));
+            }, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            NativeReplicaDownload.RunAsync(reopened, "https://example.test", "other-service", 1, "assets",
+                (checkpoint, token, _) =>
+                {
+                    Assert.Null(checkpoint);
+                    Assert.Null(token);
+                    return Task.FromResult(new NativeReplicaCachePage([], [], null, "other"));
+                }, default));
+        Assert.Equal(2, (await reopened.GetFeaturesAsync("assets")).Count);
+    }
+
+    [Fact]
+    public async Task NativeReplicaDownload_ExpiredPageReplacesStagingOnlyOnceAndResumesAfterRestart()
+    {
+        const string stale = """{"attributes":{"OBJECTID":1}}""";
+        const string fresh = """{"attributes":{"OBJECTID":2}}""";
+        const string visible = """{"attributes":{"OBJECTID":3}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAsync("assets", visible);
+        Task Run(Func<string?, string?, CancellationToken, Task<NativeReplicaCachePage>> read) =>
+            NativeReplicaDownload.RunAsync(CreateStore(), "account", "demo", 1, "assets", read, default);
+
+        await Assert.ThrowsAsync<IOException>(() => Run((_, token, _) => token is null
+            ? Task.FromResult(new NativeReplicaCachePage([stale], [], "expired", null))
+            : throw new IOException("connection lost")));
+        var requests = new List<string?>();
+        await Assert.ThrowsAsync<HonuaGrpcException>(() => Run((checkpoint, token, _) =>
+        {
+            Assert.Null(checkpoint);
+            requests.Add(token);
+            return token is null
+                ? Task.FromResult(new NativeReplicaCachePage([fresh], [], "replacement", null))
+                : throw new HonuaGrpcException(StatusCode.InvalidArgument, "expired continuation");
+        }));
+        Assert.Equal(["expired", null, "replacement"], requests);
+        Assert.Equal([visible], await store.GetFeaturesAsync("assets"));
+
+        await Run((checkpoint, token, _) =>
+        {
+            Assert.Null(checkpoint);
+            Assert.Equal("replacement", token);
+            return Task.FromResult(new NativeReplicaCachePage([], [], null, "complete"));
+        });
+        Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task NativeReplicaDownload_ExpiredCheckpointKeepsQueueAndCacheUntilNewBaselineSucceeds()
+    {
+        const string old = """{"attributes":{"OBJECTID":1}}""";
+        const string fresh = """{"attributes":{"OBJECTID":2}}""";
+        var store = CreateStore();
+        Task Run(Func<string?, string?, CancellationToken, Task<NativeReplicaCachePage>> read) =>
+            NativeReplicaDownload.RunAsync(CreateStore(), "account", "demo", 1, "assets", read, default);
+
+        await Run((_, _, _) => Task.FromResult(new NativeReplicaCachePage([old], [], null, "old-checkpoint")));
+        var operation = new OfflineEditOperation
+        {
+            LayerKey = "assets",
+            TargetCollection = "assets",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = old,
+        };
+        await store.EnqueueAsync(operation);
+        await Assert.ThrowsAsync<HonuaGrpcException>(() => Run((checkpoint, _, _) =>
+        {
+            Assert.Equal("old-checkpoint", checkpoint);
+            throw new HonuaGrpcException(StatusCode.Unauthenticated, "sign in");
+        }));
+        var requests = new List<string?>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run((checkpoint, token, _) =>
+        {
+            requests.Add(checkpoint ?? token);
+            if (checkpoint is not null)
+            {
+                throw new HonuaGrpcException(StatusCode.FailedPrecondition, "expired checkpoint");
+            }
+            return Task.FromResult(token is null
+                ? new NativeReplicaCachePage([fresh], [], "second", null)
+                : new NativeReplicaCachePage([], [], null, "new-checkpoint"));
+        }));
+        Assert.Equal(["old-checkpoint", null, "second"], requests);
+        Assert.Equal([old], await store.GetFeaturesAsync("assets"));
+        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        await store.MarkSucceededAsync(operation.OperationId);
+        await Run((checkpoint, token, _) =>
+        {
+            Assert.Null(checkpoint);
+            Assert.Equal("second", token);
+            return Task.FromResult(new NativeReplicaCachePage([], [], null, "new-checkpoint"));
+        });
+        Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
+        await Run((checkpoint, token, _) =>
+        {
+            Assert.Equal("new-checkpoint", checkpoint);
+            Assert.Null(token);
+            return Task.FromResult(new NativeReplicaCachePage([], [], null, "next-checkpoint"));
+        });
+    }
+
+    [Fact]
+    public async Task NativeReplicaDelta_PreservesQueueAndRollsBackPageOnCursorFailure()
+    {
+        const string scope = "native-replica:v1:source";
+        const string layer = "assets";
+        const string old = """{"attributes":{"OBJECTID":1}}""";
+        const string replacement = """{"attributes":{"OBJECTID":2}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        var checkpoint = new NativeReplicaCursor("checkpoint-1", null);
+        var next = new NativeReplicaCursor("checkpoint-2", null);
+        await store.CommitNativeReplicaPageAsync(scope, layer, new NativeReplicaCursor(null, null),
+            checkpoint, [old], [], default);
+        var operation = new OfflineEditOperation
+        {
+            LayerKey = layer,
+            TargetCollection = layer,
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = old,
+        };
+        await store.EnqueueAsync(operation);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
+        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        await store.MarkSucceededAsync(operation.OperationId);
+
+        await ExecuteNonQueryAsync("""
+            CREATE TRIGGER reject_replica_checkpoint BEFORE UPDATE ON honua_sync_state
+            BEGIN SELECT RAISE(ABORT, 'simulated checkpoint failure'); END;
+            """);
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
+        var reopened = CreateStore();
+        Assert.Equal([old], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(checkpoint, await reopened.GetNativeReplicaCursorAsync(scope, default));
+        await ExecuteNonQueryAsync("DROP TRIGGER reject_replica_checkpoint;");
+        await reopened.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default);
+        Assert.Equal([replacement], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(next, await reopened.GetNativeReplicaCursorAsync(scope, default));
     }
 
     [Fact]

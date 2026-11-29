@@ -129,6 +129,18 @@ CREATE TABLE IF NOT EXISTS honua_sync_state (
     updated_at_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS honua_native_replica_layers (
+    layer_key TEXT PRIMARY KEY,
+    cursor_key TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS honua_native_replica_staging (
+    cursor_key TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    feature_json TEXT NOT NULL,
+    PRIMARY KEY (cursor_key, object_id)
+);
+
 CREATE TABLE IF NOT EXISTS honua_map_areas (
     area_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1521,8 +1533,15 @@ ORDER BY f.object_id ASC;
 
     private static long ExtractObjectId(JsonElement root)
     {
+        // SDK records carry their canonical identity separately from user-defined layer fields.
+        if (root.TryGetProperty("objectId", out var cacheId) && cacheId.ValueKind == JsonValueKind.Number &&
+            cacheId.TryGetInt64(out var id))
+        {
+            return id;
+        }
+
         if (root.TryGetProperty("attributes", out var attributes) &&
-            TryReadObjectId(attributes, out var id))
+            TryReadObjectId(attributes, out id))
         {
             return id;
         }

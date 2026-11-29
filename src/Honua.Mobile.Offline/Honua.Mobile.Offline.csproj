@@ -1,12 +1,13 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Honua.Mobile.Offline.Tests" />
     <ProjectReference Include="..\Honua.Mobile.Sdk\Honua.Mobile.Sdk.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Offline" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaNativeReplicaPackageVersion)" />
+    <PackageReference Include="Honua.Sdk.Offline" Version="$(HonuaNativeReplicaPackageVersion)" />
     <!-- The application selects exactly one native SQLite provider. -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" />
   </ItemGroup>

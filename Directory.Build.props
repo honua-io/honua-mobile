@@ -9,6 +9,9 @@
     <HonuaSdkDotNetTrainReleasePublishedAt>2026-11-28T02:22:51Z</HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
     <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">5.2.0</HonuaWorkTasksSdkVersion>
+    <HonuaNativeReplicaPackageVersion Condition="'$(HonuaNativeReplicaSdkVersion)' == ''">$(HonuaSdkDotNetTrainVersion)</HonuaNativeReplicaPackageVersion>
+    <HonuaNativeReplicaPackageVersion Condition="'$(HonuaNativeReplicaSdkVersion)' != ''">$(HonuaNativeReplicaSdkVersion)</HonuaNativeReplicaPackageVersion>
+    <DefineConstants Condition="'$(HonuaNativeReplicaSdkVersion)' != ''">$(DefineConstants);HONUA_NATIVE_REPLICA_SDK</DefineConstants>
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--

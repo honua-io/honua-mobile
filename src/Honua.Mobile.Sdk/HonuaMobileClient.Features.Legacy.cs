@@ -79,9 +79,7 @@ public sealed partial class HonuaMobileClient
 
     /// <summary>
     /// Applies feature edits, attaching a stable <c>Idempotency-Key</c> so the server can dedupe a
-    /// retried edit (at-most-once). When <paramref name="idempotencyKey"/> is
-    /// supplied the edit is sent over REST even if gRPC is preferred, because the gRPC edit contract
-    /// does not yet carry the idempotency header.
+    /// retried edit (at-most-once). The current SDK requires explicit REST compatibility for FeatureServer requests with a key.
     /// </summary>
     /// <param name="request">The edit payload including adds, updates, and deletes.</param>
     /// <param name="idempotencyKey">Stable client-generated key (≤200 chars, no control characters), or <see langword="null"/>.</param>
@@ -94,6 +92,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+#if HONUA_NATIVE_REPLICA_SDK
+        if (CanUseGrpcForEdits && !string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            var response = await ApplyNativeEditsAsync(ToSdkFeatureEditRequest(request), idempotencyKey, ct).ConfigureAwait(false);
+            return ToLegacyFeatureEditJsonDocument(response);
+        }
+#endif
         if (string.IsNullOrWhiteSpace(idempotencyKey) && CanUseGrpcForEdits)
         {
             try
@@ -106,6 +111,7 @@ public sealed partial class HonuaMobileClient
             }
         }
 
+        EnsureFeatureEditRestAllowed();
         return await ApplyEditsRestAsync(request, idempotencyKey, ct).ConfigureAwait(false);
     }
 
@@ -146,6 +152,7 @@ public sealed partial class HonuaMobileClient
 
     private async Task<JsonDocument> QueryFeaturesRestAsync(QueryFeaturesRequest request, CancellationToken ct)
     {
+        EnsureFeatureQueryRestAllowed();
         var path = $"/rest/services/{EscapePathSegments(request.ServiceId)}/FeatureServer/{request.LayerId}/query";
         return await SendJsonAsync(
             HttpMethod.Get,

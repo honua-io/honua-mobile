@@ -288,7 +288,7 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton(syncOptions ?? new SdkOfflineSyncEngineOptions());
         services.AddSingleton<IGeoPackageSyncStore, GeoPackageSyncStore>();
         services.AddSingleton<IConnectivityStateProvider, AlwaysOnlineConnectivityStateProvider>();
-        services.AddSingleton<GeoPackageSdkOfflineStoreAdapter>();
+        services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
         services.AddSingleton<SdkFeatureClient>();
 #pragma warning disable CS0618 // Back-compat: the offline-namespace shim is intentionally registered alongside the SDK feature client.
         services.AddSingleton<HonuaMobileSdkFeatureClient>();
@@ -315,6 +315,54 @@ public static class HonuaMobileServiceCollectionExtensions
 
         return services;
     }
+
+#if HONUA_NATIVE_REPLICA_SDK
+    /// <summary>Registers native feature writes and durable native replica downloads for whole layers.</summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="storeOptions">GeoPackage store configuration. Use a separate file for each account.</param>
+    /// <param name="manifest">The offline package manifest.</param>
+    /// <param name="accountScope">A stable, non-secret key identifying the account and permission scope.</param>
+    /// <param name="syncOptions">Optional SDK sync settings.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddHonuaNativeGeoPackageOfflineSync(
+        this IServiceCollection services,
+        GeoPackageSyncStoreOptions storeOptions,
+        SdkOfflinePackageManifest manifest,
+        string accountScope,
+        SdkOfflineSyncEngineOptions? syncOptions = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountScope);
+        services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest,
+            (syncOptions ?? new SdkOfflineSyncEngineOptions()) with { RequireIdempotentEdits = true });
+        services.Replace(ServiceDescriptor.Singleton(sp => new GeoPackageSdkOfflineStoreAdapter(
+            sp.GetRequiredService<IGeoPackageSyncStore>(), GetScope(sp))));
+        services.Replace(ServiceDescriptor.Singleton<IOfflineSyncRunner>(sp => new NativeSdkOfflineSyncRunner(
+            sp.GetRequiredService<SdkOfflineSyncEngine>(),
+            manifest,
+            sp.GetRequiredService<SdkFeatureClient>(),
+            (GeoPackageSyncStore)sp.GetRequiredService<IGeoPackageSyncStore>(),
+            GetScope(sp))));
+        return services;
+
+        string GetScope(IServiceProvider sp)
+        {
+            var client = sp.GetRequiredService<HonuaMobileClientOptions>();
+            if (!client.PreferGrpcForFeatureQueries || !client.PreferGrpcForFeatureEdits)
+            {
+                throw new InvalidOperationException("Native offline sync requires gRPC feature queries and edits.");
+            }
+
+            var endpoint = new UriBuilder(client.GrpcEndpoint ?? client.BaseUri)
+            {
+                UserName = string.Empty,
+                Password = string.Empty,
+                Query = string.Empty,
+                Fragment = string.Empty,
+            };
+            return $"{accountScope.Length}:{accountScope}{endpoint.Uri.AbsoluteUri}";
+        }
+    }
+#endif
 
     /// <summary>
     /// Registers <see cref="BackgroundSyncOrchestrator"/> for periodic background sync.

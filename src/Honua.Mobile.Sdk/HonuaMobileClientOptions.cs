@@ -41,10 +41,10 @@ public sealed class HonuaMobileClientOptions
 
     /// <summary>
     /// When <see langword="true"/>, the client automatically falls back to REST when a gRPC
-    /// query call fails. Defaults to <see langword="true"/>. This governs read-only queries only;
+    /// query call fails. Defaults to <see langword="false"/>. This governs read-only queries only;
     /// mutating edits are governed separately by <see cref="AllowRestFallbackOnGrpcEditFailure"/>.
     /// </summary>
-    public bool AllowRestFallbackOnGrpcFailure { get; init; } = true;
+    public bool AllowRestFallbackOnGrpcFailure { get; init; }
 
     /// <summary>
     /// When <see langword="true"/>, the client falls back to REST when a gRPC feature <em>edit</em>

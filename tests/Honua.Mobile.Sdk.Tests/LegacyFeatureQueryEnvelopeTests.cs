@@ -215,13 +215,11 @@ public sealed class LegacyFeatureQueryEnvelopeTests
 public sealed class GrpcEditFallbackOptionTests
 {
     [Fact]
-    public void AllowRestFallbackOnGrpcEditFailure_DefaultsToOff()
+    public void FeatureRestFallback_DefaultsToOff()
     {
-        // Queries are safe to retry over REST, but edits are not idempotent, so the edit-specific
-        // fallback must default off to avoid double-applying an edit that already reached the server.
         var options = new HonuaMobileClientOptions();
 
-        Assert.True(options.AllowRestFallbackOnGrpcFailure);
+        Assert.False(options.AllowRestFallbackOnGrpcFailure);
         Assert.False(options.AllowRestFallbackOnGrpcEditFailure);
     }
 }

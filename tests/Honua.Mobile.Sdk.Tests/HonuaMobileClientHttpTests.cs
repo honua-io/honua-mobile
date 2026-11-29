@@ -167,12 +167,10 @@ public sealed class HonuaMobileClientHttpTests
             });
         });
 
-        // gRPC is preferred here, but supplying an idempotency key must force the REST transport
-        // (the only one that carries the header).
         var client = CreateClient(handler, new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
-            PreferGrpcForFeatureEdits = true,
+            PreferGrpcForFeatureEdits = false,
         });
 
         var result = await client.ApplyEditsAsync(
@@ -373,7 +371,50 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_ExtentOnly_UsesRestEvenWhenGrpcPreferred()
+    public async Task FeatureOperations_RequiringCompatibility_DoNotDispatchByDefault()
+    {
+        var requestPaths = new List<string>();
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            requestPaths.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+        var client = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+        });
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => client.QueryFeaturesAsync(new QueryFeaturesRequest
+        {
+            ServiceId = "assets",
+            LayerId = 0,
+            ReturnExtentOnly = true,
+        }));
+        var withoutNativeEndpoint = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            GrpcEndpoint = new Uri("file:///unsupported-grpc-endpoint"),
+        });
+        await Assert.ThrowsAsync<NotSupportedException>(() => withoutNativeEndpoint.ApplyEditsAsync(
+            new FeatureEditRequest
+            {
+                Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            },
+            "durable-operation-key"));
+        var attachments = new Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient(client);
+        Assert.False(attachments.AttachmentCapabilities.SupportsDownload);
+        await Assert.ThrowsAsync<NotSupportedException>(() => attachments.DownloadAttachmentAsync(
+            new FeatureAttachmentDownloadRequest
+            {
+                Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+                ObjectId = 42,
+                AttachmentId = 7,
+            }));
+        Assert.Empty(requestPaths);
+    }
+
+    [Fact]
+    public async Task QueryFeaturesAsync_ExtentOnly_UsesRestWithExplicitFallback()
     {
         Uri? capturedUri = null;
         var handler = new StubHttpMessageHandler((request, _) =>
@@ -388,15 +429,11 @@ public sealed class HonuaMobileClientHttpTests
             });
         });
 
-        // gRPC preferred with REST fallback disabled: if the extent-only query were (incorrectly)
-        // routed over gRPC it would attempt a gRPC call over the stub HttpClient and throw rather
-        // than reach the REST handler. The legacy gRPC-to-JSON converter has no extent branch and
-        // would otherwise silently yield {"features":[]}.
         var client = CreateClient(handler, new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
             PreferGrpcForFeatureQueries = true,
-            AllowRestFallbackOnGrpcFailure = false,
+            AllowRestFallbackOnGrpcFailure = true,
         });
 
         using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest

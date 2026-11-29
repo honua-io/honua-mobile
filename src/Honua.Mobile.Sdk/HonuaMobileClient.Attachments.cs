@@ -6,6 +6,7 @@ using System.Net;
 using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Sdk;
 
@@ -23,6 +24,20 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForQueries)
+        {
+            try
+            {
+                return await GetGrpcClient().ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (HonuaGrpcException) when (_options.AllowRestFallbackOnGrpcFailure && !ct.IsCancellationRequested)
+            {
+                // Continue with the configured read fallback.
+            }
+        }
+
+        EnsureFeatureQueryRestAllowed();
+
         try
         {
             return await _featureServerClient.ListAttachmentsAsync(request, ct).ConfigureAwait(false);
@@ -38,7 +53,7 @@ public sealed partial class HonuaMobileClient
     }
 
     /// <summary>
-    /// Downloads one FeatureServer attachment using the shared SDK attachment contract.
+    /// Downloads one FeatureServer attachment when GeoServices query compatibility is enabled.
     /// </summary>
     /// <param name="request">SDK attachment download request.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -48,6 +63,8 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        EnsureFeatureQueryRestAllowed();
 
         try
         {
@@ -71,6 +88,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().AddAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
+
         try
         {
             return await _featureServerClient.AddAttachmentAsync(request, ct).ConfigureAwait(false);
@@ -93,6 +117,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
+
         try
         {
             return await _featureServerClient.UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
@@ -114,6 +145,13 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().DeleteAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
 
         try
         {

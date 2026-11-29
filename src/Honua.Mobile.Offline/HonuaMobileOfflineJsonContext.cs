@@ -21,6 +21,28 @@ namespace Honua.Mobile.Offline;
 [JsonSerializable(typeof(string[]))]
 internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerContext;
 
+[JsonSerializable(typeof(NativeReplicaCursor))]
+[JsonSerializable(typeof(NativeReplicaScope))]
+#if HONUA_NATIVE_REPLICA_SDK
+[JsonSerializable(typeof(object))]
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(long))]
+[JsonSerializable(typeof(double))]
+[JsonSerializable(typeof(bool))]
+[JsonSerializable(typeof(DateTime))]
+[JsonSerializable(typeof(DateTimeOffset))]
+[JsonSerializable(typeof(DateOnly))]
+[JsonSerializable(typeof(TimeOnly))]
+[JsonSerializable(typeof(decimal))]
+[JsonSerializable(typeof(byte[]))]
+[JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(List<object?>))]
+[JsonSerializable(typeof(Dictionary<string, object?>))]
+[JsonSerializable(typeof(IReadOnlyDictionary<string, object?>))]
+#endif
+internal sealed partial class HonuaMobileNativeReplicaJsonContext : JsonSerializerContext;
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(HonuaScenePackageAsset))]
 [JsonSerializable(typeof(HonuaScenePackageByteBudget))]
