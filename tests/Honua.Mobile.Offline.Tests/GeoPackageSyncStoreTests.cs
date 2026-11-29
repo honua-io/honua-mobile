@@ -85,6 +85,80 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeReplicaBaseline_StagesAcrossRestartAndReplacesCacheOnTerminalPage()
+    {
+        const string scope = "native-replica:v1:source";
+        const string layer = "assets";
+        const string old = """{"attributes":{"OBJECTID":1}}""";
+        const string first = """{"attributes":{"OBJECTID":2}}""";
+        const string second = """{"attributes":{"OBJECTID":3}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAsync(layer, old);
+        await store.UpsertFeatureAsync("another-service", old);
+
+        var cursor = await store.GetNativeReplicaCursorAsync(scope, default);
+        var continuation = new NativeReplicaCursor(null, "page-2");
+        await store.CommitNativeReplicaPageAsync(scope, layer, cursor, continuation, [first], [], default);
+
+        var reopened = CreateStore();
+        Assert.Equal([old], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(continuation, await reopened.GetNativeReplicaCursorAsync(scope, default));
+        var checkpoint = new NativeReplicaCursor("checkpoint-1", null);
+        await reopened.CommitNativeReplicaPageAsync(scope, layer, continuation, checkpoint, [second], [], default);
+        var actual = await reopened.GetFeaturesAsync(layer);
+        Assert.Equal(2, actual.Count);
+        Assert.Contains(first, actual);
+        Assert.Contains(second, actual);
+        Assert.Equal([old], await reopened.GetFeaturesAsync("another-service"));
+        Assert.Equal(checkpoint, await reopened.GetNativeReplicaCursorAsync(scope, default));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            reopened.CommitNativeReplicaPageAsync(scope, layer, continuation, checkpoint, [old], [], default));
+    }
+
+    [Fact]
+    public async Task NativeReplicaDelta_PreservesQueueAndRollsBackPageOnCursorFailure()
+    {
+        const string scope = "native-replica:v1:source";
+        const string layer = "assets";
+        const string old = """{"attributes":{"OBJECTID":1}}""";
+        const string replacement = """{"attributes":{"OBJECTID":2}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        var checkpoint = new NativeReplicaCursor("checkpoint-1", null);
+        var next = new NativeReplicaCursor("checkpoint-2", null);
+        await store.CommitNativeReplicaPageAsync(scope, layer, new NativeReplicaCursor(null, null),
+            checkpoint, [old], [], default);
+        var operation = new OfflineEditOperation
+        {
+            LayerKey = layer,
+            TargetCollection = layer,
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = old,
+        };
+        await store.EnqueueAsync(operation);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
+        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        await store.MarkSucceededAsync(operation.OperationId);
+
+        await ExecuteNonQueryAsync("""
+            CREATE TRIGGER reject_replica_checkpoint BEFORE UPDATE ON honua_sync_state
+            BEGIN SELECT RAISE(ABORT, 'simulated checkpoint failure'); END;
+            """);
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
+        var reopened = CreateStore();
+        Assert.Equal([old], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(checkpoint, await reopened.GetNativeReplicaCursorAsync(scope, default));
+        await ExecuteNonQueryAsync("DROP TRIGGER reject_replica_checkpoint;");
+        await reopened.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default);
+        Assert.Equal([replacement], await reopened.GetFeaturesAsync(layer));
+        Assert.Equal(next, await reopened.GetNativeReplicaCursorAsync(scope, default));
+    }
+
+    [Fact]
     public async Task MarkUploadedAsync_ReopenRetainsIdsAndRejectsOperationReuse()
     {
         var store = CreateStore();
