@@ -106,7 +106,9 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public async Task EmptyEncryptionKeyCreatesNoFiles(string key)
+    [InlineData("\0private-key")]
+    [InlineData("private-key\0suffix")]
+    public async Task InvalidEncryptionKeyCreatesNoFiles(string key)
     {
         await Assert.ThrowsAsync<ArgumentException>(() => SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key));
         Assert.False(Directory.Exists(_root));

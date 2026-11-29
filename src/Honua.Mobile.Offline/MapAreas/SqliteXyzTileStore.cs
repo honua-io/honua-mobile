@@ -31,6 +31,11 @@ public sealed class SqliteXyzTileStore
         string databasePath, string encryptionKey, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(encryptionKey);
+        if (encryptionKey.Contains('\0'))
+        {
+            throw new ArgumentException("The encryption key cannot contain a null character.", nameof(encryptionKey));
+        }
+
         return OpenCoreAsync(databasePath, encryptionKey, ct);
     }
 
