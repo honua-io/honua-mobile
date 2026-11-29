@@ -43,6 +43,7 @@ public sealed partial class GeoPackageSyncStore
         await ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
+            await BindNativeReplicaLayerAsync(connection, scope, layerKey, ct).ConfigureAwait(false);
             var current = await ReadNativeReplicaCursorAsync(connection, scope, ct).ConfigureAwait(false);
             if (current != expectedCursor)
             {
@@ -133,6 +134,23 @@ public sealed partial class GeoPackageSyncStore
 
         return JsonSerializer.Deserialize<NativeReplicaCursor>((string)raw)
             ?? throw new InvalidOperationException("The saved replica cursor is invalid.");
+    }
+
+    private static async Task BindNativeReplicaLayerAsync(
+        SqliteConnection connection, string scope, string layerKey, CancellationToken ct)
+    {
+        await ExecuteReplicaCommandAsync(connection, """
+            INSERT OR IGNORE INTO honua_native_replica_layers (layer_key, cursor_key)
+            VALUES ($layer, $key);
+            """, ct, ("$layer", layerKey), ("$key", scope)).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT cursor_key FROM honua_native_replica_layers WHERE layer_key = $layer;";
+        command.Parameters.AddWithValue("$layer", layerKey);
+        var owner = (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        if (!string.Equals(owner, scope, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("This cache layer belongs to a different replica source.");
+        }
     }
 
     private static async Task EnsureNoQueuedLayerEditsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)

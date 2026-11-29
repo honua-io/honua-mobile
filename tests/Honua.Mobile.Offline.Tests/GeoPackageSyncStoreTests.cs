@@ -1,5 +1,6 @@
 using System.Globalization;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Offline.Sync;
 using Honua.Sdk.Abstractions.Features;
 using Microsoft.Data.Sqlite;
 
@@ -115,6 +116,45 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             reopened.CommitNativeReplicaPageAsync(scope, layer, continuation, checkpoint, [old], [], default));
+    }
+
+    [Fact]
+    public async Task NativeReplicaDownload_ResumeUsesOnlyContinuationAndSeparatesSource()
+    {
+        var store = CreateStore();
+        const string first = """{"attributes":{"OBJECTID":1}}""";
+        const string second = """{"attributes":{"OBJECTID":2}}""";
+        await Assert.ThrowsAsync<IOException>(() =>
+            NativeReplicaDownload.RunAsync(store, "https://example.test", "service", 1, "assets",
+                (checkpoint, token, _) =>
+                {
+                    Assert.Null(checkpoint);
+                    if (token is null)
+                    {
+                        return Task.FromResult(new NativeReplicaCachePage([first], [], "resume", null));
+                    }
+
+                    Assert.Equal("resume", token);
+                    throw new IOException("simulated lost connection");
+                }, default));
+
+        var reopened = CreateStore();
+        await NativeReplicaDownload.RunAsync(reopened, "https://example.test", "service", 1, "assets",
+            (checkpoint, token, _) =>
+            {
+                Assert.Null(checkpoint);
+                Assert.Equal("resume", token);
+                return Task.FromResult(new NativeReplicaCachePage([second], [], null, "complete"));
+            }, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            NativeReplicaDownload.RunAsync(reopened, "https://example.test", "other-service", 1, "assets",
+                (checkpoint, token, _) =>
+                {
+                    Assert.Null(checkpoint);
+                    Assert.Null(token);
+                    return Task.FromResult(new NativeReplicaCachePage([], [], null, "other"));
+                }, default));
+        Assert.Equal(2, (await reopened.GetFeaturesAsync("assets")).Count);
     }
 
     [Fact]

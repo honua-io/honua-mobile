@@ -129,6 +129,11 @@ CREATE TABLE IF NOT EXISTS honua_sync_state (
     updated_at_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS honua_native_replica_layers (
+    layer_key TEXT PRIMARY KEY,
+    cursor_key TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS honua_native_replica_staging (
     cursor_key TEXT NOT NULL,
     object_id INTEGER NOT NULL,
