@@ -6,6 +6,7 @@ using System.Net;
 using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Sdk;
 
@@ -25,7 +26,14 @@ public sealed partial class HonuaMobileClient
 
         if (CanUseGrpcForQueries)
         {
-            return await GetGrpcClient().ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+            try
+            {
+                return await GetGrpcClient().ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (HonuaGrpcException) when (_options.AllowRestFallbackOnGrpcFailure && !ct.IsCancellationRequested)
+            {
+                // Continue with the configured read fallback.
+            }
         }
 
         EnsureFeatureQueryRestAllowed();

@@ -184,6 +184,31 @@ public sealed class SdkServerIntegrationTests
     }
 
     [Fact]
+    public async Task ListAttachments_UsesRestAfterGrpcFailureOnlyWithExplicitFallback()
+    {
+        await using var server = await HonuaIntegrationServer.StartAsync();
+        var request = new FeatureAttachmentListRequest
+        {
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            ObjectId = 42,
+        };
+        const string listPath = "/rest/services/assets/FeatureServer/0/42/attachments";
+        using var http = new HttpClient();
+        using var nativeClient = new HonuaMobileClient(http, new HonuaMobileClientOptions { BaseUri = server.BaseUri });
+        await Assert.ThrowsAsync<Honua.Sdk.Grpc.HonuaGrpcException>(() => nativeClient.ListAttachmentsAsync(request));
+        Assert.False(server.Received("GET", listPath));
+
+        using var compatibilityClient = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = server.BaseUri,
+            AllowRestFallbackOnGrpcFailure = true,
+        });
+        var attachments = await compatibilityClient.ListAttachmentsAsync(request);
+        Assert.Equal("photo.txt", Assert.Single(attachments).Name);
+        Assert.True(server.Received("GET", listPath));
+    }
+
+    [Fact]
     public async Task FeatureAttachments_RoundTripAgainstServerEndpoints()
     {
         await using var server = await HonuaIntegrationServer.StartAsync();
