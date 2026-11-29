@@ -26,6 +26,10 @@ and a GeoPackage directory dedicated to that endpoint and account. Use gRPC
 service and layer IDs in the package manifest. The runner sends keyed native
 edits and downloads native replica pages. It publishes a baseline and its
 checkpoint together, then applies each delta and its continuation atomically.
+If the server rejects an expired checkpoint or page token, the runner requests
+one fresh baseline per sync attempt. The previous map stays visible until every
+replacement page arrives and the layer’s pending edits have been resolved.
+A network or sign-in failure keeps the saved cursor for the next attempt.
 Keep pending edits from existing legacy journals in their original transport
 scope until they have been resolved. Existing registrations remain available
 for applications using the published SDK and legacy servers.

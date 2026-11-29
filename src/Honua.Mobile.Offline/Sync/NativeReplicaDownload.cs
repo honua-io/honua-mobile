@@ -3,7 +3,9 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Grpc.Core;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Sync;
 
@@ -35,25 +37,41 @@ internal static class NativeReplicaDownload
             HonuaMobileNativeReplicaJsonContext.Default.NativeReplicaScope);
         await store.InitializeAsync(ct).ConfigureAwait(false);
         var cursor = await store.GetNativeReplicaCursorAsync(scope, ct).ConfigureAwait(false);
+        var attemptedRestart = false;
         do
         {
-            var page = await downloadPage(cursor.PageToken is null ? cursor.Checkpoint : null,
-                cursor.PageToken, ct).ConfigureAwait(false);
+            var restartBaseline = false;
+            NativeReplicaCachePage page;
+            try
+            {
+                page = await downloadPage(cursor.PageToken is null ? cursor.Checkpoint : null,
+                    cursor.PageToken, ct).ConfigureAwait(false);
+            }
+            catch (HonuaGrpcException ex) when (!attemptedRestart && !ct.IsCancellationRequested &&
+                (cursor.PageToken is not null || cursor.Checkpoint is not null) &&
+                (ex.StatusCode == StatusCode.FailedPrecondition ||
+                 (cursor.PageToken is not null && ex.StatusCode == StatusCode.InvalidArgument)))
+            {
+                attemptedRestart = true;
+                restartBaseline = true;
+                page = await downloadPage(null, null, ct).ConfigureAwait(false);
+            }
+
             if ((page.NextPageToken is null) == (page.Checkpoint is null))
             {
                 throw new InvalidOperationException("A replica page must return exactly one continuation token or checkpoint.");
             }
 
-            if (page.NextPageToken is not null && string.Equals(page.NextPageToken, cursor.PageToken, StringComparison.Ordinal))
+            if (!restartBaseline && page.NextPageToken is not null && string.Equals(page.NextPageToken, cursor.PageToken, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("The replica continuation token did not advance.");
             }
 
             var next = page.NextPageToken is null
                 ? new NativeReplicaCursor(page.Checkpoint, null)
-                : new NativeReplicaCursor(cursor.Checkpoint, page.NextPageToken);
+                : new NativeReplicaCursor(restartBaseline ? null : cursor.Checkpoint, page.NextPageToken);
             await store.CommitNativeReplicaPageAsync(scope, layerKey, cursor, next,
-                page.Upserts, page.DeletedObjectIds, ct).ConfigureAwait(false);
+                page.Upserts, page.DeletedObjectIds, ct, restartBaseline).ConfigureAwait(false);
             cursor = next;
         }
         while (cursor.PageToken is not null);

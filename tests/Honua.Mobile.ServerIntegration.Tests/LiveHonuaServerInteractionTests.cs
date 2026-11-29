@@ -19,6 +19,12 @@ using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 using OfflineSyncEngine = Honua.Mobile.Offline.Sync.OfflineSyncEngine;
 using OfflineSyncEngineOptions = Honua.Mobile.Offline.Sync.OfflineSyncEngineOptions;
+#if HONUA_NATIVE_REPLICA_SDK
+using Grpc.Core;
+using Honua.Sdk.Grpc;
+using DownloadReplicaPageRequest = Honua.Sdk.Grpc.Models.DownloadReplicaPageRequest;
+using Microsoft.Data.Sqlite;
+#endif
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -56,6 +62,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
 
         const string packageId = "native-replica";
         const string sourceId = "inspections";
+        const string layerKey = $"sdk-package:{packageId}:{sourceId}";
         var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg") };
         var manifest = new OfflinePackageManifest
         {
@@ -84,7 +91,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 .BuildServiceProvider();
             var result = await provider.GetRequiredService<Honua.Mobile.Offline.Sync.IOfflineSyncRunner>().SyncAsync();
             Assert.True(result.Failed == 0, string.Join(Environment.NewLine, result.Failures.Select(f => f.Reason)));
-            var rows = await provider.GetRequiredService<IGeoPackageSyncStore>().GetFeaturesAsync($"sdk-package:{packageId}:{sourceId}");
+            var rows = await provider.GetRequiredService<IGeoPackageSyncStore>().GetFeaturesAsync(layerKey);
             return rows.Select(row => JsonSerializer.Deserialize<JsonElement>(row))
                 .ToDictionary(row => row.GetProperty("objectId").GetInt64());
         }
@@ -108,6 +115,47 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         var deleted = await SyncAndReadAsync();
         Assert.DoesNotContain(objectId, deleted.Keys);
         Assert.All(baseline.Keys, id => Assert.Contains(id, deleted.Keys));
+
+        // A delta cannot remove a cache-only row. Its disappearance proves the baseline was replaced.
+        const long cacheOnlyId = long.MaxValue;
+        var store = new GeoPackageSyncStore(storeOptions);
+        await store.UpsertFeatureAsync(layerKey, JsonSerializer.Serialize(new { objectId = cacheOnlyId }, JsonOptions));
+
+        var invalidCheckpoint = await InvalidateReplicaCheckpointAsync(storeOptions.DatabasePath, layerKey);
+        var exception = await Assert.ThrowsAsync<HonuaGrpcException>(() => new SdkFeatureClient(writer)
+            .DownloadReplicaPageAsync(new DownloadReplicaPageRequest
+            {
+                ServiceId = _server.Options.ServiceId,
+                LayerId = _server.Options.LayerId,
+                Checkpoint = invalidCheckpoint,
+            }));
+        Assert.Equal(StatusCode.FailedPrecondition, exception.StatusCode);
+
+        var refreshed = await SyncAndReadAsync();
+        Assert.DoesNotContain(cacheOnlyId, refreshed.Keys);
+        Assert.Equal(deleted.Keys.Order().ToArray(), refreshed.Keys.Order().ToArray());
+    }
+
+    private static async Task<string> InvalidateReplicaCheckpointAsync(string databasePath, string layerKey)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT json_extract(cursor_value, '$.Checkpoint') FROM honua_sync_state
+            WHERE cursor_key = (SELECT cursor_key FROM honua_native_replica_layers WHERE layer_key = $layer);
+            """;
+        command.Parameters.AddWithValue("$layer", layerKey);
+        var checkpoint = Assert.IsType<string>(await command.ExecuteScalarAsync());
+        Assert.NotEmpty(checkpoint);
+        var invalidCheckpoint = (checkpoint[0] == 'A' ? "B" : "A") + checkpoint[1..];
+        command.CommandText = """
+            UPDATE honua_sync_state SET cursor_value = json_set(cursor_value, '$.Checkpoint', $checkpoint)
+            WHERE cursor_key = (SELECT cursor_key FROM honua_native_replica_layers WHERE layer_key = $layer);
+            """;
+        command.Parameters.AddWithValue("$checkpoint", invalidCheckpoint);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        return invalidCheckpoint;
     }
 #endif
 

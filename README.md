@@ -113,6 +113,9 @@ builder.Services
 Set the service and layer IDs to a layer on your server. The public
 `Honua.Sdk.Offline` package supplies the sync engine. Mobile persists its
 journal, features and checkpoints in the device’s GeoPackage and schedules sync.
+The preview native replica runner supports paged gRPC snapshots, delta downloads
+and recovery after a checkpoint expires. Its build and server dependencies are
+listed in the [native offline setup](docs/guides/offline-sync.md).
 The app must select one native SQLite provider. See the
 [provider setup](docs/getting-started/installation.md#select-one-sqlite-provider) and
 the [reference app](apps/Honua.Mobile.App/MauiProgram.cs) for a two-layer manifest.

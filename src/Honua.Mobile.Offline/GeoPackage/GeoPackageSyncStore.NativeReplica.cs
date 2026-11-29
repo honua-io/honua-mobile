@@ -24,13 +24,15 @@ public sealed partial class GeoPackageSyncStore
         NativeReplicaCursor nextCursor,
         IReadOnlyList<string> upserts,
         IReadOnlyList<long> deletedObjectIds,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool restartBaseline = false)
     {
-        var baseline = expectedCursor.Checkpoint is null;
+        var startingCheckpoint = restartBaseline ? null : expectedCursor.Checkpoint;
+        var baseline = startingCheckpoint is null;
         var finalPage = nextCursor.PageToken is null;
         if ((finalPage && string.IsNullOrWhiteSpace(nextCursor.Checkpoint)) ||
             (!finalPage && (string.IsNullOrWhiteSpace(nextCursor.PageToken) ||
-                nextCursor.PageToken == expectedCursor.PageToken || nextCursor.Checkpoint != expectedCursor.Checkpoint)) ||
+                (!restartBaseline && nextCursor.PageToken == expectedCursor.PageToken) || nextCursor.Checkpoint != startingCheckpoint)) ||
             (baseline && deletedObjectIds.Count > 0))
         {
             throw new InvalidOperationException("The sync server returned an invalid replica page.");
@@ -48,6 +50,12 @@ public sealed partial class GeoPackageSyncStore
             if (current != expectedCursor)
             {
                 throw new InvalidOperationException("The replica cursor changed during the download.");
+            }
+
+            if (restartBaseline)
+            {
+                await ExecuteReplicaCommandAsync(connection, "DELETE FROM honua_native_replica_staging WHERE cursor_key = $key;",
+                    ct, ("$key", scope)).ConfigureAwait(false);
             }
 
             if (baseline)
