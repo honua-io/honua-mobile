@@ -390,7 +390,12 @@ public sealed class HonuaMobileClientHttpTests
             LayerId = 0,
             ReturnExtentOnly = true,
         }));
-        await Assert.ThrowsAsync<NotSupportedException>(() => client.ApplyEditsAsync(
+        var withoutNativeEndpoint = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            GrpcEndpoint = new Uri("file:///unsupported-grpc-endpoint"),
+        });
+        await Assert.ThrowsAsync<NotSupportedException>(() => withoutNativeEndpoint.ApplyEditsAsync(
             new FeatureEditRequest
             {
                 Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
