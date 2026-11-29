@@ -30,6 +30,19 @@ Keep pending edits from existing legacy journals in their original transport
 scope until they have been resolved. Existing registrations remain available
 for applications using the published SDK and legacy servers.
 
+To verify a matching server build, seed the test layer with
+`tests/seed/mobile-offline-demo-v1.sql` and run the integration test below.
+Set `HONUA_MOBILE_LIVE_SERVER_BASE_URL` to its HTTP endpoint and
+`HONUA_MOBILE_LIVE_SERVER_GRPC_URL` to its HTTP/2 endpoint. The test closes
+and reopens the GeoPackage between the baseline, an inserted feature and its
+deletion. It checks that the original features remain available.
+
+```bash
+HONUA_MOBILE_LIVE_SERVER_TESTS=1 dotnet test tests/Honua.Mobile.ServerIntegration.Tests \
+  -p:HonuaNativeReplicaSdkVersion="$REPLICA_SDK_VERSION" \
+  --filter FullyQualifiedName~LiveImage_NativeReplica_ReopensGeoPackageAndAppliesTombstone
+```
+
 ## Core Concepts
 
 ### Offline-First Architecture

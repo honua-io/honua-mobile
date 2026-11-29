@@ -414,28 +414,52 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             .ToArray();
     }
 
-    internal static string SerializeFeatureRecord(FeatureRecord feature, string? objectIdFieldName, string? sourceCrs)
+    private static string SerializeFeatureRecord(FeatureRecord feature, string? objectIdFieldName, string? sourceCrs)
     {
         var attributes = new Dictionary<string, JsonElement>(feature.Attributes, StringComparer.Ordinal);
         var objectIdField = string.IsNullOrWhiteSpace(objectIdFieldName) ? "objectid" : objectIdFieldName;
-        if (!attributes.ContainsKey(objectIdField) &&
-            !attributes.ContainsKey("objectid") &&
-            !attributes.ContainsKey("OBJECTID") &&
-            long.TryParse(feature.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId))
+        var declaredKey = attributes.ContainsKey(objectIdField) ? objectIdField :
+            attributes.Keys.FirstOrDefault(key => string.Equals(key, objectIdField, StringComparison.OrdinalIgnoreCase));
+        var value = declaredKey is null ? default : attributes[declaredKey];
+        long? cacheId = null;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var declaredId))
         {
-            attributes[objectIdField] = ToJsonElement(objectId);
+            cacheId = declaredId;
+        }
+        else if (long.TryParse(feature.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var featureId))
+        {
+            cacheId = featureId;
+            if (declaredKey is null)
+            {
+                attributes[objectIdField] = ToJsonElement(featureId);
+            }
         }
 
+        return SerializeCachedFeature(attributes, feature.Geometry, sourceCrs, cacheId, null);
+    }
+
+    internal static string SerializeCachedFeature(
+        IReadOnlyDictionary<string, JsonElement> attributes, JsonElement? geometry, string? sourceCrs,
+        long? objectId, string? globalId)
+    {
         return SerializeJson(writer =>
         {
             writer.WriteStartObject();
+            if (objectId.HasValue)
+            {
+                writer.WriteNumber("objectId", objectId.Value);
+            }
+            if (!string.IsNullOrEmpty(globalId))
+            {
+                writer.WriteString("globalId", globalId);
+            }
             writer.WritePropertyName("attributes");
             WriteJsonObject(writer, attributes);
 
-            if (feature.Geometry is { } geometry)
+            if (geometry is { } featureGeometry)
             {
                 writer.WritePropertyName("geometry");
-                geometry.WriteTo(writer);
+                featureGeometry.WriteTo(writer);
             }
 
             if (TryReadEpsgCode(sourceCrs, out var epsgCode))

@@ -55,6 +55,40 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
         Assert.Empty(unpartitionedFeatures);
     }
 
+    [Theory]
+    [InlineData("asset_key")]
+    [InlineData("ASSET_KEY")]
+    public async Task SaveFeaturesAsync_DeletesByDeclaredObjectIdAndPreservesOtherAttributes(string declaredKey)
+    {
+        var store = CreateStore();
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        await adapter.SaveFeaturesAsync(new OfflineFeaturePage
+        {
+            PackageId = "area-1",
+            SourceId = "parks",
+            Source = CreateSourceDescriptor(),
+            Result = new FeatureQueryResult
+            {
+                ProviderName = "fake",
+                ObjectIdFieldName = declaredKey,
+                Features = [new FeatureRecord
+                {
+                    Id = "opaque-provider-id",
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["asset_key"] = JsonSerializer.SerializeToElement(42),
+                        ["OBJECTID"] = JsonSerializer.SerializeToElement("survey-42"),
+                    },
+                }],
+            },
+        });
+
+        using var json = JsonDocument.Parse(Assert.Single(await store.GetFeaturesAsync("sdk-package:area-1:parks")));
+        Assert.Equal("survey-42", json.RootElement.GetProperty("attributes").GetProperty("OBJECTID").GetString());
+        await adapter.DeleteFeaturesAsync("area-1", "parks", [], [42]);
+        Assert.Empty(await store.GetFeaturesAsync("sdk-package:area-1:parks"));
+    }
+
     [Fact]
     public async Task SaveFeaturesAsync_PartitionsSameSourceIdByPackage()
     {

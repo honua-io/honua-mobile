@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 #if HONUA_NATIVE_REPLICA_SDK
-using System.Globalization;
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
@@ -101,6 +100,11 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
             PageSize = source.PageSize ?? 0,
         }, ct).ConfigureAwait(false);
 
+        return ToCachePage(source, page);
+    }
+
+    internal static NativeReplicaCachePage ToCachePage(OfflineSourceDescriptor source, DownloadReplicaPageResponse page)
+    {
         var spatialReference = page.SpatialReference;
         var wkid = spatialReference is { LatestWkid: > 0 } ? spatialReference.LatestWkid : spatialReference?.Wkid;
         var crs = wkid is > 0 ? FormattableString.Invariant($"EPSG:{wkid}") : null;
@@ -108,8 +112,9 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
         var fields = allFields ? null : source.OutFields.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var upserts = page.Upserts.Select(feature =>
         {
-            var geometry = source.ReturnGeometry && feature.Geometry is not null
-                ? (JsonElement?)JsonSerializer.SerializeToElement(feature.Geometry)
+            JsonElement? geometry = source.ReturnGeometry && feature.Geometry is not null
+                ? JsonSerializer.SerializeToElement(feature.Geometry,
+                    HonuaMobileNativeReplicaJsonContext.Default.IReadOnlyDictionaryStringObject)
                 : null;
             if (geometry is not null && crs is null)
             {
@@ -118,15 +123,12 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
 
             var attributes = feature.Attributes
                 .Where(pair => fields is null || fields.Contains(pair.Key))
-                .ToDictionary(pair => pair.Key, pair => JsonSerializer.SerializeToElement(pair.Value), StringComparer.Ordinal);
-            attributes["objectid"] = JsonSerializer.SerializeToElement(feature.Id);
-            var record = new FeatureRecord
-            {
-                Id = feature.Id.ToString(CultureInfo.InvariantCulture),
-                Attributes = attributes,
-                Geometry = geometry,
-            };
-            return GeoPackageSdkOfflineStoreAdapter.SerializeFeatureRecord(record, "objectid", crs);
+                .ToDictionary(
+                    pair => pair.Key,
+                    pair => JsonSerializer.SerializeToElement(pair.Value, HonuaMobileNativeReplicaJsonContext.Default.Object),
+                    StringComparer.Ordinal);
+            return GeoPackageSdkOfflineStoreAdapter.SerializeCachedFeature(
+                attributes, geometry, crs, feature.Id, feature.GlobalId);
         }).ToArray();
         return new NativeReplicaCachePage(upserts, page.DeletedObjectIds, page.NextPageToken, page.Checkpoint);
     }

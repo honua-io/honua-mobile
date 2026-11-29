@@ -109,7 +109,8 @@ public sealed partial class GeoPackageSyncStore
                 VALUES ($key, $value, $now)
                 ON CONFLICT (cursor_key) DO UPDATE SET
                     cursor_value = excluded.cursor_value, updated_at_utc = excluded.updated_at_utc;
-                """, ct, ("$key", scope), ("$value", JsonSerializer.Serialize(nextCursor)),
+                """, ct, ("$key", scope), ("$value", JsonSerializer.Serialize(
+                    nextCursor, HonuaMobileNativeReplicaJsonContext.Default.NativeReplicaCursor)),
                 ("$now", DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture))).ConfigureAwait(false);
 
             await ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
@@ -132,7 +133,7 @@ public sealed partial class GeoPackageSyncStore
             return new NativeReplicaCursor(null, null);
         }
 
-        return JsonSerializer.Deserialize<NativeReplicaCursor>((string)raw)
+        return JsonSerializer.Deserialize((string)raw, HonuaMobileNativeReplicaJsonContext.Default.NativeReplicaCursor)
             ?? throw new InvalidOperationException("The saved replica cursor is invalid.");
     }
 

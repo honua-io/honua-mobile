@@ -85,6 +85,46 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         Assert.Null(claimed.FirstGeoGrpcAttemptAtUtc);
     }
 
+#if HONUA_NATIVE_REPLICA_SDK
+    [Fact]
+    public async Task NativeReplicaDownload_IndexesByWireIdAndPreservesIndependentAttributesAfterRestart()
+    {
+        const string layer = "assets";
+        const string globalId = "e8c4a8d3-b387-40a2-a826-03b741308f95";
+        var source = new Honua.Sdk.Offline.Abstractions.OfflineSourceDescriptor
+        {
+            SourceId = layer,
+            Source = new SourceDescriptor { Id = layer, Protocol = FeatureProtocolIds.Grpc, Locator = new SourceLocator { ServiceId = "demo", LayerId = 1 } },
+            OutFields = ["OBJECTID"],
+        };
+        var page = NativeSdkOfflineSyncRunner.ToCachePage(source, new Honua.Sdk.Grpc.Models.DownloadReplicaPageResponse
+        {
+            Checkpoint = "baseline",
+            Upserts = [new Honua.Sdk.Grpc.Models.Feature
+            {
+                Id = 42,
+                GlobalId = globalId,
+                Attributes = new Dictionary<string, object?> { ["OBJECTID"] = "survey-42", ["ignored"] = true },
+            }],
+        });
+        await NativeReplicaDownload.RunAsync(CreateStore(), "account", "demo", 1, layer, (_, _, _) => Task.FromResult(page), default);
+
+        var reopened = CreateStore();
+        using var json = System.Text.Json.JsonDocument.Parse(Assert.Single(await reopened.GetFeaturesAsync(layer)));
+        Assert.Equal(globalId, json.RootElement.GetProperty("globalId").GetString());
+        var attribute = Assert.Single(json.RootElement.GetProperty("attributes").EnumerateObject());
+        Assert.Equal("OBJECTID", attribute.Name);
+        Assert.Equal("survey-42", attribute.Value.GetString());
+        await NativeReplicaDownload.RunAsync(reopened, "account", "demo", 1, layer, (checkpoint, token, _) =>
+        {
+            Assert.Equal("baseline", checkpoint);
+            Assert.Null(token);
+            return Task.FromResult(new NativeReplicaCachePage([], [42], null, "delta"));
+        }, default);
+        Assert.Empty(await reopened.GetFeaturesAsync(layer));
+    }
+#endif
+
     [Fact]
     public async Task NativeReplicaBaseline_StagesAcrossRestartAndReplacesCacheOnTerminalPage()
     {

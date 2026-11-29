@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Honua.Mobile.Offline.GeoPackage;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -11,6 +12,12 @@ internal sealed record NativeReplicaCachePage(
     IReadOnlyList<long> DeletedObjectIds,
     string? NextPageToken,
     string? Checkpoint);
+
+internal sealed record NativeReplicaScope(
+    [property: JsonPropertyName("endpointScope")] string EndpointScope,
+    [property: JsonPropertyName("serviceId")] string ServiceId,
+    [property: JsonPropertyName("layerId")] int LayerId,
+    [property: JsonPropertyName("layerKey")] string LayerKey);
 
 internal static class NativeReplicaDownload
 {
@@ -24,7 +31,8 @@ internal static class NativeReplicaDownload
         CancellationToken ct)
     {
         var scope = "native-replica:v1:" + JsonSerializer.Serialize(
-            new { endpointScope, serviceId, layerId, layerKey });
+            new NativeReplicaScope(endpointScope, serviceId, layerId, layerKey),
+            HonuaMobileNativeReplicaJsonContext.Default.NativeReplicaScope);
         await store.InitializeAsync(ct).ConfigureAwait(false);
         var cursor = await store.GetNativeReplicaCursorAsync(scope, ct).ConfigureAwait(false);
         do

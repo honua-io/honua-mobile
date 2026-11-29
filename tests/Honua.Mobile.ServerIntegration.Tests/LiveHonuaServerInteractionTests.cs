@@ -48,6 +48,69 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         Assert.True(response.IsSuccessStatusCode, $"Expected ready endpoint to succeed, got {(int)response.StatusCode}.");
     }
 
+#if HONUA_NATIVE_REPLICA_SDK
+    [SkippableFact]
+    public async Task LiveImage_NativeReplica_ReopensGeoPackageAndAppliesTombstone()
+    {
+        Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
+
+        const string packageId = "native-replica";
+        const string sourceId = "inspections";
+        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg") };
+        var manifest = new OfflinePackageManifest
+        {
+            PackageId = packageId,
+            Sources =
+            [
+                new OfflineSourceDescriptor
+                {
+                    SourceId = sourceId,
+                    PageSize = 2,
+                    Source = new SourceDescriptor
+                    {
+                        Id = sourceId,
+                        Protocol = FeatureProtocolIds.Grpc,
+                        Locator = new SourceLocator { ServiceId = _server.Options.ServiceId, LayerId = _server.Options.LayerId },
+                    },
+                },
+            ],
+        };
+
+        async Task<Dictionary<long, JsonElement>> SyncAndReadAsync()
+        {
+            await using var provider = new ServiceCollection()
+                .AddHonuaMobileSdk(CreateClientOptions(preferGrpc: true, allowRestFallbackOnGrpcFailure: false))
+                .AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, "test-account")
+                .BuildServiceProvider();
+            var result = await provider.GetRequiredService<Honua.Mobile.Offline.Sync.IOfflineSyncRunner>().SyncAsync();
+            Assert.True(result.Failed == 0, string.Join(Environment.NewLine, result.Failures.Select(f => f.Reason)));
+            var rows = await provider.GetRequiredService<IGeoPackageSyncStore>().GetFeaturesAsync($"sdk-package:{packageId}:{sourceId}");
+            return rows.Select(row => JsonSerializer.Deserialize<JsonElement>(row))
+                .ToDictionary(row => row.GetProperty("objectId").GetInt64());
+        }
+
+        using var writer = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
+        var baseline = await SyncAndReadAsync();
+        Assert.NotEmpty(baseline);
+        var objectId = await AddFeatureServerFeatureAsync(writer, "native-replica");
+        try
+        {
+            var updated = await SyncAndReadAsync();
+            var added = updated[objectId];
+            Assert.Equal("Live Image native-replica", added.GetProperty("attributes").GetProperty("site_name").GetString());
+            Assert.True(added.TryGetProperty("geometry", out _));
+        }
+        finally
+        {
+            await DeleteFeatureServerFeatureAsync(writer, objectId);
+        }
+
+        var deleted = await SyncAndReadAsync();
+        Assert.DoesNotContain(objectId, deleted.Keys);
+        Assert.All(baseline.Keys, id => Assert.Contains(id, deleted.Keys));
+    }
+#endif
+
     [SkippableFact]
     public async Task LiveImage_FeatureServerRestAndSdkFeatureContracts_RoundTrip()
     {
@@ -886,21 +949,24 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         bool allowRestFallbackOnGrpcFailure = true,
         bool supportsDurableGrpcEditReceipts = false)
     {
-        return new HonuaMobileClient(
-            new HttpClient(),
-            new HonuaMobileClientOptions
-            {
-                BaseUri = _server.BaseUri,
-                GrpcEndpoint = _server.Options.GrpcEndpoint ?? _server.BaseUri,
-                ApiKey = _server.Options.ApiKey,
-                BearerToken = _server.Options.BearerToken,
-                AllowInsecureTransportForDevelopment = _server.BaseUri.Scheme == Uri.UriSchemeHttp,
-                PreferGrpcForFeatureQueries = preferGrpc,
-                PreferGrpcForFeatureEdits = preferGrpc,
-                AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
-                SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
-            });
+        return new HonuaMobileClient(new HttpClient(),
+            CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure, supportsDurableGrpcEditReceipts));
     }
+
+    private HonuaMobileClientOptions CreateClientOptions(bool preferGrpc, bool allowRestFallbackOnGrpcFailure,
+        bool supportsDurableGrpcEditReceipts = false)
+        => new()
+        {
+            BaseUri = _server.BaseUri,
+            GrpcEndpoint = _server.Options.GrpcEndpoint ?? _server.BaseUri,
+            ApiKey = _server.Options.ApiKey,
+            BearerToken = _server.Options.BearerToken,
+            AllowInsecureTransportForDevelopment = _server.BaseUri.Scheme == Uri.UriSchemeHttp,
+            PreferGrpcForFeatureQueries = preferGrpc,
+            PreferGrpcForFeatureEdits = preferGrpc,
+            AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
+            SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
+        };
 
     private GeoPackageSyncStore CreateStore()
         => new(new GeoPackageSyncStoreOptions

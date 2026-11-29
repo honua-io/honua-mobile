@@ -1533,8 +1533,15 @@ ORDER BY f.object_id ASC;
 
     private static long ExtractObjectId(JsonElement root)
     {
+        // SDK records carry their canonical identity separately from user-defined layer fields.
+        if (root.TryGetProperty("objectId", out var cacheId) && cacheId.ValueKind == JsonValueKind.Number &&
+            cacheId.TryGetInt64(out var id))
+        {
+            return id;
+        }
+
         if (root.TryGetProperty("attributes", out var attributes) &&
-            TryReadObjectId(attributes, out var id))
+            TryReadObjectId(attributes, out id))
         {
             return id;
         }
