@@ -23,6 +23,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForQueries)
+        {
+            return await GetGrpcClient().ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureQueryRestAllowed();
+
         try
         {
             return await _featureServerClient.ListAttachmentsAsync(request, ct).ConfigureAwait(false);
@@ -49,6 +56,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForQueries)
+        {
+            return await GetGrpcClient().DownloadAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureQueryRestAllowed();
+
         try
         {
             return await _featureServerClient.DownloadAttachmentAsync(request, ct).ConfigureAwait(false);
@@ -70,6 +84,13 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().AddAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
 
         try
         {
@@ -93,6 +114,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
+
         try
         {
             return await _featureServerClient.UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
@@ -114,6 +142,13 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (CanUseGrpcForEdits)
+        {
+            return await GetGrpcClient().DeleteAttachmentAsync(request, ct).ConfigureAwait(false);
+        }
+
+        EnsureFeatureEditRestAllowed();
 
         try
         {

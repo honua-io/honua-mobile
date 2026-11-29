@@ -14,6 +14,22 @@ public sealed partial class HonuaMobileClient
         _options.Timeout > TimeSpan.Zero &&
         _options.Timeout <= TimeSpan.FromMinutes(5);
 
+    private void EnsureFeatureQueryRestAllowed()
+    {
+        if (_options.PreferGrpcForFeatureQueries && !_options.AllowRestFallbackOnGrpcFailure)
+        {
+            throw new NotSupportedException("This feature query requires GeoServices compatibility, which is disabled.");
+        }
+    }
+
+    private void EnsureFeatureEditRestAllowed()
+    {
+        if (_options.PreferGrpcForFeatureEdits && !_options.AllowRestFallbackOnGrpcEditFailure)
+        {
+            throw new NotSupportedException("This feature edit requires GeoServices compatibility, which is disabled.");
+        }
+    }
+
     internal HonuaGrpcClient GetGrpcClient()
     {
         if (Volatile.Read(ref _disposed) != 0)

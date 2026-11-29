@@ -8,7 +8,7 @@
 .NET MAUI mobile SDK for [Honua Server](https://github.com/honua-io/honua-server),
 the multi-protocol cloud-native geospatial server. It gives .NET mobile developers
 an offline-first foundation for field apps: GeoPackage storage, gRPC-first
-transport with REST fallback, dynamic field-collection forms, 3D scene
+transport with opt-in GeoServices REST compatibility, dynamic field-collection forms, 3D scene
 metadata, and connectivity-aware background sync. It also ships
 [`@honua-io/embed`](src/Honua.Embed/), a framework-agnostic web component package
 for embedding Honua maps and scenes.
@@ -30,7 +30,7 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 
 | Package | Purpose | Published |
 |---------|---------|-----------|
-| **Honua.Mobile.Sdk** | Transport, auth, gRPC-first client, REST fallback and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
+| **Honua.Mobile.Sdk** | Transport, auth, gRPC feature client, opt-in GeoServices compatibility and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
 | **Honua.Mobile.Offline** | GeoPackage storage, sync queue, map area download, conflict resolution | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
 | **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries and device location orchestration | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
@@ -78,7 +78,7 @@ var manifest = new OfflinePackageManifest
             Source = new SourceDescriptor
             {
                 Id = "field-sites",
-                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                Protocol = FeatureProtocolIds.Grpc,
                 Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
             },
         },
@@ -159,7 +159,10 @@ See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 
 ### gRPC Transport
 
-gRPC-first with automatic REST fallback:
+Honua feature queries, edits and attachments use gRPC by default. Set
+`PreferGrpcForFeatureQueries` or `PreferGrpcForFeatureEdits` to `false` when
+connecting to a GeoServices-only deployment. Read fallback after a native
+query failure requires `AllowRestFallbackOnGrpcFailure`.
 
 ```csharp
 var request = new QueryFeaturesRequest

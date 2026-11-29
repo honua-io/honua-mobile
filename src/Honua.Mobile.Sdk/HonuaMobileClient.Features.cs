@@ -93,10 +93,7 @@ public sealed partial class HonuaMobileClient
     /// <c>Idempotency-Key</c> so the server can dedupe a retried edit (at-most-once).
     /// </summary>
     /// <remarks>
-    /// When <paramref name="idempotencyKey"/> is supplied the FeatureServer edit is sent over REST even
-    /// if gRPC is preferred, because the gRPC edit contract does not yet carry the idempotency header;
-    /// routing over REST is what makes a post-crash re-upload safe. Callers that do not need at-most-once
-    /// semantics can pass <see langword="null"/> to keep the default (gRPC-preferred) transport selection.
+    /// The current SDK requires explicit REST compatibility for FeatureServer requests with a key.
     /// </remarks>
     /// <param name="request">SDK feature edit request.</param>
     /// <param name="idempotencyKey">Stable client-generated key (≤200 chars, no control characters), or <see langword="null"/>.</param>
@@ -226,6 +223,7 @@ public sealed partial class HonuaMobileClient
             }
         }
 
+        EnsureFeatureQueryRestAllowed();
         try
         {
             return await _featureServerClient.QueryAsync(request, ct).ConfigureAwait(false);
@@ -250,6 +248,7 @@ public sealed partial class HonuaMobileClient
         FeatureQueryRequest request,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        EnsureFeatureQueryRestAllowed();
         await using var restEnumerator = _featureServerClient.QueryPagesAsync(request, ct).GetAsyncEnumerator(ct);
         while (true)
         {
@@ -301,6 +300,7 @@ public sealed partial class HonuaMobileClient
             }
         }
 
+        EnsureFeatureEditRestAllowed();
         using var raw = await ApplyFeatureServerSdkEditsRestAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         return ToFeatureServerFeatureEditResponse(raw.RootElement);
     }

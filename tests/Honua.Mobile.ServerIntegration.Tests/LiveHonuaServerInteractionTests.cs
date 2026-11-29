@@ -211,7 +211,17 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
 
-        using var client = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
+        using var http = new HttpClient();
+        using var client = new HonuaMobileClient(
+            http,
+            new HonuaMobileClientOptions
+            {
+                BaseUri = _server.BaseUri,
+                GrpcEndpoint = _server.Options.GrpcEndpoint ?? _server.BaseUri,
+                ApiKey = _server.Options.ApiKey,
+                BearerToken = _server.Options.BearerToken,
+                AllowInsecureTransportForDevelopment = _server.BaseUri.Scheme == Uri.UriSchemeHttp,
+            });
 
         // Conformance: the gRPC query response (mapped to FeatureServer JSON) must
         // conform to the canonical geospatial.v1.QueryFeaturesResponse contract.
