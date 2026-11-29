@@ -36,6 +36,11 @@ internal static class NativeReplicaDownload
                 throw new InvalidOperationException("A replica page must return exactly one continuation token or checkpoint.");
             }
 
+            if (page.NextPageToken is not null && string.Equals(page.NextPageToken, cursor.PageToken, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("The replica continuation token did not advance.");
+            }
+
             var next = page.NextPageToken is null
                 ? new NativeReplicaCursor(page.Checkpoint, null)
                 : new NativeReplicaCursor(cursor.Checkpoint, page.NextPageToken);

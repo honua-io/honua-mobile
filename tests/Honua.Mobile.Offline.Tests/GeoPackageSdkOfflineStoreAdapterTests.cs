@@ -167,6 +167,38 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangeJournal_KeepsLegacyEditsPendingWhenNativeSyncStarts()
+    {
+        var legacy = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        await legacy.EnqueueAsync(CreateJournalEntry("area-1", "parks", "op-1"));
+
+        var native = new GeoPackageSdkOfflineStoreAdapter(CreateStore(), "account-a");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => native.GetPendingAsync("area-1", 10));
+
+        var pending = await legacy.GetPendingAsync("area-1", 10);
+        Assert.Equal("op-1", Assert.Single(pending).OperationId);
+    }
+
+    [Fact]
+    public async Task ChangeJournal_ReplaysNativeEditsOnlyWithinTheirOriginalScope()
+    {
+        var native = new GeoPackageSdkOfflineStoreAdapter(CreateStore(), "account-a");
+        await native.EnqueueAsync(CreateJournalEntry("area-1", "parks", "op-1",
+            new FeatureSource { ServiceId = "parks", LayerId = 2 }));
+
+        var otherScope = new GeoPackageSdkOfflineStoreAdapter(CreateStore(), "account-b");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => otherScope.GetPendingAsync("area-1", 10));
+        var legacy = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => legacy.GetPendingAsync("area-1", 10));
+
+        var reopened = new GeoPackageSdkOfflineStoreAdapter(CreateStore(), "account-a");
+        var entry = Assert.Single(await reopened.GetPendingAsync("area-1", 10));
+        Assert.Equal("op-1", entry.OperationId);
+        Assert.Equal("parks", entry.Source.ServiceId);
+        Assert.Equal(2, entry.Source.LayerId);
+    }
+
+    [Fact]
     public async Task ChangeJournal_DurablyRecordsProviderIdsWhenAnUploadSucceeds()
     {
         var adapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
@@ -323,13 +355,13 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
             },
         };
 
-    private static OfflineChangeJournalEntry CreateJournalEntry(string packageId, string sourceId, string operationId)
+    private static OfflineChangeJournalEntry CreateJournalEntry(string packageId, string sourceId, string operationId, FeatureSource? source = null)
         => new()
         {
             OperationId = operationId,
             PackageId = packageId,
             SourceId = sourceId,
-            Source = new FeatureSource { CollectionId = sourceId },
+            Source = source ?? new FeatureSource { CollectionId = sourceId },
             OperationKind = OfflineEditOperationKind.Update,
             Feature = new FeatureEditFeature
             {

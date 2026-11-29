@@ -18,6 +18,18 @@ or a completion against its pinned form version and recover the outcome when
 connectivity returns. The adapter guide covers package requirements, cancellation
 and access changes. [Offline assigned work](../offline-assigned-work.md)
 
+### Native gRPC sync preview
+
+Build against the matching preview SDK with `-p:HonuaNativeReplicaSdkVersion=<version>`
+and use `AddHonuaNativeGeoPackageOfflineSync` with a stable, non-secret `accountScope`
+and a GeoPackage directory dedicated to that endpoint and account. Use gRPC
+service and layer IDs in the package manifest. The runner sends keyed native
+edits and downloads native replica pages. It publishes a baseline and its
+checkpoint together, then applies each delta and its continuation atomically.
+Keep pending edits from existing legacy journals in their original transport
+scope until they have been resolved. Existing registrations remain available
+for applications using the published SDK and legacy servers.
+
 ## Core Concepts
 
 ### Offline-First Architecture

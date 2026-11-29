@@ -20,15 +20,26 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     IOfflineSyncCheckpointStore,
     IOfflineSyncStateStore
 {
+    private const string NativeJournalProtocol = "grpc-feature-edit-v1";
     private readonly IGeoPackageSyncStore _store;
+    private readonly string? _nativeJournalProtocol;
 
     /// <summary>
     /// Initializes a new <see cref="GeoPackageSdkOfflineStoreAdapter"/>.
     /// </summary>
     /// <param name="store">Mobile GeoPackage sync store.</param>
     public GeoPackageSdkOfflineStoreAdapter(IGeoPackageSyncStore store)
+        : this(store, nativeJournalScope: null)
+    {
+    }
+
+    /// <summary>Creates a journal for the selected feature edit transport.</summary>
+    public GeoPackageSdkOfflineStoreAdapter(IGeoPackageSyncStore store, string? nativeJournalScope)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _nativeJournalProtocol = nativeJournalScope is null ? null :
+            NativeJournalProtocol + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(nativeJournalScope)));
     }
 
     /// <inheritdoc />
@@ -94,7 +105,25 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var pending = await _store.GetPendingByLayerKeyPrefixAsync(GetPackageKeyPrefix(packageId), maxCount, ct).ConfigureAwait(false);
-        return pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
+        try
+        {
+            if (pending.Any(operation =>
+                !CanReplay(DeserializePayload(operation.PayloadJson).Protocol)))
+            {
+                throw new InvalidOperationException("The queue contains edits from a different sync transport. Verify their server outcomes before changing transports.");
+            }
+
+            return pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
+        }
+        catch
+        {
+            foreach (var operation in pending)
+            {
+                await _store.MarkPendingAsync(operation.OperationId, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -197,7 +226,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             ct).ConfigureAwait(false);
     }
 
-    private static OfflineEditOperation ToMobileOperation(OfflineChangeJournalEntry entry)
+    private OfflineEditOperation ToMobileOperation(OfflineChangeJournalEntry entry)
     {
         var payload = ToPayload(entry);
         return new OfflineEditOperation
@@ -218,15 +247,25 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         };
     }
 
-    private static OfflineOperationPayload ToPayload(OfflineChangeJournalEntry entry)
+    private bool CanReplay(string? protocol)
+        => _nativeJournalProtocol is null
+            ? protocol?.StartsWith(NativeJournalProtocol, StringComparison.Ordinal) != true
+            : string.Equals(protocol, _nativeJournalProtocol, StringComparison.Ordinal);
+
+    private OfflineOperationPayload ToPayload(OfflineChangeJournalEntry entry)
     {
         var isOgc = !string.IsNullOrWhiteSpace(entry.Source.CollectionId);
+        if (_nativeJournalProtocol is not null && (isOgc || string.IsNullOrWhiteSpace(entry.Source.ServiceId) || entry.Source.LayerId is null))
+        {
+            throw new InvalidOperationException("Native edit journals require a gRPC service and layer.");
+        }
+
         return new OfflineOperationPayload
         {
             PackageId = entry.PackageId,
             SourceId = entry.SourceId,
             BaseSyncToken = entry.BaseSyncToken,
-            Protocol = isOgc ? "ogcfeatures" : "FeatureServer",
+            Protocol = _nativeJournalProtocol ?? (isOgc ? "ogcfeatures" : "FeatureServer"),
             ServiceId = entry.Source.ServiceId,
             LayerId = entry.Source.LayerId,
             CollectionId = entry.Source.CollectionId,
@@ -375,7 +414,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             .ToArray();
     }
 
-    private static string SerializeFeatureRecord(FeatureRecord feature, string? objectIdFieldName, string? sourceCrs)
+    internal static string SerializeFeatureRecord(FeatureRecord feature, string? objectIdFieldName, string? sourceCrs)
     {
         var attributes = new Dictionary<string, JsonElement>(feature.Attributes, StringComparer.Ordinal);
         var objectIdField = string.IsNullOrWhiteSpace(objectIdFieldName) ? "objectid" : objectIdFieldName;
@@ -532,7 +571,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             ? $"sdk-state:{packageId}"
             : $"sdk-state:{packageId}:{sourceId}";
 
-    private static string GetPackageSourceKey(string packageId, string sourceId)
+    internal static string GetPackageSourceKey(string packageId, string sourceId)
         => $"{GetPackageKeyPrefix(packageId)}{sourceId}";
 
     private static string GetPackageKeyPrefix(string packageId)

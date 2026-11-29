@@ -11,7 +11,11 @@ namespace Honua.Mobile.Sdk.Features;
 /// </summary>
 public sealed class HonuaMobileSdkFeatureClient :
     IHonuaFeatureQueryClient,
+#if HONUA_NATIVE_REPLICA_SDK
+    IHonuaIdempotentFeatureEditClient,
+#else
     IHonuaFeatureEditClient,
+#endif
     IHonuaFeatureAttachmentClient
 {
     private readonly HonuaMobileClient _client;
@@ -87,6 +91,18 @@ public sealed class HonuaMobileSdkFeatureClient :
             };
         }
     }
+
+#if HONUA_NATIVE_REPLICA_SDK
+    /// <inheritdoc />
+    public Task<FeatureEditResponse> ApplyIdempotentEditsAsync(
+        FeatureEditRequest request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => _client.ApplyNativeEditsAsync(request, idempotencyKey, cancellationToken);
+
+    /// <summary>Downloads one native replica page through the configured gRPC endpoint.</summary>
+    public Task<Honua.Sdk.Grpc.Models.DownloadReplicaPageResponse> DownloadReplicaPageAsync(
+        Honua.Sdk.Grpc.Models.DownloadReplicaPageRequest request, CancellationToken cancellationToken = default)
+        => _client.DownloadNativeReplicaPageAsync(request, cancellationToken);
+#endif
 
     /// <inheritdoc />
     public Task<IReadOnlyList<FeatureAttachmentInfo>> ListAttachmentsAsync(

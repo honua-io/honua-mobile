@@ -92,6 +92,13 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+#if HONUA_NATIVE_REPLICA_SDK
+        if (CanUseGrpcForEdits && !string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            var response = await ApplyNativeEditsAsync(ToSdkFeatureEditRequest(request), idempotencyKey, ct).ConfigureAwait(false);
+            return ToLegacyFeatureEditJsonDocument(response);
+        }
+#endif
         if (string.IsNullOrWhiteSpace(idempotencyKey) && CanUseGrpcForEdits)
         {
             try
