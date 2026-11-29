@@ -14,9 +14,11 @@ public sealed partial class HonuaMobileClient
         _options.Timeout > TimeSpan.Zero &&
         _options.Timeout <= TimeSpan.FromMinutes(5);
 
+    internal bool AllowsFeatureQueryRest => !_options.PreferGrpcForFeatureQueries || _options.AllowRestFallbackOnGrpcFailure;
+
     private void EnsureFeatureQueryRestAllowed()
     {
-        if (_options.PreferGrpcForFeatureQueries && !_options.AllowRestFallbackOnGrpcFailure)
+        if (!AllowsFeatureQueryRest)
         {
             throw new NotSupportedException("This feature query requires GeoServices compatibility, which is disabled.");
         }

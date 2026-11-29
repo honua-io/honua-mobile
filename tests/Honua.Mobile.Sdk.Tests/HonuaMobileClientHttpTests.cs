@@ -396,6 +396,15 @@ public sealed class HonuaMobileClientHttpTests
                 Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
             },
             "durable-operation-key"));
+        var attachments = new Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient(client);
+        Assert.False(attachments.AttachmentCapabilities.SupportsDownload);
+        await Assert.ThrowsAsync<NotSupportedException>(() => attachments.DownloadAttachmentAsync(
+            new FeatureAttachmentDownloadRequest
+            {
+                Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+                ObjectId = 42,
+                AttachmentId = 7,
+            }));
         Assert.Empty(requestPaths);
     }
 

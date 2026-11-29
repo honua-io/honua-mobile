@@ -159,7 +159,8 @@ See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 
 ### gRPC Transport
 
-Honua feature queries, edits and attachments use gRPC by default. Set
+Honua feature queries, edits and attachment listing and mutations use gRPC by default.
+Direct attachment download requires GeoServices query compatibility with the pinned SDK. Set
 `PreferGrpcForFeatureQueries` or `PreferGrpcForFeatureEdits` to `false` when
 connecting to a GeoServices-only deployment. Read fallback after a native
 query failure requires `AllowRestFallbackOnGrpcFailure`.

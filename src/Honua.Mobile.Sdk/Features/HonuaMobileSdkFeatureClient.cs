@@ -39,14 +39,14 @@ public sealed class HonuaMobileSdkFeatureClient :
     };
 
     /// <inheritdoc />
-    public FeatureAttachmentCapabilities AttachmentCapabilities { get; } = new()
+    public FeatureAttachmentCapabilities AttachmentCapabilities => new()
     {
         SupportsList = true,
-        SupportsDownload = true,
+        SupportsDownload = _client.AllowsFeatureQueryRest,
         SupportsAdd = true,
         SupportsUpdate = true,
         SupportsDelete = true,
-        NativeSurface = "HonuaMobileClient FeatureServer attachments",
+        NativeSurface = "HonuaMobileClient feature attachments",
     };
 
     /// <inheritdoc />

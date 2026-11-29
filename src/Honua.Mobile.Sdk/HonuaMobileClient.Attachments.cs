@@ -45,7 +45,7 @@ public sealed partial class HonuaMobileClient
     }
 
     /// <summary>
-    /// Downloads one FeatureServer attachment using the shared SDK attachment contract.
+    /// Downloads one FeatureServer attachment when GeoServices query compatibility is enabled.
     /// </summary>
     /// <param name="request">SDK attachment download request.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -55,11 +55,6 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-
-        if (CanUseGrpcForQueries)
-        {
-            return await GetGrpcClient().DownloadAttachmentAsync(request, ct).ConfigureAwait(false);
-        }
 
         EnsureFeatureQueryRestAllowed();
 
