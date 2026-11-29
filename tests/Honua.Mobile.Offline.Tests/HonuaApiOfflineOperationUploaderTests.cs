@@ -475,7 +475,116 @@ public sealed class HonuaApiOfflineOperationUploaderTests
         Assert.Contains(operation.OperationId, capturedKeys[0]!, StringComparison.Ordinal);
     }
 
-    private static HonuaApiOfflineOperationUploader CreateUploader(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> responder)
+    [Theory]
+    [InlineData(true, 25, OfflineOperationType.Add, false, "replay window")]
+    [InlineData(false, 0, OfflineOperationType.Add, false, "Durable Geo gRPC receipts")]
+    [InlineData(true, 0, OfflineOperationType.Delete, false, "ordinary adds only")]
+    [InlineData(true, 0, OfflineOperationType.Update, false, "ordinary adds only")]
+    [InlineData(true, 0, OfflineOperationType.Add, true, "ordinary adds only")]
+    public async Task GeoGrpcUnsafeReplayStopsWithoutRest(
+        bool capable,
+        int attemptHoursAgo,
+        OfflineOperationType operationType,
+        bool force,
+        string reason)
+    {
+        var uploader = CreateUploader((_, _) => throw new InvalidOperationException("Unexpected REST request."), capable);
+        var operation = new OfflineEditOperation
+        {
+            LayerKey = "assets",
+            TargetCollection = "assets",
+            OperationType = operationType,
+            FirstGeoGrpcAttemptAtUtc = DateTimeOffset.UtcNow.AddHours(-attemptHoursAgo),
+            PayloadJson = """{"protocol":"geogrpc","serviceId":"assets","layerId":0,"feature":{"attributes":{"name":"a"}}}""",
+        };
+
+        var result = await uploader.UploadAsync(operation, force);
+
+        Assert.Equal(UploadOutcome.FatalFailure, result.Outcome);
+        Assert.Contains(reason, result.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(18, true, UploadOutcome.Success)]
+    [InlineData(17, true, UploadOutcome.FatalFailure)]
+    [InlineData(18, false, UploadOutcome.FatalFailure)]
+    public void GeoGrpcReceiptRequiresEachAddToBeAcknowledged(
+        long secondObjectId,
+        bool secondSucceeded,
+        UploadOutcome outcome)
+    {
+        var receipt = new Honua.Sdk.Grpc.Models.ApplyEditsResponse
+        {
+            AddResults =
+            [
+                new() { ObjectId = 17, Success = true },
+                new() { ObjectId = secondObjectId, Success = secondSucceeded },
+            ],
+        };
+
+        var result = HonuaApiOfflineOperationUploader.ReadGeoGrpcAddReceipt(receipt, 2);
+
+        Assert.Equal(outcome, result.Outcome);
+        if (outcome == UploadOutcome.Success)
+        {
+            Assert.Equal(["17", "18"], result.ServerFeatureIds);
+        }
+        else
+        {
+            Assert.Contains("Review the server", result.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task GeoGrpcOldCaptureUsesNativeKeyAndSamePayloadOnRetry()
+    {
+        List<Honua.Sdk.Grpc.Models.ApplyEditsRequest> requests = [];
+        var uploader = CreateUploader(
+            (_, _) => throw new InvalidOperationException("Unexpected REST request."),
+            durableGrpcReceipts: true,
+            (request, _) =>
+            {
+                requests.Add(request);
+                if (requests.Count == 1)
+                {
+                    throw new Honua.Sdk.Grpc.HonuaGrpcException(Grpc.Core.StatusCode.Unavailable, "Receipt not received.");
+                }
+
+                return Task.FromResult(new Honua.Sdk.Grpc.Models.ApplyEditsResponse
+                {
+                    AddResults = [new() { ObjectId = 17, Success = true }],
+                });
+            });
+        var operation = new OfflineEditOperation
+        {
+            LayerKey = "assets",
+            TargetCollection = "assets",
+            OperationType = OfflineOperationType.Add,
+            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-7),
+            FirstGeoGrpcAttemptAtUtc = DateTimeOffset.UtcNow,
+            PayloadJson = """{"protocol":"geogrpc","serviceId":"assets","layerId":0,"feature":{"attributes":{"name":"a","quantity":3},"geometry":{"x":1,"y":2}}}""",
+        };
+
+        Assert.Equal(UploadOutcome.RetryableFailure, (await uploader.UploadAsync(operation, forceWrite: false)).Outcome);
+        Assert.Equal(UploadOutcome.Success, (await uploader.UploadAsync(operation, forceWrite: false)).Outcome);
+
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, request =>
+        {
+            Assert.Contains(operation.OperationId, request.IdempotencyKey, StringComparison.Ordinal);
+            Assert.Equal("assets", request.ServiceId);
+            Assert.True(request.RollbackOnFailure);
+            var feature = Assert.Single(Assert.IsAssignableFrom<IEnumerable<Honua.Sdk.Grpc.Models.Feature>>(request.Adds));
+            Assert.Equal(3L, feature.Attributes["quantity"]);
+            Assert.NotNull(feature.Geometry);
+        });
+        Assert.Equal(requests[0].IdempotencyKey, requests[1].IdempotencyKey);
+    }
+
+    private static HonuaApiOfflineOperationUploader CreateUploader(
+        Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> responder,
+        bool durableGrpcReceipts = false,
+        Func<Honua.Sdk.Grpc.Models.ApplyEditsRequest, CancellationToken, Task<Honua.Sdk.Grpc.Models.ApplyEditsResponse>>? applyGeoGrpcEdits = null)
     {
         var client = new HonuaMobileClient(
             new HttpClient(new StubHttpMessageHandler((request, ct) => Task.FromResult(responder(request, ct))))
@@ -486,9 +595,12 @@ public sealed class HonuaApiOfflineOperationUploaderTests
             {
                 BaseUri = new Uri("https://api.honua.test"),
                 PreferGrpcForFeatureEdits = false,
+                SupportsDurableGrpcEditReceipts = durableGrpcReceipts,
             });
 
-        return new HonuaApiOfflineOperationUploader(client);
+        return applyGeoGrpcEdits is null
+            ? new HonuaApiOfflineOperationUploader(client)
+            : new HonuaApiOfflineOperationUploader(client, applyGeoGrpcEdits);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

@@ -20,6 +20,12 @@ public sealed class GeoPackageSyncStoreOptions
     public string? EncryptionKey { get; init; }
 
     /// <summary>
+    /// Marks new ordinary FeatureServer adds for Geo gRPC replay. Enable this only with the
+    /// mobile uploader and a deployment configured for durable Geo gRPC edit receipts.
+    /// </summary>
+    public bool QueueFeatureServerAddsForGeoGrpc { get; init; }
+
+    /// <summary>
     /// When <see langword="true"/>, the parent directory of <see cref="DatabasePath"/> is created automatically. Defaults to <see langword="true"/>.
     /// </summary>
     public bool AutoCreateDirectory { get; init; } = true;
@@ -103,6 +109,8 @@ public sealed class OfflineEditOperation
     /// Number of previous upload attempts for this operation.
     /// </summary>
     public int AttemptCount { get; init; }
+
+    internal DateTimeOffset? FirstGeoGrpcAttemptAtUtc { get; init; }
 }
 
 /// <summary>

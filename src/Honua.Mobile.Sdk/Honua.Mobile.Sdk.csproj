@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Honua.Mobile.Sdk.Tests" />
+    <InternalsVisibleTo Include="Honua.Mobile.Offline" />
   </ItemGroup>
 
   <ItemGroup>

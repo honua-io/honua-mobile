@@ -32,6 +32,14 @@ public sealed class HonuaMobileClientOptions
     public bool PreferGrpcForFeatureEdits { get; init; } = true;
 
     /// <summary>
+    /// Enables explicit Geo gRPC offline adds for a deployment that guarantees atomic
+    /// unary edit receipts with at least 24 hours of retention on every serving node.
+    /// The queue must stay bound to the same endpoint, tenant, and authenticated actor.
+    /// Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool SupportsDurableGrpcEditReceipts { get; init; }
+
+    /// <summary>
     /// When <see langword="true"/>, the client automatically falls back to REST when a gRPC
     /// query call fails. Defaults to <see langword="true"/>. This governs read-only queries only;
     /// mutating edits are governed separately by <see cref="AllowRestFallbackOnGrpcEditFailure"/>.

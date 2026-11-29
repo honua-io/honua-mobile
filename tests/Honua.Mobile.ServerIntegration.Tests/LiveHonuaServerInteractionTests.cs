@@ -251,6 +251,81 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     }
 
     [SkippableFact]
+    public async Task LiveImage_QueuedGeoGrpcAdd_ReplaysSameReceiptAndPreservesGeometry()
+    {
+        Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
+
+        using var client = CreateMobileClient(
+            preferGrpc: false, allowRestFallbackOnGrpcFailure: false, supportsDurableGrpcEditReceipts: true);
+        using var restClient = CreateMobileClient(preferGrpc: false);
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_rootDirectory, "grpc-edit-queue.gpkg"),
+            QueueFeatureServerAddsForGeoGrpc = true,
+        });
+        await store.InitializeAsync();
+
+        const double x = -158.01;
+        const double y = 21.31;
+        await store.EnqueueAsync(new OfflineEditOperation
+        {
+            LayerKey = $"{_server.Options.ServiceId}/{_server.Options.LayerId}",
+            TargetCollection = _server.Options.ServiceId,
+            OperationType = OfflineOperationType.Add,
+            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-7),
+            PayloadJson = JsonSerializer.Serialize(new
+            {
+                protocol = "featureserver",
+                serviceId = _server.Options.ServiceId,
+                layerId = _server.Options.LayerId,
+                feature = new { attributes = CreateFeatureAttributes("keyed-grpc-add"), geometry = new { x, y } },
+            }, JsonOptions),
+        });
+
+        var claimed = Assert.Single(await store.GetPendingAsync(1));
+        using (var payload = JsonDocument.Parse(claimed.PayloadJson))
+        {
+            Assert.Equal("geogrpc", payload.RootElement.GetProperty("protocol").GetString());
+        }
+
+        var uploader = new HonuaApiOfflineOperationUploader(client);
+        var cleanupIds = new HashSet<long>();
+        try
+        {
+            var first = await uploader.UploadAsync(claimed, forceWrite: false);
+            Assert.True(first.Outcome == UploadOutcome.Success, first.Message);
+            var firstId = long.Parse(Assert.Single(first.ServerFeatureIds), CultureInfo.InvariantCulture);
+            cleanupIds.Add(firstId);
+
+            // Retry without acknowledging the first response locally, as after a lost response.
+            var replay = await uploader.UploadAsync(claimed, forceWrite: false);
+            Assert.True(replay.Outcome == UploadOutcome.Success, replay.Message);
+            var replayId = long.Parse(Assert.Single(replay.ServerFeatureIds), CultureInfo.InvariantCulture);
+            cleanupIds.Add(replayId);
+            Assert.Equal(firstId, replayId);
+
+            using var query = await restClient.QueryFeaturesAsync(new QueryFeaturesRequest
+            {
+                ServiceId = _server.Options.ServiceId,
+                LayerId = _server.Options.LayerId,
+                Where = FormattableString.Invariant($"objectid = {firstId}"),
+                ReturnGeometry = true,
+            });
+            var saved = Assert.Single(query.RootElement.GetProperty("features").EnumerateArray());
+            var geometry = saved.GetProperty("geometry");
+            Assert.Equal(x, geometry.GetProperty("x").GetDouble(), precision: 5);
+            Assert.Equal(y, geometry.GetProperty("y").GetDouble(), precision: 5);
+        }
+        finally
+        {
+            foreach (var objectId in cleanupIds)
+            {
+                await DeleteFeatureServerFeatureAsync(restClient, objectId);
+            }
+        }
+    }
+
+    [SkippableFact]
     public async Task LiveImage_GrpcFeatureQueryStream_RoundTrip()
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
@@ -796,7 +871,10 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         return new HttpClient { BaseAddress = _server.BaseUri, Timeout = TimeSpan.FromSeconds(30) };
     }
 
-    private HonuaMobileClient CreateMobileClient(bool preferGrpc, bool allowRestFallbackOnGrpcFailure = true)
+    private HonuaMobileClient CreateMobileClient(
+        bool preferGrpc,
+        bool allowRestFallbackOnGrpcFailure = true,
+        bool supportsDurableGrpcEditReceipts = false)
     {
         return new HonuaMobileClient(
             new HttpClient(),
@@ -810,6 +888,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 PreferGrpcForFeatureQueries = preferGrpc,
                 PreferGrpcForFeatureEdits = preferGrpc,
                 AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
+                SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
             });
     }
 

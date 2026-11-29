@@ -15,7 +15,7 @@ namespace Honua.Mobile.Offline.Sync;
 /// Uploads offline edit operations to the Honua API, supporting both FeatureServer (Esri-style)
 /// and OGC Features API protocols.
 /// </summary>
-public sealed class HonuaApiOfflineOperationUploader : IOfflineOperationUploader
+public sealed partial class HonuaApiOfflineOperationUploader : IOfflineOperationUploader
 {
     private readonly HonuaMobileClient _client;
 
@@ -47,9 +47,16 @@ public sealed class HonuaApiOfflineOperationUploader : IOfflineOperationUploader
 
         try
         {
+            if (operation.FirstGeoGrpcAttemptAtUtc.HasValue &&
+                !string.Equals(payload.Protocol, "geogrpc", StringComparison.OrdinalIgnoreCase))
+            {
+                return GeoGrpcReview("The queued protocol does not match its durable Geo gRPC claim.");
+            }
+
             return payload.Protocol.ToLowerInvariant() switch
             {
                 "featureserver" or "esri" => await UploadFeatureServerAsync(operation, payload, forceWrite, ct).ConfigureAwait(false),
+                "geogrpc" => await UploadGeoGrpcAddAsync(operation, payload, forceWrite, ct).ConfigureAwait(false),
                 "ogcfeatures" or "ogc" => await UploadOgcAsync(operation, payload, ct).ConfigureAwait(false),
                 _ => new UploadResult { Outcome = UploadOutcome.FatalFailure, Message = $"Unsupported protocol '{payload.Protocol}'." },
             };
@@ -459,7 +466,8 @@ public sealed class OfflineOperationPayload
     public string? BaseSyncToken { get; init; }
 
     /// <summary>
-    /// API protocol to use: <c>"FeatureServer"</c>/<c>"esri"</c> or <c>"ogcfeatures"</c>/<c>"ogc"</c>. Defaults to <c>"FeatureServer"</c>.
+    /// API protocol to use: <c>"FeatureServer"</c>/<c>"esri"</c>, <c>"geogrpc"</c> for explicit queued adds,
+    /// or <c>"ogcfeatures"</c>/<c>"ogc"</c>. Defaults to <c>"FeatureServer"</c>.
     /// </summary>
     public string Protocol { get; init; } = "FeatureServer";
 
