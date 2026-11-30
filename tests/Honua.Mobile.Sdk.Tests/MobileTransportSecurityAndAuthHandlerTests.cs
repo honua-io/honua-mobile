@@ -353,8 +353,10 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         using var client = new HttpClient(handler) { BaseAddress = new Uri("https://api.honua.test") };
 
-        // 1. Dynamic AccessTokenProvider supplies a bearer token (latches observed session).
+        // 1. Dynamic AccessTokenProvider supplies a bearer token on consecutive requests.
         await client.GetAsync("/step1");
+        currentToken = "rotated-bearer-token";
+        await client.GetAsync("/step1b");
 
         // 2. AccessTokenProvider later returns null: fails closed without downgrading to FallbackApiKey.
         currentToken = null;
@@ -365,8 +367,32 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         await client.GetAsync("/step3");
 
         Assert.Equal(("Bearer dynamic-bearer-token", null), seenHeaders[0]);
-        Assert.Equal((null, null), seenHeaders[1]);
-        Assert.Equal((null, "dev-fallback-key"), seenHeaders[2]);
+        Assert.Equal(("Bearer rotated-bearer-token", null), seenHeaders[1]);
+        Assert.Equal((null, null), seenHeaders[2]);
+        Assert.Equal((null, "dev-fallback-key"), seenHeaders[3]);
+    }
+
+    [Fact]
+    public async Task HonuaAuthHttpMessageHandler_ExplicitAuthorizationHeaderOverPlainHttp_RefusesToSend()
+    {
+        var sent = false;
+        using var handler = new HonuaAuthHttpMessageHandler(
+            new HonuaAuthHttpMessageHandlerOptions
+            {
+                BaseUri = new Uri("http://api.honua.test"),
+            },
+            new StubHttpMessageHandler(_ =>
+            {
+                sent = true;
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }));
+
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://api.honua.test") };
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/features");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "caller-secret-token");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(request));
+        Assert.False(sent);
     }
 
     [Fact]

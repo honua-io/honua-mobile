@@ -120,9 +120,11 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // An explicit Authorization header supplied by the caller always wins.
+        // An explicit Authorization header supplied by the caller always wins,
+        // while still enforcing the transport-security policy.
         if (request.Headers.Authorization is not null)
         {
+            EnsureSecureTransport(request);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -158,30 +160,31 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
-        // Provider returned null: if a bearer session was previously active, fail closed instead
-        // of downgrading to a fallback API key.
-        var sessionLapsed = Volatile.Read(ref _hasObservedBearerSession) != 0 &&
-            _options.FailClosedOnExpiredBearerToken;
-
-        string? bearerToken = null;
-        if (!sessionLapsed)
+        // Always consult AccessTokenProvider before treating a prior bearer session as lapsed;
+        // the observed-session latch only suppresses static/fallback credentials once no live
+        // dynamic token is available.
+        if (_options.AccessTokenProvider is not null)
         {
-            bearerToken = _options.BearerToken;
-            if (_options.AccessTokenProvider is not null)
+            var dynamicToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(dynamicToken))
             {
-                var dynamicToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(dynamicToken))
-                {
-                    Interlocked.Exchange(ref _hasObservedBearerSession, 1);
-                    bearerToken = dynamicToken;
-                }
+                Interlocked.Exchange(ref _hasObservedBearerSession, 1);
+                EnsureSecureTransport(request);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dynamicToken);
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(bearerToken))
+        // Neither AuthTokenProvider nor AccessTokenProvider yielded a live token: if a bearer
+        // session was previously active, fail closed instead of downgrading to static or
+        // fallback credentials.
+        var sessionLapsed = Volatile.Read(ref _hasObservedBearerSession) != 0 &&
+            _options.FailClosedOnExpiredBearerToken;
+
+        if (!sessionLapsed && !string.IsNullOrWhiteSpace(_options.BearerToken))
         {
             EnsureSecureTransport(request);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.BearerToken);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -191,6 +194,10 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         {
             EnsureSecureTransport(request);
             request.Headers.TryAddWithoutValidation(ApiKeyHeader, _options.FallbackApiKey);
+        }
+        else if (request.Headers.Contains(ApiKeyHeader))
+        {
+            EnsureSecureTransport(request);
         }
 
         return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
