@@ -1,7 +1,6 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-#if HONUA_NATIVE_REPLICA_SDK
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
@@ -133,4 +132,3 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
         return new NativeReplicaCachePage(upserts, page.DeletedObjectIds, page.NextPageToken, page.Checkpoint);
     }
 }
-#endif

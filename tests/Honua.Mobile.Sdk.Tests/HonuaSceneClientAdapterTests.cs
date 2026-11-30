@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Scenes;
+using Honua.Sdk.Scenes;
 using Honua.Sdk.Scenes.Exceptions;
 
 namespace Honua.Mobile.Sdk.Tests;
@@ -377,6 +378,114 @@ public sealed class HonuaSceneClientAdapterTests
         var ex = await Assert.ThrowsAsync<HonuaSceneException>(() => client.Scenes.ListScenesAsync());
 
         Assert.Contains("invalid JSON", ex.Message);
+    }
+
+    [Fact]
+    public async Task SceneClient_SupportsCatalogResolutionAndProtectedAssetSessionsWithMobileAuth()
+    {
+        var seenAuthHeaders = new List<string?>();
+        var controlHandler = new RecordingHandler((request, _) =>
+        {
+            seenAuthHeaders.Add(request.Headers.Authorization?.ToString());
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/scenes/protected-campus/resolve")
+            {
+                return Task.FromResult(JsonResponse("""
+                    {
+                      "sceneId": "protected-campus",
+                      "servingFormat": "3d-tiles",
+                      "contentKind": "mesh",
+                      "tilesetUrl": "https://api.honua.test/scenes/protected-campus/tileset.json",
+                      "endpoints": [
+                        {
+                          "kind": "3d-tiles",
+                          "endpointFormat": "3d-tiles",
+                          "url": "https://api.honua.test/scenes/protected-campus/tileset.json",
+                          "mediaType": "application/json",
+                          "format": "3d-tiles",
+                          "requiresAuthentication": true,
+                          "accessSession": {
+                            "href": "https://api.honua.test/scenes/protected-campus/access-envelope",
+                            "method": "POST"
+                          }
+                        }
+                      ],
+                      "capabilities": ["3d-tiles"],
+                      "auth": {
+                        "requiresAuthentication": true,
+                        "schemes": ["Bearer"]
+                      }
+                    }
+                    """));
+            }
+
+            if (request.Method == HttpMethod.Post && path == "/scenes/protected-campus/access-envelope")
+            {
+                var now = DateTimeOffset.UtcNow;
+                return Task.FromResult(JsonResponse($$"""
+                    {
+                      "sceneId": "protected-campus",
+                      "token": "scoped-scene-token",
+                      "expiresAt": "{{now.AddMinutes(15):O}}",
+                      "refreshAfter": "{{now.AddMinutes(7):O}}",
+                      "allowedMethods": ["GET", "HEAD"],
+                      "contractVersion": "2026-08-v1",
+                      "transports": [
+                        {
+                          "kind": "header",
+                          "name": "X-Honua-Token",
+                          "valueTemplate": "{token}",
+                          "preferred": true
+                        }
+                      ],
+                      "assetScopes": [
+                        {
+                          "scheme": "https",
+                          "host": "api.honua.test",
+                          "port": 443,
+                          "pathPrefix": "/scenes/protected-campus/"
+                        }
+                      ]
+                    }
+                    """));
+            }
+
+            throw new InvalidOperationException($"Unexpected control-plane request: {request.Method} {request.RequestUri}");
+        });
+
+        string? capturedAssetToken = null;
+        var assetHandler = new RecordingHandler((request, _) =>
+        {
+            if (request.Headers.TryGetValues("X-Honua-Token", out var values))
+            {
+                capturedAssetToken = values.Single();
+            }
+
+            return Task.FromResult(JsonResponse("""{"asset":{"version":"1.1"}}"""));
+        });
+
+        using var client = CreateClient(controlHandler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            BearerToken = "mobile-session-bearer",
+            PreferGrpcForFeatureQueries = false,
+            PreferGrpcForFeatureEdits = false,
+        });
+
+        Assert.Same(client.Scenes, client.SceneClient);
+
+        var resolution = await client.SceneClient.ResolveSceneCatalogAsync("protected-campus");
+        var endpoint = Assert.Single(resolution.Endpoints);
+        using var session = client.SceneClient.CreateAssetSession(
+            resolution,
+            endpoint,
+            new HonuaSceneAssetSessionOptions { AssetInnerHandler = assetHandler });
+
+        using var response = await session.FetchAssetAsync("tileset.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("scoped-scene-token", capturedAssetToken);
+        Assert.Equal(["Bearer mobile-session-bearer", "Bearer mobile-session-bearer"], seenAuthHeaders);
     }
 
     private static HonuaMobileClient CreateClient(

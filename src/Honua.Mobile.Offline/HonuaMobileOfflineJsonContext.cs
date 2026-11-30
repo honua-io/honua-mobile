@@ -23,7 +23,6 @@ internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerCont
 
 [JsonSerializable(typeof(NativeReplicaCursor))]
 [JsonSerializable(typeof(NativeReplicaScope))]
-#if HONUA_NATIVE_REPLICA_SDK
 [JsonSerializable(typeof(object))]
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(int))]
@@ -40,7 +39,6 @@ internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerCont
 [JsonSerializable(typeof(List<object?>))]
 [JsonSerializable(typeof(Dictionary<string, object?>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, object?>))]
-#endif
 internal sealed partial class HonuaMobileNativeReplicaJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]

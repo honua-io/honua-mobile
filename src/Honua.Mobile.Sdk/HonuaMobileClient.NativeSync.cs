@@ -1,7 +1,6 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-#if HONUA_NATIVE_REPLICA_SDK
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Grpc.Models;
 
@@ -34,4 +33,3 @@ public sealed partial class HonuaMobileClient
         return GetGrpcClient().DownloadReplicaPageAsync(request, ct);
     }
 }
-#endif

@@ -15,6 +15,7 @@ using Honua.Mobile.Sdk.Auth;
 using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
+using Honua.Sdk.Scenes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -169,8 +170,8 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers <see cref="IHonuaSceneClient"/> from the configured <see cref="HonuaMobileClient"/>.
-    /// Requires <see cref="AddHonuaMobileSdk"/> to be called first.
+    /// Registers <see cref="IHonuaSceneClient"/> and <see cref="HonuaSceneClient"/> from the configured
+    /// <see cref="HonuaMobileClient"/>. Requires <see cref="AddHonuaMobileSdk"/> to be called first.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -178,6 +179,7 @@ public static class HonuaMobileServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        services.AddSingleton(sp => sp.GetRequiredService<HonuaMobileClient>().SceneClient);
         services.AddSingleton<IHonuaSceneClient>(sp => sp.GetRequiredService<HonuaMobileClient>().Scenes);
         return services;
     }
@@ -261,6 +263,7 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton<SdkFeatureClient>();
         services.AddSingleton<IHonuaFeatureQueryClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
         services.AddSingleton<IHonuaFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
+        services.AddSingleton<IHonuaIdempotentFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
         services.AddSingleton<IHonuaFeatureAttachmentClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
         services.AddSingleton<SdkOfflineFeatureStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineChangeJournal>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
@@ -282,7 +285,6 @@ public static class HonuaMobileServiceCollectionExtensions
         return services;
     }
 
-#if HONUA_NATIVE_REPLICA_SDK
     /// <summary>Registers native feature writes and durable native replica downloads for whole layers.</summary>
     /// <param name="services">The service collection.</param>
     /// <param name="storeOptions">GeoPackage store configuration. Use a separate file for each account.</param>
@@ -328,7 +330,6 @@ public static class HonuaMobileServiceCollectionExtensions
             return $"{accountScope.Length}:{accountScope}{endpoint.Uri.AbsoluteUri}";
         }
     }
-#endif
 
     /// <summary>
     /// Registers <see cref="BackgroundSyncOrchestrator"/> for periodic background sync.

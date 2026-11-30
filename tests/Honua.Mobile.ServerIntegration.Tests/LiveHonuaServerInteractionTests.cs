@@ -19,12 +19,10 @@ using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
 using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
-#if HONUA_NATIVE_REPLICA_SDK
 using Grpc.Core;
 using Honua.Sdk.Grpc;
 using DownloadReplicaPageRequest = Honua.Sdk.Grpc.Models.DownloadReplicaPageRequest;
 using Microsoft.Data.Sqlite;
-#endif
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -54,11 +52,25 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         Assert.True(response.IsSuccessStatusCode, $"Expected ready endpoint to succeed, got {(int)response.StatusCode}.");
     }
 
-#if HONUA_NATIVE_REPLICA_SDK
     [SkippableFact]
     public async Task LiveImage_NativeReplica_ReopensGeoPackageAndAppliesTombstone()
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
+
+        using var writer = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
+        try
+        {
+            await new SdkFeatureClient(writer).DownloadReplicaPageAsync(new DownloadReplicaPageRequest
+            {
+                ServiceId = _server.Options.ServiceId,
+                LayerId = _server.Options.LayerId,
+                PageSize = 1,
+            });
+        }
+        catch (HonuaGrpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            Skip.If(true, "Target honua-server image does not implement DownloadReplicaPage yet (awaiting nightly image build including honua-server#9876).");
+        }
 
         const string packageId = "native-replica";
         const string sourceId = "inspections";
@@ -96,7 +108,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 .ToDictionary(row => row.GetProperty("objectId").GetInt64());
         }
 
-        using var writer = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
         var baseline = await SyncAndReadAsync();
         Assert.NotEmpty(baseline);
         var objectId = await AddFeatureServerFeatureAsync(writer, "native-replica");
@@ -157,7 +168,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         Assert.Equal(1, await command.ExecuteNonQueryAsync());
         return invalidCheckpoint;
     }
-#endif
 
     [SkippableFact]
     public async Task LiveImage_FeatureServerRestAndSdkFeatureContracts_RoundTrip()
