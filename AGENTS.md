@@ -2,17 +2,21 @@
 
 ## Overview
 
-`honua-mobile` is the **Honua Mobile SDK for .NET** — a .NET MAUI mobile SDK for
-[Honua Server](https://github.com/honua-io/honua-server) providing offline-first
-field data collection: GeoPackage storage, gRPC-first transport (with REST
-fallback), dynamic forms, scene metadata and background sync. It
-also ships `@honua-io/embed`, a framework-agnostic web component package for
-embedding maps/scenes.
+`honua-mobile` is the **Honua Mobile SDK for .NET** — a **reusable cross-platform
+mobile GIS runtime** for .NET MAUI and [Honua Server](https://github.com/honua-io/honua-server),
+built to power field collection, inspection, routing, offline viewers, 3D/AR,
+and third-party MAUI applications. It is designed to compose directly with
+`Honua.Sdk.*` packages and is proved in production by vertical apps such as
+`honua-field-app`. It also ships `@honua-io/embed`, a framework-agnostic web
+component package for embedding maps/scenes.
 
-This repo owns **mobile runtime behavior** and display/app integration. It
-consumes reusable platform-neutral logic from the `honua-sdk-dotnet` SDK
-(`Honua.Sdk.*` NuGet packages) rather than re-implementing it. See
-"Conventions & Gotchas" for the ownership boundary.
+This repo owns **reusable mobile runtime behavior** and display/app integration:
+encrypted offline stores, mobile endpoint security and SPKI certificate pinning,
+reusable authenticated HTTP middleware, background sync and reachability,
+location/geofencing, and cross-platform map UI. It consumes reusable
+platform-neutral logic from the `honua-sdk-dotnet` SDK (`Honua.Sdk.*` NuGet
+packages) rather than re-implementing it. See "Conventions & Gotchas" for the
+ownership boundary.
 
 ## Tech Stack
 
@@ -77,39 +81,52 @@ integration tests (Testcontainers / pre-started Honua URL); set
 
 ## Architecture
 
-gRPC-first client with automatic REST fallback. Transport security is enforced
-(API keys / bearer tokens never sent over plain HTTP unless
-`AllowInsecureTransportForDevelopment` is set). Auth tokens persist via
-`IAuthTokenProvider` into iOS Keychain / Android secure storage. Offline storage
-is GeoPackage-backed with a queue-based, connectivity-aware sync engine
-(ClientWins/ServerWins/ManualReview conflict strategies, delta/replica sync).
+gRPC-first client with opt-in REST fallback (`HonuaMobileClient`) plus reusable
+mobile transport security (`HonuaEndpointSecurity`, `HonuaCertificatePinning`)
+and authenticated HTTP middleware (`HonuaAuthHttpMessageHandler`). Transport
+security is enforced (API keys / bearer tokens never sent over plain HTTP unless
+explicitly permitted for development, and lapsed bearer sessions fail closed
+without downgrading to fallback API keys). Auth tokens persist via
+`IAuthTokenProvider` into iOS Keychain / Android secure storage, and standalone
+`Honua.Sdk.*` clients or map views can compose directly via
+`AddHonuaMobileAuthHandler` or `HonuaMobileClient.CreateAuthenticatedHttpHandler`.
 
-Wiring is via DI extension methods (e.g. `AddHonuaMobileSdk`,
-`AddHonuaSdkGeoPackageOfflineSync`, `AddHonuaBackgroundSync`,
-`AddHonuaMobileFieldCollection`) — see `README.md` Quick Start.
+Offline storage is backed by composable SQLCipher-capable SQLite stores
+(`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`,
+`OfflineSyncQueueStore`, and `SqliteXyzTileStore`) exposed individually or through
+the `GeoPackageSyncStore` facade (an indexed JSON-attribute SQLite store with
+R-tree bounding-box queries and `gpkg_*` metadata tables), paired with
+`Honua.Sdk.Offline.OfflineSyncEngine` and connectivity-aware background sync.
+
+Wiring is via DI extension methods (e.g. `AddHonuaMobilePlatformAuth`,
+`AddHonuaMobileSdk`, `AddHonuaMobileAuthHandler`, `AddHonuaScenes`,
+`AddHonuaSdkGeoPackageOfflineSync`, `AddHonuaMapAreaDownload`,
+`AddHonuaBackgroundSync`) — see `README.md` Quick Start.
 
 ## Directory Layout
 
 ```
 src/
-  Honua.Mobile.Sdk/      Core mobile client: transport, auth, gRPC/REST, scene adapter
-  Honua.Mobile.Offline/  GeoPackage storage, sync queue, map-area download, conflict resolution
-  Honua.Mobile.Maui/     MAUI DI registration, native display and location
-  Honua.Embed/           @honua-io/embed web component package (TS/Vite); tests in tests/
+  Honua.Mobile.Sdk/            Mobile transport, endpoint security, SPKI pinning, auth handler, gRPC/REST, scene adapter
+  Honua.Mobile.Offline/        Composable encrypted SQLite stores, GeoPackageSyncStore facade, SDK sync adapters, tile/map-area/scene stores
+  Honua.Mobile.Offline.Tasks/  Opt-in offline assigned-work & durable asset-request replay adapter
+  Honua.Mobile.Maui/           MAUI DI registration, native display, location/geofencing, exception reporting
+  Honua.Embed/                 @honua-io/embed web component package (TS/Vite); tests in tests/
 apps/
-  Honua.Mobile.App/                 Reference MAUI application
-tests/                   Sdk / Offline / Maui / ServerIntegration /
-                         Smoke / PlatformSmoke test projects; tests/seed has vendored live seed SQL
-templates/  examples/    Field collector template and sample apps
-scripts/    quality/      Validation/release scripts, store-prereq validators, release checklists
-docs/       contracts/    Guides (validation-strategy, offline-sync, sdk-contract-stability), proto/contracts
-Directory.Build.props    SDK train version + MauiVersion pins (shared MSBuild props)
-NuGet.config             Package sources (SDK and public Mobile IDs from nuget.org, legacy private Mobile IDs from github-honua)
-.github/workflows/       CI (ci.yml, pr-validation.yml), live-server-integration, publish, store dist
+  Honua.Mobile.App/            Reference MAUI application
+tests/                         Sdk / Offline / Offline.Tasks / Maui / ServerIntegration /
+                               Smoke / PlatformSmoke test projects; tests/seed has vendored live seed SQL
+templates/  examples/          Starter project template and sample apps
+scripts/    quality/           Validation/release scripts, store-prereq validators, release checklists
+docs/       contracts/         Guides (validation-strategy, offline-sync, sdk-contract-stability), proto/contracts
+Directory.Build.props          SDK train version + MauiVersion pins (shared MSBuild props)
+NuGet.config                   Package sources (SDK and public Mobile IDs from nuget.org, legacy private Mobile IDs from github-honua)
+.github/workflows/             CI (ci.yml, pr-validation.yml), live-server-integration, publish, store dist
 ```
 
-Routing, native AR anchoring and the plugin host are removed from shipped field
-packages; see `docs/guides/field-runtime-scope.md`.
+Vertical workflow UX belongs in vertical apps such as `honua-field-app`; routing,
+geocoding, and other server APIs compose directly from `Honua.Sdk.*` using
+`HonuaAuthHttpMessageHandler`. See `docs/guides/field-runtime-scope.md`.
 
 ## Conventions & Gotchas
 
