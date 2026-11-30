@@ -1,0 +1,252 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Buffers;
+using System.Text.Json;
+using Honua.Sdk.Geometry;
+using NetTopologySuite.Geometries;
+
+namespace Honua.Mobile.Maui.Maps.VirtualBridge;
+
+/// <summary>
+/// Normalizes stored GeoPackage feature JSON payloads (GeoJSON or GeoServices JSON, in EPSG:4326 or projected CRS)
+/// into a canonical RFC 7946 EPSG:4326 GeoJSON <c>FeatureCollection</c> using <c>Honua.Sdk.Geometry</c> (NTS + ProjNET).
+/// </summary>
+public sealed class HonuaGeoJsonFeatureNormalizer
+{
+    private static readonly HonuaFeatureReprojector DefaultReprojector = new();
+    private readonly HonuaFeatureReprojector _reprojector;
+
+    /// <summary>Initializes a new <see cref="HonuaGeoJsonFeatureNormalizer"/>.</summary>
+    public HonuaGeoJsonFeatureNormalizer(HonuaFeatureReprojector? reprojector = null)
+    {
+        _reprojector = reprojector ?? DefaultReprojector;
+    }
+
+    /// <summary>
+    /// Converts raw feature JSON payloads into canonical RFC 7946 EPSG:4326 UTF-8 GeoJSON bytes.
+    /// </summary>
+    /// <param name="featureJsons">Raw feature JSON strings from <c>IGeoPackageSyncStore.GetFeaturesAsync</c>.</param>
+    /// <param name="defaultSourceCrs">Optional default source CRS identifier (for example <c>EPSG:3857</c> or <c>EPSG:4326</c>).</param>
+    public byte[] NormalizeToFeatureCollectionUtf8(
+        IReadOnlyList<string> featureJsons,
+        string? defaultSourceCrs = null)
+    {
+        ArgumentNullException.ThrowIfNull(featureJsons);
+
+        var defaultSr = ResolveSpatialReference(defaultSourceCrs) ?? HonuaSpatialReference.Wgs84;
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(256, featureJsons.Count * 128));
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "FeatureCollection");
+            writer.WritePropertyName("features");
+            writer.WriteStartArray();
+
+            foreach (var rawFeatureJson in featureJsons)
+            {
+                if (string.IsNullOrWhiteSpace(rawFeatureJson))
+                {
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(rawFeatureJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                WriteNormalizedFeature(writer, doc.RootElement, defaultSr);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private void WriteNormalizedFeature(
+        Utf8JsonWriter writer,
+        JsonElement featureRoot,
+        HonuaSpatialReference defaultSourceSr)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("type", "Feature");
+
+        if (TryGetFeatureId(featureRoot, out var idElement))
+        {
+            writer.WritePropertyName("id");
+            idElement.WriteTo(writer);
+        }
+
+        writer.WritePropertyName("geometry");
+        if (featureRoot.TryGetProperty("geometry", out var geometryElement)
+            && geometryElement.ValueKind == JsonValueKind.Object)
+        {
+            var featureSr = TryExtractSpatialReference(geometryElement)
+                ?? TryExtractSpatialReference(featureRoot)
+                ?? defaultSourceSr;
+
+            var normalizedGeometry = NormalizeAndReprojectGeometry(geometryElement, featureSr);
+            if (normalizedGeometry is not null)
+            {
+                normalizedGeometry.Value.WriteTo(writer);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+        }
+        else
+        {
+            writer.WriteNullValue();
+        }
+
+        writer.WritePropertyName("properties");
+        if (featureRoot.TryGetProperty("properties", out var propertiesElement)
+            && propertiesElement.ValueKind == JsonValueKind.Object)
+        {
+            propertiesElement.WriteTo(writer);
+        }
+        else if (featureRoot.TryGetProperty("attributes", out var attributesElement)
+            && attributesElement.ValueKind == JsonValueKind.Object)
+        {
+            attributesElement.WriteTo(writer);
+        }
+        else
+        {
+            writer.WriteStartObject();
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// Normalizes a single GeoJSON or GeoServices geometry object and reprojects it to WGS84 (EPSG:4326) when needed.
+    /// </summary>
+    /// <param name="geometryElement">Raw GeoJSON or GeoServices geometry JSON object.</param>
+    /// <param name="defaultSourceCrs">Optional fallback CRS identifier when the geometry does not embed a spatial reference.</param>
+    /// <returns>Canonical RFC 7946 EPSG:4326 GeoJSON geometry element, or <see langword="null"/> if parsing fails.</returns>
+    public JsonElement? NormalizeGeometryToWgs84(JsonElement geometryElement, string? defaultSourceCrs = null)
+    {
+        if (geometryElement.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var sourceSr = TryExtractSpatialReference(geometryElement)
+            ?? ResolveSpatialReference(defaultSourceCrs)
+            ?? HonuaSpatialReference.Wgs84;
+
+        return NormalizeAndReprojectGeometry(geometryElement, sourceSr);
+    }
+
+    private JsonElement? NormalizeAndReprojectGeometry(
+        JsonElement geometryElement,
+        HonuaSpatialReference sourceSr)
+    {
+        Geometry? ntsGeometry = null;
+
+        if (geometryElement.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String)
+        {
+            ntsGeometry = GeoJsonGeometryConverter.ReadGeometry(geometryElement);
+        }
+        else
+        {
+            ntsGeometry = GeoServicesGeometryConverter.ReadGeometry(geometryElement);
+        }
+
+        if (ntsGeometry is null)
+        {
+            return null;
+        }
+
+        var wgs84Geometry = HonuaFeatureReprojector.AreEquivalent(sourceSr, HonuaSpatialReference.Wgs84)
+            ? ntsGeometry
+            : _reprojector.Reproject(ntsGeometry, sourceSr, HonuaSpatialReference.Wgs84);
+
+        return GeoJsonGeometryConverter.WriteGeometry(wgs84Geometry);
+    }
+
+    private static bool TryGetFeatureId(JsonElement root, out JsonElement idElement)
+    {
+        if (root.TryGetProperty("id", out idElement)
+            && idElement.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+        {
+            return true;
+        }
+
+        if (root.TryGetProperty("attributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var candidateName in new[] { "objectid", "OBJECTID", "ObjectId", "fid", "FID", "id" })
+            {
+                if (attrs.TryGetProperty(candidateName, out idElement)
+                    && idElement.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                {
+                    return true;
+                }
+            }
+        }
+
+        idElement = default;
+        return false;
+    }
+
+    private static HonuaSpatialReference? TryExtractSpatialReference(JsonElement element)
+    {
+        if (element.TryGetProperty("spatialReference", out var srElement) && srElement.ValueKind == JsonValueKind.Object)
+        {
+            if (srElement.TryGetProperty("latestWkid", out var latestWkidProp) && latestWkidProp.TryGetInt32(out var latestWkid))
+            {
+                return HonuaSpatialReference.FromWkid(latestWkid);
+            }
+
+            if (srElement.TryGetProperty("wkid", out var wkidProp) && wkidProp.TryGetInt32(out var wkid))
+            {
+                return HonuaSpatialReference.FromWkid(wkid);
+            }
+
+            if (srElement.TryGetProperty("wkt", out var wktProp) && wktProp.ValueKind == JsonValueKind.String)
+            {
+                var wkt = wktProp.GetString();
+                if (!string.IsNullOrWhiteSpace(wkt))
+                {
+                    return HonuaSpatialReference.FromWkt(wkt);
+                }
+            }
+        }
+
+        if (element.TryGetProperty("crs", out var crsProp) && crsProp.ValueKind == JsonValueKind.String)
+        {
+            return ResolveSpatialReference(crsProp.GetString());
+        }
+
+        return null;
+    }
+
+    internal static HonuaSpatialReference? ResolveSpatialReference(string? crs)
+    {
+        if (string.IsNullOrWhiteSpace(crs))
+        {
+            return null;
+        }
+
+        var trimmed = crs.Trim();
+        if (trimmed.Equals("CRS84", StringComparison.OrdinalIgnoreCase)
+            || trimmed.EndsWith("/CRS84", StringComparison.OrdinalIgnoreCase)
+            || trimmed.EndsWith(":CRS84", StringComparison.OrdinalIgnoreCase))
+        {
+            return HonuaSpatialReference.Wgs84;
+        }
+
+        if (int.TryParse(trimmed, out var rawWkid))
+        {
+            return HonuaSpatialReference.FromWkid(rawWkid);
+        }
+
+        return HonuaSpatialReference.TryParse(trimmed, out var parsed) ? parsed : null;
+    }
+}
