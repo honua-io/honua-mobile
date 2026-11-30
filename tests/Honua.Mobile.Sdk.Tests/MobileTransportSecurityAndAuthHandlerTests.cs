@@ -328,6 +328,76 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         Assert.Equal("Bearer sdk-composed-token", capturedAuth);
     }
 
+    [Fact]
+    public async Task HonuaAuthHttpMessageHandler_AccessTokenProviderReturnsNullAfterSession_FailsClosedWithoutFallbackDowngrade()
+    {
+        string? currentToken = "dynamic-bearer-token";
+        var seenHeaders = new List<(string? Auth, string? ApiKey)>();
+
+        using var handler = new HonuaAuthHttpMessageHandler(
+            new HonuaAuthHttpMessageHandlerOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                AccessTokenProvider = _ => ValueTask.FromResult<string?>(currentToken),
+                FallbackApiKey = "dev-fallback-key",
+            },
+            new StubHttpMessageHandler(req =>
+            {
+                seenHeaders.Add((
+                    req.Headers.Authorization?.ToString(),
+                    req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values)
+                        ? values.FirstOrDefault()
+                        : null));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }));
+
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://api.honua.test") };
+
+        // 1. Dynamic AccessTokenProvider supplies a bearer token (latches observed session).
+        await client.GetAsync("/step1");
+
+        // 2. AccessTokenProvider later returns null: fails closed without downgrading to FallbackApiKey.
+        currentToken = null;
+        await client.GetAsync("/step2");
+
+        // 3. Explicit sign-out reset re-enables FallbackApiKey.
+        handler.ResetObservedSession();
+        await client.GetAsync("/step3");
+
+        Assert.Equal(("Bearer dynamic-bearer-token", null), seenHeaders[0]);
+        Assert.Equal((null, null), seenHeaders[1]);
+        Assert.Equal((null, "dev-fallback-key"), seenHeaders[2]);
+    }
+
+    [Fact]
+    public void HonuaMobileClient_WithCertificatePins_WiresOwnedPinnedGrpcChannel()
+    {
+        using var cert = CreateSelfSignedCert("CN=api.honua.test");
+        var pin = HonuaCertificatePinning.ComputeSpkiPin(cert);
+
+        using var unpinnedClient = new HonuaMobileClient(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                GrpcEndpoint = new Uri("https://api.honua.test"),
+            });
+        _ = unpinnedClient.GetGrpcClient();
+        Assert.False(unpinnedClient.HasOwnedPinnedGrpcChannel);
+
+        using var pinnedClient = new HonuaMobileClient(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                GrpcEndpoint = new Uri("https://api.honua.test"),
+                CertificatePins = [pin],
+            });
+        var grpcClient = pinnedClient.GetGrpcClient();
+        Assert.NotNull(grpcClient);
+        Assert.True(pinnedClient.HasOwnedPinnedGrpcChannel);
+    }
+
     private static X509Certificate2 CreateSelfSignedCert(string subjectName)
     {
         using var rsa = RSA.Create(2048);

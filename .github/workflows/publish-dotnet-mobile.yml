@@ -358,8 +358,7 @@ jobs:
                   PreferGrpcForFeatureQueries = false,
                   PreferGrpcForFeatureEdits = false
               })
-              .AddHonuaMobileFieldCollection()
-              .AddHonuaApiOfflineUploader()
+              .AddHonuaMobileAuthHandler()
               .AddHonuaSdkGeoPackageOfflineSync(
                   new GeoPackageSyncStoreOptions
                   {
@@ -386,11 +385,10 @@ jobs:
                       ],
                   });
 
-          _ = new QueryFeaturesRequest
+          _ = new FeatureQueryRequest
           {
-              ServiceId = "field",
-              LayerId = 0,
-              ResultRecordCount = 1
+              Source = new FeatureSource { ServiceId = "field", LayerId = 0 },
+              Limit = 1
           };
 
           _ = new FormDefinition

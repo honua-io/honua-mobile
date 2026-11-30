@@ -13,7 +13,6 @@ using Honua.Sdk.Grpc;
 using Honua.Sdk.OgcFeatures;
 using Honua.Sdk.OgcFeatures.Exceptions;
 using Honua.Sdk.Scenes;
-using Microsoft.Extensions.Options;
 
 namespace Honua.Mobile.Sdk;
 
@@ -34,7 +33,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly TimeSpan _requestTimeout;
     private readonly ProductInfoHeaderValue _userAgent;
     private readonly bool _canUseGrpcEndpoint;
-    private readonly Lazy<HonuaGrpcClient> _grpcClient;
+    private readonly Lazy<GrpcClientHolder> _grpcClient;
     private int _disposed;
 
     /// <summary>
@@ -80,8 +79,8 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         var grpcAddress = options.GrpcEndpoint ?? options.BaseUri;
         _canUseGrpcEndpoint = grpcAddress.Scheme is "http" or "https";
 
-        _grpcClient = new Lazy<HonuaGrpcClient>(
-            () => new HonuaGrpcClient(Options.Create(BuildGrpcClientOptions())),
+        _grpcClient = new Lazy<GrpcClientHolder>(
+            CreateGrpcClientHolder,
             LazyThreadSafetyMode.ExecutionAndPublication);
 
         Scenes = new HonuaSceneClient(_sdkHttp, BuildSceneClientOptions(options));

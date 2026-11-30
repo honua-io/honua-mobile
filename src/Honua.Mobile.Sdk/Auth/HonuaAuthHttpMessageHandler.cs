@@ -169,8 +169,12 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             bearerToken = _options.BearerToken;
             if (_options.AccessTokenProvider is not null)
             {
-                bearerToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false)
-                    ?? bearerToken;
+                var dynamicToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(dynamicToken))
+                {
+                    Interlocked.Exchange(ref _hasObservedBearerSession, 1);
+                    bearerToken = dynamicToken;
+                }
             }
         }
 

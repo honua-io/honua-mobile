@@ -56,7 +56,6 @@ public static class MauiProgram
                 BaseUri = new Uri("https://api.honua.io"),
                 ApiKey = "your-api-key-here",
             })
-            .AddHonuaMobileFieldCollection()
             .AddHonuaSdkGeoPackageOfflineSync(
                 new GeoPackageSyncStoreOptions { DatabasePath = offlineDb },
                 new OfflinePackageManifest

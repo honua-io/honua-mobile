@@ -422,24 +422,18 @@ await using var orchestrator = new BackgroundSyncOrchestrator(
 await orchestrator.StartAsync();
 ```
 
-## GeoServices replica downloads
+## GeoServices and native replica downloads
 
-For apps using `DeltaDownloadEngine`, register its SDK replica client on a dedicated
-named HTTP client. The engine stores one generation per service, so new replicas
-use a replica-wide generation. Keep the app's authentication, policies, and
-lifetime configuration on the HTTP client builder.
+For offline synchronization against Honua Server, use `AddHonuaSdkGeoPackageOfflineSync`
+(for SDK-managed package pulls/pushes over gRPC or GeoServices) or
+`AddHonuaNativeGeoPackageOfflineSync` (for paged native gRPC replica snapshots and
+incremental deltas). Applications that directly call `Honua.Sdk.*` replica clients on a
+dedicated `HttpClient` can attach mobile authentication and transport security via
+`.AddHttpMessageHandler<HonuaAuthHttpMessageHandler>()` (or
+`HonuaMobileClient.CreateAuthenticatedHttpHandler(...)`).
 
-```csharp
-services.AddHttpClient("HonuaDeltaReplica", client => client.BaseAddress = serverBaseUri)
-    .AddHonuaDeltaReplicaClient();
-```
-
-Resolve `IReplicaSyncClient` from DI when constructing the engine. Apps that
-construct their own HTTP pipeline can add `DeltaReplicaRegistrationHandler` to
-the dedicated client passed to the SDK replica client.
-
-This configuration applies when creating replicas and leaves persisted replica
-IDs and generations intact.
+The legacy mobile-only `DeltaDownloadEngine`, `AddHonuaDeltaReplicaClient`, and
+`DeltaReplicaRegistrationHandler` wrappers were removed during pre-1.0 alpha consolidation.
 
 ## Sync Problems And Telemetry
 
