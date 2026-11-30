@@ -41,10 +41,12 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -265,6 +267,7 @@ def verify_transport_log(
     server_log: Path,
     phase_offsets: dict[str, tuple[int, int]],
     *,
+    expected_resume_pages: int = 1,
     oracle_user_agent: str = ORACLE_USER_AGENT,
 ) -> dict[str, Any]:
     phase_replica_counts: dict[str, int] = {}
@@ -297,8 +300,9 @@ def verify_transport_log(
         f"Expected exactly 1 completed DownloadReplicaPage before force-stop, got {phase_replica_counts}",
     )
     check(
-        phase_replica_counts.get("phase2_resume", 0) >= 1,
-        f"Expected >= 1 DownloadReplicaPage after restart resume, got {phase_replica_counts}",
+        phase_replica_counts.get("phase2_resume") == expected_resume_pages,
+        f"Expected exactly {expected_resume_pages} DownloadReplicaPage call(s) on resume "
+        f"(consuming persisted continuation token rather than restarting baseline), got {phase_replica_counts}",
     )
     check(
         phase_replica_counts.get("phase3_delta_upsert", 0) >= 1,
@@ -308,10 +312,14 @@ def verify_transport_log(
         phase_replica_counts.get("phase4_delta_tombstone", 0) >= 1,
         f"Expected >= 1 DownloadReplicaPage for delta tombstone, got {phase_replica_counts}",
     )
-    check(total_replica_calls >= 4, f"Expected >= 4 total DownloadReplicaPage RPCs, got {total_replica_calls}")
+    check(
+        total_replica_calls >= 3 + expected_resume_pages,
+        f"Expected >= {3 + expected_resume_pages} total DownloadReplicaPage RPCs, got {total_replica_calls}",
+    )
 
     return {
         "grpcPath": REPLICA_GRPC_PATH,
+        "expectedResumePages": expected_resume_pages,
         "phaseDownloadReplicaPageCounts": phase_replica_counts,
         "totalDownloadReplicaPageCalls": total_replica_calls,
         "unexpectedAndroidRestRequests": 0,
@@ -387,13 +395,10 @@ class AdbClient:
             self.run("push", str(tmp_path), f"/data/local/tmp/{CONFIG_FILE}")
             self.run("shell", "chmod", "644", f"/data/local/tmp/{CONFIG_FILE}")
             rm_cmd = f" && rm -f files/{RESULT_FILE}" if remove_result else ""
+            inner_cmd = f"mkdir -p files && cp /data/local/tmp/{CONFIG_FILE} files/{CONFIG_FILE}{rm_cmd}"
             self.run(
                 "shell",
-                "run-as",
-                PACKAGE_ID,
-                "sh",
-                "-c",
-                f"mkdir -p files && cp /data/local/tmp/{CONFIG_FILE} files/{CONFIG_FILE}{rm_cmd}",
+                f"run-as {PACKAGE_ID} sh -c {shlex.quote(inner_cmd)}",
             )
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -784,18 +789,27 @@ def run_gate(args: argparse.Namespace) -> int:
         )
 
         # ---------------- PHASE 2: Restart & Resume to Completion ----------------
+        expected_resume_pages = math.ceil((len(baseline_oracle) - args.page_size) / args.page_size)
         proxy.switch_to_passthrough()
         phase2_start = server_log.stat().st_size
         adb.launch_app()
         phase2_result = adb.wait_for_result(timeout=90.0)
         adb.screencap(report_dir / "phase2-resumed-baseline.png")
-        phase2_end = wait_for_replica_log_flush(server_log, phase2_start, min_calls=1)
+        phase2_end = wait_for_replica_log_flush(server_log, phase2_start, min_calls=expected_resume_pages)
         phase_offsets["phase2_resume"] = (phase2_start, phase2_end)
+
+        resumed_wire_payload = proxy.get_first_resumed_request_data()
+        expected_token_bytes = interrupted_state["pageToken"].encode("utf-8")
+        check(
+            expected_token_bytes in resumed_wire_payload,
+            "Phase 2: first resumed DownloadReplicaPage request did not carry the persisted continuation PageToken on the wire",
+        )
 
         write_json(report_dir / "phase2-resumed-result.json", phase2_result)
         write_json(report_dir / "phase2-oracle-readback.json", baseline_oracle_raw)
         phase2_summary = compare_replica_to_oracle(phase2_result, baseline_oracle, phase_name="phase2_resume")
-        print(f"[gate] Phase 2 PASS: resumed after process death ({phase2_summary['featureCount']} rows match oracle)")
+        phase2_summary["resumedWithPersistedPageToken"] = True
+        print(f"[gate] Phase 2 PASS: resumed from persisted pageToken ({phase2_summary['featureCount']} rows match oracle)")
 
         # ---------------- PHASE 3: Server Add + Restart + Delta Upsert ----------------
         run_tag = uuid.uuid4().hex[:8]
@@ -851,7 +865,11 @@ def run_gate(args: argparse.Namespace) -> int:
         print(f"[gate] Phase 4 PASS: delta tombstone removed objectId {added_object_id} and advanced checkpoint")
 
         # ---------------- PHASE 5: Server Log Transport Proof ----------------
-        transport_proof = verify_transport_log(server_log, phase_offsets)
+        transport_proof = verify_transport_log(
+            server_log,
+            phase_offsets,
+            expected_resume_pages=expected_resume_pages,
+        )
         write_json(report_dir / "transport-proof.json", transport_proof)
 
         gate_summary = {

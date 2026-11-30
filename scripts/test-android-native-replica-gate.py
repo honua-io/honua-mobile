@@ -162,7 +162,8 @@ class Http2FaultProxyTests(unittest.TestCase):
                     with socket.create_connection(("127.0.0.1", proxy.listen_port), timeout=5) as cli2:
                         cli2.settimeout(5)
                         cli2.sendall(H2_CLIENT_PREFACE)
-                        cli2.sendall(_h2_frame(H2_FRAME_HEADERS, H2_FLAG_END_STREAM, 1, b"resume-page2"))
+                        cli2.sendall(_h2_frame(H2_FRAME_HEADERS, 0, 1, b"resume-headers"))
+                        cli2.sendall(_h2_frame(H2_FRAME_DATA, H2_FLAG_END_STREAM, 1, b"\x00\x00\x00\x00\x0ctok-page-two"))
                         ftype, _, sid, payload = _recv_frame(cli2)
                         self.assertEqual((ftype, sid, payload), (H2_FRAME_DATA, 1, b"page-stream-1"))
                         _recv_frame(cli2)  # trailers
@@ -171,6 +172,7 @@ class Http2FaultProxyTests(unittest.TestCase):
                         self.assertEqual((ftype, sid, payload), (H2_FRAME_DATA, 3, b"page-stream-3"))
                         _recv_frame(cli2)  # trailers
 
+                    self.assertIn(b"tok-page-two", proxy.get_first_resumed_request_data())
                     self.assertEqual(upstream.received_streams, [1, 1, 3])
         finally:
             upstream.close()
@@ -265,9 +267,28 @@ class GateVerificationTests(unittest.TestCase):
                 "phase3_delta_upsert": (o2, o3),
                 "phase4_delta_tombstone": (o3, o4),
             }
-            proof = gate.verify_transport_log(log, offsets)
+            proof = gate.verify_transport_log(log, offsets, expected_resume_pages=1)
             self.assertEqual(proof["totalDownloadReplicaPageCalls"], 4)
+            self.assertEqual(proof["expectedResumePages"], 1)
             self.assertTrue(proof["allHttp2And200"])
+
+            # A full baseline restart (2 calls in phase2_resume instead of 1) must fail
+            restarted_p2 = p2 + p2
+            log.write_text(p1 + restarted_p2 + p3 + p4, encoding="utf-8")
+            r2 = o1 + len(restarted_p2.encode())
+            r3 = r2 + len(p3.encode())
+            r4 = r3 + len(p4.encode())
+            with self.assertRaises(AssertionError):
+                gate.verify_transport_log(
+                    log,
+                    {
+                        "phase1_interrupt": (0, o1),
+                        "phase2_resume": (o1, r2),
+                        "phase3_delta_upsert": (r2, r3),
+                        "phase4_delta_tombstone": (r3, r4),
+                    },
+                    expected_resume_pages=1,
+                )
 
             # Inject unexpected Android REST fallback -> must fail
             bad_p2 = p2 + '[12:00:06 INF] HTTP GET /rest/services/mobile_offline_demo/FeatureServer/68910/query responded 200 in 5.0 ms {"UserAgent":"honua-mobile-sdk/0.1.0","RequestHost":"127.0.0.1:5189","Protocol":"HTTP/1.1"}\n'
@@ -291,6 +312,22 @@ class GateVerificationTests(unittest.TestCase):
             gate.redact_server_log(src, dst, ["top+secret/val"])
             self.assertNotIn("top+secret/val", dst.read_text(encoding="utf-8"))
             self.assertIn("[REDACTED]", dst.read_text(encoding="utf-8"))
+
+    def test_push_config_quotes_remote_sh_command(self) -> None:
+        recorded: list[tuple[str, ...]] = []
+
+        class RecordingAdb(gate.AdbClient):
+            def run(self, *args: str, check_rc: bool = True, capture: bool = True):
+                recorded.append(args)
+                return None  # type: ignore[return-value]
+
+        adb = RecordingAdb("emulator-5554")
+        adb.push_config({"mode": "native-replica"}, remove_result=True)
+        shell_calls = [args for args in recorded if args[0] == "shell" and "run-as" in args[1]]
+        self.assertEqual(len(shell_calls), 1)
+        cmd = shell_calls[0][1]
+        self.assertIn("sh -c 'mkdir -p files && cp /data/local/tmp/", cmd)
+        self.assertIn("rm -f files/honua-mobile-platform-smoke-result.json'", cmd)
 
 
 if __name__ == "__main__":

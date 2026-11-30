@@ -79,6 +79,9 @@ class Http2StreamInterruptProxy:
         self.client_stream_count: int = 0
         self.completed_upstream_streams: int = 0
         self.interrupted_stream_info: Optional[dict] = None
+        self._passthrough_started: bool = False
+        self._first_resumed_stream_key: Optional[tuple[int, int]] = None
+        self._first_resumed_request_data = bytearray()
 
     def start(self) -> int:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -107,6 +110,9 @@ class Http2StreamInterruptProxy:
         """Disable stream interruption and drop any held pre-kill sockets."""
         with self._lock:
             self._interrupt_before_stream_ordinal = None
+            self._passthrough_started = True
+            self._first_resumed_stream_key = None
+            self._first_resumed_request_data.clear()
             sockets = list(self._active_sockets)
         self._interrupt_release_event.set()
         for sock in sockets:
@@ -118,6 +124,11 @@ class Http2StreamInterruptProxy:
                 sock.close()
             except OSError:
                 pass
+
+    def get_first_resumed_request_data(self) -> bytes:
+        """Return client DATA frame payload bytes of the first stream sent after passthrough."""
+        with self._lock:
+            return bytes(self._first_resumed_request_data)
 
     def wait_for_interrupt(self, timeout: float) -> dict:
         if not self.interrupted_event.wait(timeout):
@@ -237,12 +248,15 @@ class Http2StreamInterruptProxy:
                 return
 
             should_hold = False
+            conn_key = id(client_sock)
             if frame_type == H2_FRAME_HEADERS and stream_id > 0 and (stream_id % 2 == 1):
                 if stream_id not in seen_streams:
                     seen_streams.add(stream_id)
                     with self._lock:
                         self.client_stream_count += 1
                         ordinal = self.client_stream_count
+                        if self._passthrough_started and self._first_resumed_stream_key is None:
+                            self._first_resumed_stream_key = (conn_key, stream_id)
                         target = self._interrupt_before_stream_ordinal
                         if target is not None and ordinal == target and not self.interrupted_event.is_set():
                             should_hold = True
@@ -257,6 +271,10 @@ class Http2StreamInterruptProxy:
                             if self.signal_path is not None:
                                 _atomic_write_json(self.signal_path, info)
                             self.interrupted_event.set()
+            elif frame_type == H2_FRAME_DATA and stream_id > 0 and (stream_id % 2 == 1):
+                with self._lock:
+                    if self._first_resumed_stream_key == (conn_key, stream_id):
+                        self._first_resumed_request_data.extend(payload)
 
             if should_hold:
                 # Hold this connection without forwarding the second RPC to Honua Server.

@@ -48,12 +48,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout honua-mobile
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Checkout Honua Server at pinned revision
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: server-checkout
         with:
           repository: honua-io/honua-server
@@ -65,7 +65,7 @@ jobs:
         run: python3 scripts/test-android-native-replica-gate.py -v
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v6.1.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -90,24 +90,17 @@ jobs:
 
       - name: Build Android PlatformSmoke Debug APK
         run: |
-          dotnet restore tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
-            /p:Configuration=Debug \
-            /p:TargetFramework=net11.0-android \
-            /p:RuntimeIdentifier=android-x64 \
-            /p:RuntimeIdentifiers=android-x64
-
-          jq -e '.libraries | has("Honua.Sdk.Grpc/5.3.0") and has("Geospatial.Grpc/1.6.0")' \
-            tests/Honua.Mobile.PlatformSmoke/obj/project.assets.json
-
           dotnet build tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
             --configuration Debug \
             --framework net11.0-android \
-            --no-restore \
             /p:RuntimeIdentifier=android-x64 \
             /p:RuntimeIdentifiers=android-x64 \
             /p:AndroidPackageFormat=apk \
             /p:EmbedAssembliesIntoApk=true \
             /p:TreatWarningsAsErrors=true
+
+          jq -e '.libraries | has("Honua.Sdk.Grpc/5.3.0") and has("Geospatial.Grpc/1.6.0")' \
+            tests/Honua.Mobile.PlatformSmoke/obj/project.assets.json
 
           apk_path="$(find tests/Honua.Mobile.PlatformSmoke/bin/Debug/net11.0-android -type f -name '*-Signed.apk' | head -n 1)"
           test -n "$apk_path"
@@ -142,7 +135,7 @@ jobs:
           ls -l /dev/kvm
 
       - name: Run installed Android multipage native replica interrupt gate
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
         env:
           SERVER_COMMIT: ${{ steps.server-checkout.outputs.commit }}
         with:
@@ -164,7 +157,7 @@ jobs:
 
       - name: Upload Android native replica gate evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-native-replica-gate-evidence
           path: ${{ runner.temp }}/android-native-replica-gate-report/
