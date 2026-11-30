@@ -6,11 +6,22 @@ namespace Honua.Mobile.PlatformSmoke;
 
 internal sealed record PlatformSmokeConfiguration(
     Uri BaseUri,
+    Uri? GrpcUri,
     string ServiceId,
     int LayerId,
     string? ApiKey,
-    string ResultDirectory)
+    string ResultDirectory,
+    string Mode,
+    string PackageId,
+    string SourceId,
+    string AccountScope,
+    int PageSize,
+    string DatabaseFileName,
+    int TimeoutSeconds)
 {
+    public const string QueryMode = "query";
+    public const string NativeReplicaMode = "native-replica";
+
     public static string DefaultResultDirectory
         => FirstWritableDirectory() ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
 
@@ -24,6 +35,18 @@ internal sealed record PlatformSmokeConfiguration(
             throw new InvalidOperationException("HONUA_MOBILE_SMOKE_BASE_URL/baseUrl must be an absolute URI.");
         }
 
+        Uri? grpcUri = null;
+        var grpcUrl = ReadOptional("HONUA_MOBILE_SMOKE_GRPC_URL", "grpcUrl", fileConfig);
+        if (grpcUrl is not null)
+        {
+            if (!Uri.TryCreate(grpcUrl, UriKind.Absolute, out var parsedGrpcUri))
+            {
+                throw new InvalidOperationException("HONUA_MOBILE_SMOKE_GRPC_URL/grpcUrl must be an absolute URI.");
+            }
+
+            grpcUri = EnsureDirectoryUri(parsedGrpcUri);
+        }
+
         var serviceId = ReadRequired("HONUA_MOBILE_SMOKE_SERVICE_ID", "serviceId", fileConfig);
         var layerIdValue = ReadRequired("HONUA_MOBILE_SMOKE_LAYER_ID", "layerId", fileConfig);
         if (!int.TryParse(layerIdValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var layerId))
@@ -31,12 +54,68 @@ internal sealed record PlatformSmokeConfiguration(
             throw new InvalidOperationException("HONUA_MOBILE_SMOKE_LAYER_ID/layerId must be an integer.");
         }
 
+        var mode = ReadOptional("HONUA_MOBILE_SMOKE_MODE", "mode", fileConfig) ?? QueryMode;
+        if (!string.Equals(mode, QueryMode, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(mode, NativeReplicaMode, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Unsupported platform smoke mode '{mode}'.");
+        }
+
+        var pageSize = ReadOptionalInt("HONUA_MOBILE_SMOKE_PAGE_SIZE", "pageSize", fileConfig, defaultValue: 2);
+        if (pageSize <= 0)
+        {
+            throw new InvalidOperationException("HONUA_MOBILE_SMOKE_PAGE_SIZE/pageSize must be a positive integer.");
+        }
+
+        var timeoutSeconds = ReadOptionalInt("HONUA_MOBILE_SMOKE_TIMEOUT_SECONDS", "timeoutSeconds", fileConfig, defaultValue: 45);
+        if (timeoutSeconds <= 0)
+        {
+            throw new InvalidOperationException("HONUA_MOBILE_SMOKE_TIMEOUT_SECONDS/timeoutSeconds must be a positive integer.");
+        }
+
+        var databaseFileName = ReadOptional("HONUA_MOBILE_SMOKE_DATABASE_FILE", "databaseFileName", fileConfig)
+            ?? "honua-native-replica-gate.gpkg";
+        if (Path.IsPathRooted(databaseFileName) ||
+            databaseFileName.Contains('/', StringComparison.Ordinal) ||
+            databaseFileName.Contains('\\', StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("databaseFileName must be a plain file name without path separators.");
+        }
+
         return new PlatformSmokeConfiguration(
             EnsureDirectoryUri(baseUri),
+            grpcUri,
             serviceId,
             layerId,
             ReadOptional("HONUA_MOBILE_SMOKE_API_KEY", "apiKey", fileConfig),
-            fileConfig?.Directory ?? DefaultResultDirectory);
+            fileConfig?.Directory ?? DefaultResultDirectory,
+            mode.ToLowerInvariant(),
+            ReadOptional("HONUA_MOBILE_SMOKE_PACKAGE_ID", "packageId", fileConfig) ?? "android-native-replica-gate",
+            ReadOptional("HONUA_MOBILE_SMOKE_SOURCE_ID", "sourceId", fileConfig) ?? "inspections",
+            ReadOptional("HONUA_MOBILE_SMOKE_ACCOUNT_SCOPE", "accountScope", fileConfig) ?? "android-replica-gate",
+            pageSize,
+            databaseFileName,
+            timeoutSeconds);
+    }
+
+    private static int ReadOptionalInt(
+        string environmentName,
+        string jsonName,
+        FileConfiguration? fileConfiguration,
+        int defaultValue)
+    {
+        var raw = ReadOptional(environmentName, jsonName, fileConfiguration);
+        if (raw is null)
+        {
+            return defaultValue;
+        }
+
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            throw new InvalidOperationException($"{environmentName}/{jsonName} must be an integer.");
+        }
+
+        return parsed;
     }
 
     private static FileConfiguration? ReadFileConfiguration()

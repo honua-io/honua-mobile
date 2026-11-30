@@ -1,0 +1,172 @@
+name: Android Native Replica Interrupt Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_revision:
+        description: "Honua Server git revision to build and verify against"
+        required: false
+        default: "fe8f8dfbe50690e588434472c2b85e9b27440610"
+      page_size:
+        description: "Native replica page size (must be < seeded row count to force multipage pull)"
+        required: false
+        default: "2"
+  pull_request:
+    branches: [main, trunk]
+    paths:
+      - .github/workflows/android-native-replica-gate.yml
+      - scripts/native_replica_h2_fault_proxy.py
+      - scripts/run-android-native-replica-gate.py
+      - scripts/test-android-native-replica-gate.py
+      - tests/Honua.Mobile.PlatformSmoke/**
+      - src/Honua.Mobile.Offline/Sync/NativeReplicaDownload.cs
+      - src/Honua.Mobile.Offline/Sync/NativeSdkOfflineSyncRunner.cs
+      - src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.cs
+      - src/Honua.Mobile.Sdk/HonuaMobileClient.NativeSync.cs
+
+concurrency:
+  group: android-native-replica-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  DOTNET_VERSION: "11.0.100"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_NOLOGO: true
+  SERVER_REVISION: ${{ inputs.server_revision || 'fe8f8dfbe50690e588434472c2b85e9b27440610' }}
+  REPLICA_PAGE_SIZE: ${{ inputs.page_size || '2' }}
+  POSTGIS_IMAGE: "postgis/postgis:17-3.5-alpine"
+
+jobs:
+  android-native-replica-interrupt:
+    name: Android Native Replica Interrupt Gate (API 33)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout honua-mobile
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout Honua Server at pinned revision
+        uses: actions/checkout@v7
+        id: server-checkout
+        with:
+          repository: honua-io/honua-server
+          ref: ${{ env.SERVER_REVISION }}
+          path: server-candidate
+          persist-credentials: false
+
+      - name: Run Python harness & HTTP/2 fault proxy unit tests
+        run: python3 scripts/test-android-native-replica-gate.py -v
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Configure GitHub Packages
+        run: dotnet nuget update source github-honua --username "${{ github.actor }}" --password "${{ secrets.GITHUB_TOKEN }}" --store-password-in-clear-text
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: microsoft
+          java-version: "21"
+
+      - name: Install MAUI Android workload
+        run: dotnet workload install maui-android --version 11.0.100.1
+
+      - name: Install Android SDK dependencies
+        run: |
+          dotnet build tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
+            -f net11.0-android \
+            -t:InstallAndroidDependencies \
+            -p:AcceptAndroidSDKLicenses=True
+
+      - name: Build Android PlatformSmoke Debug APK
+        run: |
+          dotnet restore tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
+            /p:Configuration=Debug \
+            /p:TargetFramework=net11.0-android \
+            /p:RuntimeIdentifier=android-x64 \
+            /p:RuntimeIdentifiers=android-x64
+
+          jq -e '.libraries | has("Honua.Sdk.Grpc/5.3.0") and has("Geospatial.Grpc/1.6.0")' \
+            tests/Honua.Mobile.PlatformSmoke/obj/project.assets.json
+
+          dotnet build tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
+            --configuration Debug \
+            --framework net11.0-android \
+            --no-restore \
+            /p:RuntimeIdentifier=android-x64 \
+            /p:RuntimeIdentifiers=android-x64 \
+            /p:AndroidPackageFormat=apk \
+            /p:EmbedAssembliesIntoApk=true \
+            /p:TreatWarningsAsErrors=true
+
+          apk_path="$(find tests/Honua.Mobile.PlatformSmoke/bin/Debug/net11.0-android -type f -name '*-Signed.apk' | head -n 1)"
+          test -n "$apk_path"
+          cp "$apk_path" "$RUNNER_TEMP/honua-mobile-platformsmoke.apk"
+          sha256sum "$RUNNER_TEMP/honua-mobile-platformsmoke.apk"
+
+      - name: Publish Honua Server candidate
+        working-directory: server-candidate
+        env:
+          NuGetPackageSourceCredentials_github-honua: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet publish src/Honua.Server/Honua.Server.csproj \
+            --runtime linux-x64 \
+            --self-contained true \
+            --configuration Debug \
+            -p:PublishAot=false \
+            -p:PublishTrimmed=false \
+            -p:PublishSingleFile=false \
+            --output "$RUNNER_TEMP/published-server"
+
+          jq -e '.libraries | has("Geospatial.Grpc/1.6.0")' \
+            "$RUNNER_TEMP/published-server/Honua.Server.deps.json"
+
+      - name: Pre-pull PostGIS image
+        run: docker pull "${{ env.POSTGIS_IMAGE }}"
+
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Run installed Android multipage native replica interrupt gate
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SERVER_COMMIT: ${{ steps.server-checkout.outputs.commit }}
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: |
+            python3 scripts/run-android-native-replica-gate.py \
+              --apk "$RUNNER_TEMP/honua-mobile-platformsmoke.apk" \
+              --server-binary "$RUNNER_TEMP/published-server/Honua.Server" \
+              --seed-sql tests/seed/mobile-offline-demo-v1.sql \
+              --report-dir "$RUNNER_TEMP/android-native-replica-gate-report" \
+              --postgis-image "$POSTGIS_IMAGE" \
+              --page-size "$REPLICA_PAGE_SIZE" \
+              --server-revision "$SERVER_COMMIT"
+
+      - name: Upload Android native replica gate evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-native-replica-gate-evidence
+          path: ${{ runner.temp }}/android-native-replica-gate-report/
+          retention-days: 14
+          if-no-files-found: ignore
