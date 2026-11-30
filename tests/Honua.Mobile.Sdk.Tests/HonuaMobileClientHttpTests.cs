@@ -23,7 +23,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_Success_ReturnsEsriJson()
+    public async Task QueryAsync_Success_ReturnsTypedFeatures()
     {
         var responseJson = """
         {
@@ -44,16 +44,13 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
-        var features = result.RootElement.GetProperty("features");
-        Assert.Equal(JsonValueKind.Array, features.ValueKind);
-        Assert.Equal(1, features.GetArrayLength());
-        Assert.Equal("Pump Station", features[0].GetProperty("attributes").GetProperty("name").GetString());
+        var feature = Assert.Single(result.Features);
+        Assert.Equal("Pump Station", feature.Attributes["name"].GetString());
     }
 
     [Fact]
@@ -78,48 +75,24 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        var result = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = "default",
-            LayerId = 0,
-            AddsJson = """[{"attributes":{"name":"Test"}}]""",
+            Source = new FeatureSource { ServiceId = "default", LayerId = 0 },
+            Adds =
+            [
+                new FeatureEditFeature
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["name"] = JsonSerializer.SerializeToElement("Test"),
+                    },
+                },
+            ],
         });
 
-        var addResults = result.RootElement.GetProperty("addResults");
-        Assert.Equal(1, addResults.GetArrayLength());
-        Assert.True(addResults[0].GetProperty("success").GetBoolean());
-        Assert.Equal(42, addResults[0].GetProperty("objectId").GetInt32());
-    }
-
-    [Fact]
-    public async Task ApplyEditsAsync_WithIdempotencyKey_SendsHeader()
-    {
-        string? capturedKey = null;
-        var handler = new StubHttpMessageHandler((request, _) =>
-        {
-            capturedKey = request.Headers.TryGetValues("Idempotency-Key", out var values)
-                ? values.FirstOrDefault()
-                : null;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(
-                    """{"addResults":[{"objectId":42,"success":true}],"updateResults":[],"deleteResults":[]}""",
-                    Encoding.UTF8,
-                    "application/json"),
-            });
-        });
-
-        var client = CreateClient(handler);
-        using var result = await client.ApplyEditsAsync(
-            new ApplyEditsRequest
-            {
-                ServiceId = "default",
-                LayerId = 0,
-                AddsJson = """[{"attributes":{"name":"Test"}}]""",
-            },
-            idempotencyKey: "field-change-42");
-
-        Assert.Equal("field-change-42", capturedKey);
+        var addResult = Assert.Single(result.AddResults);
+        Assert.True(addResult.Succeeded);
+        Assert.Equal(42, addResult.ObjectId);
     }
 
     [Fact]
@@ -139,13 +112,22 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        var result = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = "default",
-            LayerId = 0,
-            AddsJson = """[{"attributes":{"name":"Test"}}]""",
+            Source = new FeatureSource { ServiceId = "default", LayerId = 0 },
+            Adds =
+            [
+                new FeatureEditFeature
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["name"] = JsonSerializer.SerializeToElement("Test"),
+                    },
+                },
+            ],
         });
 
+        Assert.True(result.Succeeded);
         Assert.False(hadHeader);
     }
 
@@ -215,17 +197,9 @@ public sealed class HonuaMobileClientHttpTests
 
         var client = CreateClient(handler);
 
-        using var queryResult = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var queryResult = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "Utilities/Assets",
-            LayerId = 2,
-        });
-
-        using var editResult = await client.ApplyEditsAsync(new ApplyEditsRequest
-        {
-            ServiceId = "Utilities/Assets",
-            LayerId = 2,
-            AddsJson = """[{"attributes":{"name":"Test"}}]""",
+            Source = new FeatureSource { ServiceId = "Utilities/Assets", LayerId = 2 },
         });
 
         var sdkEditResult = await client.ApplyEditsAsync(new FeatureEditRequest
@@ -243,10 +217,9 @@ public sealed class HonuaMobileClientHttpTests
             ],
         });
 
+        Assert.Empty(queryResult.Features);
         Assert.Contains("/rest/services/Utilities/Assets/FeatureServer/2/query", capturedPaths);
-        Assert.Equal(
-            2,
-            capturedPaths.Count(path => path == "/rest/services/Utilities/Assets/FeatureServer/2/applyEdits"));
+        Assert.Contains("/rest/services/Utilities/Assets/FeatureServer/2/applyEdits", capturedPaths);
         Assert.True(sdkEditResult.Succeeded);
     }
 
@@ -276,10 +249,9 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        var result = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = "default",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "default", LayerId = 0 },
             Adds =
             [
                 new FeatureEditFeature
@@ -291,7 +263,7 @@ public sealed class HonuaMobileClientHttpTests
                     Geometry = JsonSerializer.SerializeToElement(new { x = -157.8, y = 21.3 }),
                 },
             ],
-            Deletes = [7],
+            DeleteObjectIds = [7],
             RollbackOnFailure = true,
             ForceWrite = true,
         });
@@ -303,71 +275,7 @@ public sealed class HonuaMobileClientHttpTests
         Assert.Equal("7", form["deletes"]);
         Assert.Contains("\"name\":\"Test\"", form["adds"]);
         Assert.Contains("\"geometry\"", form["adds"]);
-        Assert.True(result.RootElement.GetProperty("addResults")[0].GetProperty("success").GetBoolean());
-    }
-
-    [Fact]
-    public async Task ApplyEditsAsync_WithNonDefaultResponseFormat_ForwardsFormat()
-    {
-        string? capturedBody = null;
-        var handler = new StubHttpMessageHandler(async (request, ct) =>
-        {
-            capturedBody = request.Content is null
-                ? null
-                : await request.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("""{"addResults":[{"objectId":42,"success":true}]}""", Encoding.UTF8, "application/json"),
-            };
-        });
-
-        var client = CreateClient(handler);
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
-        {
-            ServiceId = "default",
-            LayerId = 0,
-            AddsJson = """[{"attributes":{"name":"Test"}}]""",
-            ResponseFormat = "pjson",
-        });
-
-        Assert.NotNull(capturedBody);
-        var form = ParseForm(capturedBody);
-        Assert.Equal("pjson", form["f"]);
-        Assert.Equal(42, result.RootElement.GetProperty("addResults")[0].GetProperty("objectId").GetInt32());
-    }
-
-    [Fact]
-    public async Task QueryFeaturesAsync_WithSdkQueryFlags_SerializesFeatureServerParams()
-    {
-        Uri? capturedUri = null;
-        var handler = new StubHttpMessageHandler((request, _) =>
-        {
-            capturedUri = request.RequestUri;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("""{"count":3}""", Encoding.UTF8, "application/json"),
-            });
-        });
-
-        var client = CreateClient(handler);
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
-        {
-            ServiceId = "assets",
-            LayerId = 0,
-            ReturnCountOnly = true,
-            ReturnIdsOnly = true,
-            ReturnExtentOnly = true,
-            ReturnDistinct = true,
-        });
-
-        Assert.NotNull(capturedUri);
-        var pathAndQuery = capturedUri.PathAndQuery;
-        Assert.Contains("returnCountOnly=true", pathAndQuery);
-        Assert.Contains("returnIdsOnly=true", pathAndQuery);
-        Assert.Contains("returnExtentOnly=true", pathAndQuery);
-        Assert.Contains("returnDistinctValues=true", pathAndQuery);
-        Assert.Equal(3, result.RootElement.GetProperty("count").GetInt32());
+        Assert.True(Assert.Single(result.AddResults).Succeeded);
     }
 
     [Fact]
@@ -384,12 +292,6 @@ public sealed class HonuaMobileClientHttpTests
             BaseUri = new Uri("https://api.honua.test"),
         });
 
-        await Assert.ThrowsAsync<NotSupportedException>(() => client.QueryFeaturesAsync(new QueryFeaturesRequest
-        {
-            ServiceId = "assets",
-            LayerId = 0,
-            ReturnExtentOnly = true,
-        }));
         var withoutNativeEndpoint = CreateClient(handler, new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
@@ -411,42 +313,6 @@ public sealed class HonuaMobileClientHttpTests
                 AttachmentId = 7,
             }));
         Assert.Empty(requestPaths);
-    }
-
-    [Fact]
-    public async Task QueryFeaturesAsync_ExtentOnly_UsesRestWithExplicitFallback()
-    {
-        Uri? capturedUri = null;
-        var handler = new StubHttpMessageHandler((request, _) =>
-        {
-            capturedUri = request.RequestUri;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(
-                    """{"extent":{"xmin":-1,"ymin":-2,"xmax":3,"ymax":4,"spatialReference":{"wkid":4326}}}""",
-                    Encoding.UTF8,
-                    "application/json"),
-            });
-        });
-
-        var client = CreateClient(handler, new HonuaMobileClientOptions
-        {
-            BaseUri = new Uri("https://api.honua.test"),
-            PreferGrpcForFeatureQueries = true,
-            AllowRestFallbackOnGrpcFailure = true,
-        });
-
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
-        {
-            ServiceId = "assets",
-            LayerId = 0,
-            ReturnExtentOnly = true,
-        });
-
-        Assert.NotNull(capturedUri);
-        Assert.Contains("/FeatureServer/0/query", capturedUri.PathAndQuery);
-        Assert.Contains("returnExtentOnly=true", capturedUri.PathAndQuery);
-        Assert.True(result.RootElement.TryGetProperty("extent", out _));
     }
 
     [Fact]
@@ -633,10 +499,9 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         }));
 
         Assert.Equal(HttpStatusCode.InternalServerError, ex.StatusCode);
@@ -661,7 +526,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithApiKey_SendsApiKeyHeader()
+    public async Task QueryAsync_WithApiKey_SendsApiKeyHeader()
     {
         string? capturedApiKey = null;
         var handler = new StubHttpMessageHandler((request, _) =>
@@ -683,10 +548,9 @@ public sealed class HonuaMobileClientHttpTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        _ = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         Assert.Equal("my-secret-key", capturedApiKey);
@@ -713,11 +577,19 @@ public sealed class HonuaMobileClientHttpTests
             PreferGrpcForFeatureEdits = false,
         });
 
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        _ = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = "default",
-            LayerId = 0,
-            AddsJson = """[{"attributes":{"name":"Test"}}]""",
+            Source = new FeatureSource { ServiceId = "default", LayerId = 0 },
+            Adds =
+            [
+                new FeatureEditFeature
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["name"] = JsonSerializer.SerializeToElement("Test"),
+                    },
+                },
+            ],
         });
 
         Assert.NotNull(capturedAuthHeader);
@@ -725,7 +597,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithAccessTokenProvider_SendsBearerToken()
+    public async Task QueryAsync_WithAccessTokenProvider_SendsBearerToken()
     {
         string? capturedAuthHeader = null;
         var handler = new StubHttpMessageHandler((request, _) =>
@@ -744,17 +616,16 @@ public sealed class HonuaMobileClientHttpTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        _ = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         Assert.Equal("Bearer dynamic-token-456", capturedAuthHeader);
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithApiKeyAndBearerToken_SendsBothHeaders()
+    public async Task QueryAsync_WithApiKeyAndBearerToken_SendsBothHeaders()
     {
         string? capturedApiKey = null;
         string? capturedAuthHeader = null;
@@ -779,10 +650,9 @@ public sealed class HonuaMobileClientHttpTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        _ = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         Assert.Equal("api-key-789", capturedApiKey);

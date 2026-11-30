@@ -1,65 +1,18 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 
 namespace Honua.Mobile.Offline.Sync;
 
 /// <summary>
-/// Outcome of an individual offline operation upload attempt.
-/// </summary>
-public enum UploadOutcome
-{
-    /// <summary>The operation was applied successfully on the server.</summary>
-    Success,
-    /// <summary>The server reported a version conflict.</summary>
-    Conflict,
-    /// <summary>A transient failure occurred; the operation can be retried.</summary>
-    RetryableFailure,
-    /// <summary>A permanent failure occurred; the operation should not be retried.</summary>
-    FatalFailure,
-}
-
-/// <summary>
-/// Result of uploading a single <see cref="OfflineEditOperation"/> to the server.
-/// </summary>
-public sealed class UploadResult
-{
-    /// <summary>
-    /// The outcome of the upload attempt.
-    /// </summary>
-    public UploadOutcome Outcome { get; init; }
-
-    /// <summary>
-    /// Optional message from the server describing the outcome or error.
-    /// </summary>
-    public string? Message { get; init; }
-
-    public IReadOnlyList<string> ServerFeatureIds { get; init; } = [];
-}
-
-/// <summary>
-/// Uploads a single offline edit operation to the server.
-/// </summary>
-public interface IOfflineOperationUploader
-{
-    /// <summary>
-    /// Uploads <paramref name="operation"/> to the server.
-    /// </summary>
-    /// <param name="operation">The offline edit operation to upload.</param>
-    /// <param name="forceWrite">When <see langword="true"/>, bypasses version checks (client-wins conflict resolution).</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The upload result indicating success, conflict, or failure.</returns>
-    Task<UploadResult> UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct = default);
-}
-
-/// <summary>
-/// Runs a single sync cycle: claims pending offline edits and uploads them to the server.
+/// Runs a single sync cycle: claims pending offline edits and synchronizes them with the server.
 /// </summary>
 public interface IOfflineSyncRunner
 {
     /// <summary>
-    /// Executes a full sync cycle, processing all pending operations up to the configured batch size.
+    /// Executes a full sync cycle, processing pending operations and pulling updates.
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A summary of the sync run including success/failure counts.</returns>
@@ -75,77 +28,6 @@ public interface IConnectivityStateProvider
     /// <see langword="true"/> when the device has network connectivity.
     /// </summary>
     bool IsOnline { get; }
-}
-
-/// <summary>
-/// Strategy for resolving conflicts during offline sync.
-/// </summary>
-public enum SyncConflictStrategy
-{
-    /// <summary>Re-upload with force-write to overwrite the server version.</summary>
-    ClientWins,
-    /// <summary>Discard the local edit and accept the server version.</summary>
-    ServerWins,
-    /// <summary>Mark the operation as failed for manual resolution.</summary>
-    ManualReview,
-}
-
-/// <summary>
-/// Configuration options for <see cref="OfflineSyncEngine"/>.
-/// </summary>
-public sealed class OfflineSyncEngineOptions
-{
-    /// <summary>
-    /// Maximum number of operations to process per sync cycle. Defaults to 50.
-    /// </summary>
-    public int BatchSize { get; init; } = 50;
-
-    /// <summary>
-    /// Maximum upload attempts before an operation is permanently failed. Defaults to 8.
-    /// </summary>
-    public int MaxAttempts { get; init; } = 8;
-
-    /// <summary>
-    /// Strategy for resolving version conflicts. Defaults to <see cref="SyncConflictStrategy.ManualReview"/>.
-    /// </summary>
-    public SyncConflictStrategy ConflictStrategy { get; init; } = SyncConflictStrategy.ManualReview;
-
-    /// <summary>
-    /// Optional conflict policy overrides. The most specific matching rule is used before
-    /// falling back to <see cref="ConflictStrategy"/>.
-    /// </summary>
-    public IReadOnlyList<SyncConflictPolicyRule> ConflictPolicyRules { get; init; } = [];
-}
-
-/// <summary>
-/// Per-layer and/or per-operation conflict policy override for <see cref="OfflineSyncEngine"/>.
-/// </summary>
-public sealed class SyncConflictPolicyRule
-{
-    /// <summary>
-    /// Exact layer key to match. When <see langword="null"/>, the rule applies to any layer.
-    /// </summary>
-    public string? LayerKey { get; init; }
-
-    /// <summary>
-    /// Operation type to match. When <see langword="null"/>, the rule applies to any operation type.
-    /// </summary>
-    public OfflineOperationType? OperationType { get; init; }
-
-    /// <summary>
-    /// Strategy to use for matching operations.
-    /// </summary>
-    public SyncConflictStrategy Strategy { get; init; } = SyncConflictStrategy.ManualReview;
-
-    internal bool Matches(OfflineEditOperation operation)
-    {
-        ArgumentNullException.ThrowIfNull(operation);
-
-        return (LayerKey is null || string.Equals(LayerKey, operation.LayerKey, StringComparison.Ordinal)) &&
-               (OperationType is null || OperationType == operation.OperationType);
-    }
-
-    internal int Specificity => (LayerKey is null ? 0 : 1) + (OperationType is null ? 0 : 1);
 }
 
 /// <summary>
@@ -247,43 +129,84 @@ public sealed class SyncRunResult
 public sealed record SyncFailure(string OperationId, string Reason);
 
 /// <summary>
-/// Configuration options for <see cref="DeltaDownloadEngine"/>.
+/// Deserialized payload from an <see cref="OfflineEditOperation.PayloadJson"/>,
+/// describing the target service and feature data for sync journal persistence.
 /// </summary>
-public sealed class DeltaDownloadOptions
+public sealed class OfflineOperationPayload
 {
     /// <summary>
-    /// Custom replica name. When <see langword="null"/>, a name is auto-generated from the service ID.
+    /// SDK offline package identifier when the payload was produced from <c>Honua.Sdk.Offline.Abstractions</c>.
     /// </summary>
-    public string? ReplicaName { get; init; }
+    public string? PackageId { get; init; }
 
     /// <summary>
-    /// Optional layer IDs to include in the replica. When <see langword="null"/>, all layers are included.
+    /// SDK offline source identifier when the payload was produced from <c>Honua.Sdk.Offline.Abstractions</c>.
     /// </summary>
-    public int[]? LayerIds { get; init; }
-}
-
-/// <summary>
-/// Summary of a delta download cycle.
-/// </summary>
-public sealed class DeltaDownloadResult
-{
-    /// <summary>
-    /// Number of features added to the local cache.
-    /// </summary>
-    public int Adds { get; init; }
+    public string? SourceId { get; init; }
 
     /// <summary>
-    /// Number of features updated in the local cache.
+    /// Provider sync token observed when the local edit was queued.
     /// </summary>
-    public int Updates { get; init; }
+    public string? BaseSyncToken { get; init; }
 
     /// <summary>
-    /// Number of features deleted from the local cache.
+    /// API protocol to use: <c>"FeatureServer"</c>/<c>"esri"</c> or <c>"ogcfeatures"</c>/<c>"ogc"</c>.
+    /// Defaults to <c>"FeatureServer"</c>.
     /// </summary>
-    public int Deletes { get; init; }
+    public string Protocol { get; init; } = "FeatureServer";
 
     /// <summary>
-    /// Server generation number after synchronization.
+    /// Feature service ID (required for FeatureServer protocol).
     /// </summary>
-    public long ServerGen { get; init; }
+    public string? ServiceId { get; init; }
+
+    /// <summary>
+    /// Layer ID within the feature service (required for FeatureServer protocol).
+    /// </summary>
+    public int? LayerId { get; init; }
+
+    /// <summary>
+    /// OGC collection ID (required for OGC protocol).
+    /// </summary>
+    public string? CollectionId { get; init; }
+
+    /// <summary>
+    /// Feature ID for update/delete OGC operations.
+    /// </summary>
+    public string? FeatureId { get; init; }
+
+    /// <summary>
+    /// Full GeoJSON or FeatureServer feature payload for add or replace operations.
+    /// </summary>
+    public JsonElement? Feature { get; init; }
+
+    /// <summary>
+    /// JSON Merge Patch document for OGC PATCH operations.
+    /// </summary>
+    public JsonElement? Patch { get; init; }
+
+    /// <summary>
+    /// Pre-serialized adds JSON array for FeatureServer applyEdits.
+    /// </summary>
+    public string? AddsJson { get; init; }
+
+    /// <summary>
+    /// Pre-serialized updates JSON array for FeatureServer applyEdits.
+    /// </summary>
+    public string? UpdatesJson { get; init; }
+
+    /// <summary>
+    /// Comma-separated object IDs for FeatureServer deletes.
+    /// </summary>
+    public string? DeletesCsv { get; init; }
+
+    /// <summary>
+    /// Typed list of object IDs for delete operations (alternative to <see cref="DeletesCsv"/>).
+    /// </summary>
+    public IReadOnlyList<long>? DeleteObjectIds { get; init; }
+
+    /// <summary>
+    /// SDK or application metadata associated with the queued edit.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }

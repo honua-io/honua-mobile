@@ -1,19 +1,17 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Features;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Data.Sqlite;
-
-// Disambiguate the mobile orchestrator from Honua.Sdk.Offline.OfflineSyncEngine.
-using OfflineSyncEngine = Honua.Mobile.Offline.Sync.OfflineSyncEngine;
-using OfflineSyncEngineOptions = Honua.Mobile.Offline.Sync.OfflineSyncEngineOptions;
-using ReplicaSyncClient = Honua.Sdk.Offline.ReplicaSyncClient;
+using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
+using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -56,8 +54,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
         var result = await RunHarnessAsync(
             config,
-            createReplicaClient: () => CreateReplicaClient(config),
-            createUploader: () => CreateUploader(config),
+            createFeatureClient: () => CreateFeatureClient(config),
             verifyPreSyncCloudStateAsync: evidence =>
             {
                 Assert.DoesNotContain(server.Requests, request =>
@@ -68,9 +65,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             },
             verifyPostSyncCloudStateAsync: evidence =>
             {
-                Assert.True(server.Received("POST", "/rest/services/assets/FeatureServer/createReplica"));
-                Assert.True(server.Received("POST", "/rest/services/assets/FeatureServer/extractChanges"));
-                Assert.True(server.Received("POST", "/rest/services/assets/FeatureServer/synchronizeReplica"));
+                Assert.True(server.Received("GET", "/rest/services/assets/FeatureServer/0/query"));
                 Assert.True(server.Received("POST", "/rest/services/assets/FeatureServer/0/applyEdits"));
 
                 var applyEdits = server.Requests
@@ -95,12 +90,6 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         Assert.Equal(3, result.Evidence.FinalState.PendingOperationCountBeforeReconnect);
         Assert.Equal(0, result.Evidence.FinalState.PendingOperationCount);
         Assert.True(result.Evidence.FinalState.LocalFeatureCount >= 1);
-        Assert.Equal("replica-abc-123", result.Evidence.CursorState["replica:assets"]);
-        // The delta-sync "since" cursor advances to the generation changes were extracted at
-        // (extractChanges => 55), not the later synchronizeReplica response generation (100).
-        // Persisting the higher synchronize generation would permanently skip any changes the
-        // server commits between the extract and synchronize round-trips.
-        Assert.Equal("55", result.Evidence.CursorState["servergen:assets"]);
         Assert.Equal(
             [
                 "op-acceptance-add-001",
@@ -154,8 +143,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
         var result = await RunHarnessAsync(
             config,
-            createReplicaClient: () => CreateReplicaClient(config),
-            createUploader: () => CreateUploader(config),
+            createFeatureClient: () => CreateFeatureClient(config),
             verifyPreSyncCloudStateAsync: async evidence =>
             {
                 if (!config.VerifyCloudReadback)
@@ -286,22 +274,28 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
         await RunPhaseAsync(evidence, "manual-conflict-review", async phase =>
         {
-            var sync = new OfflineSyncEngine(
-                store,
-                new ConflictUploader("server rejected base sync token; conflict requires manual review"),
-                new OfflineSyncEngineOptions
+            var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+            var conflictClient = new ConflictFeatureClient("server rejected base sync token; conflict requires manual review");
+            var sync = new SdkOfflineSyncEngine(
+                conflictClient,
+                conflictClient,
+                adapter,
+                adapter,
+                adapter,
+                new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = 10,
-                    ConflictStrategy = SyncConflictStrategy.ManualReview,
-                });
+                    ConflictStrategy = OfflineConflictStrategy.ManualReview,
+                },
+                adapter);
 
-            var result = await sync.SyncAsync();
+            var result = await sync.PushAsync(config.PackageId);
             var rows = await ReadSyncQueueRowsAsync(config.DatabasePath);
             var failed = Assert.Single(rows);
 
             phase.Details["loaded"] = result.Loaded.ToString();
             phase.Details["succeeded"] = result.Succeeded.ToString();
-            phase.Details["failed"] = result.Failed.ToString();
+            phase.Details["failed"] = result.Failures.Count.ToString();
             phase.Details["queueStatus"] = failed.Status;
             phase.Details["lastError"] = failed.LastError ?? string.Empty;
             evidence.FinalState.ManualReviewCount = rows.Count(row => row.Status == "failed");
@@ -310,9 +304,9 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             Assert.Equal(1, result.Loaded);
             Assert.Equal(0, result.Succeeded);
-            Assert.Equal(1, result.Failed);
+            Assert.Single(result.Failures);
             Assert.Equal("failed", failed.Status);
-            Assert.Contains("manual review", failed.LastError, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("conflict", failed.LastError, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(0, evidence.FinalState.PendingOperationCount);
         });
 
@@ -334,7 +328,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             Path.Combine(_rootDirectory, "evidence"));
         var plan = AcceptanceWorkflowPlan.Create(config);
         var evidence = DisconnectedFieldWorkflowEvidence.Started(config, plan);
-        var uploader = new RetryThenSuccessUploader("Connection refused by field network");
+        var retryClient = new RetryThenSuccessFeatureClient("Connection refused by field network");
 
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
@@ -345,22 +339,27 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
         await RunPhaseAsync(evidence, "bad-network-retry", async phase =>
         {
-            var firstSync = new OfflineSyncEngine(
-                store,
-                uploader,
-                new OfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3 });
-            var firstResult = await firstSync.SyncAsync();
+            var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+            var firstSync = new SdkOfflineSyncEngine(
+                retryClient,
+                retryClient,
+                adapter,
+                adapter,
+                adapter,
+                new SdkOfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3 },
+                adapter);
+            var firstResult = await firstSync.PushAsync(config.PackageId);
             var retryRows = await ReadSyncQueueRowsAsync(config.DatabasePath);
             var retry = Assert.Single(retryRows);
 
             phase.Details["firstLoaded"] = firstResult.Loaded.ToString();
-            phase.Details["firstFailed"] = firstResult.Failed.ToString();
+            phase.Details["firstFailed"] = firstResult.Failures.Count.ToString();
             phase.Details["retryStatus"] = retry.Status;
             phase.Details["retryAttemptCount"] = retry.AttemptCount.ToString();
             phase.Details["retryError"] = retry.LastError ?? string.Empty;
             evidence.FinalState.RetryOperationCount = retryRows.Count(row => row.Status == "retry");
 
-            Assert.Equal(1, firstResult.Failed);
+            Assert.Single(firstResult.Failures);
             Assert.Equal("retry", retry.Status);
             Assert.Equal(1, retry.AttemptCount);
             Assert.Contains("Connection refused", retry.LastError, StringComparison.Ordinal);
@@ -374,11 +373,16 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             });
             var pendingAfterRestart = await restartedStore.CountPendingAsync();
 
-            var secondSync = new OfflineSyncEngine(
-                restartedStore,
-                uploader,
-                new OfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3 });
-            var secondResult = await secondSync.SyncAsync();
+            var restartedAdapter = new GeoPackageSdkOfflineStoreAdapter(restartedStore);
+            var secondSync = new SdkOfflineSyncEngine(
+                retryClient,
+                retryClient,
+                restartedAdapter,
+                restartedAdapter,
+                restartedAdapter,
+                new SdkOfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3 },
+                restartedAdapter);
+            var secondResult = await secondSync.PushAsync(config.PackageId);
 
             phase.Details["pendingAfterRestart"] = pendingAfterRestart.ToString();
             phase.Details["secondSucceeded"] = secondResult.Succeeded.ToString();
@@ -430,18 +434,25 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             var pendingBeforeSync = await store.CountPendingAsync();
             var syncStopwatch = Stopwatch.StartNew();
-            var sync = new OfflineSyncEngine(
+            var reopenedAdapter = new GeoPackageSdkOfflineStoreAdapter(
                 new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = config.DatabasePath,
-                }),
-                new AlwaysSuccessUploader(),
-                new OfflineSyncEngineOptions
+                }));
+            var alwaysSuccess = new AlwaysSuccessFeatureClient();
+            var sync = new SdkOfflineSyncEngine(
+                alwaysSuccess,
+                alwaysSuccess,
+                reopenedAdapter,
+                reopenedAdapter,
+                reopenedAdapter,
+                new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = FieldDayOperationCount,
                     MaxAttempts = 1,
-                });
-            var result = await sync.SyncAsync();
+                },
+                reopenedAdapter);
+            var result = await sync.PushAsync(config.PackageId);
             syncStopwatch.Stop();
 
             phase.Details["operationCount"] = FieldDayOperationCount.ToString();
@@ -456,7 +467,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             Assert.Equal(FieldDayOperationCount, pendingBeforeSync);
             Assert.Equal(FieldDayOperationCount, result.Succeeded);
-            Assert.Equal(0, result.Failed);
+            Assert.Empty(result.Failures);
             Assert.Equal(0, evidence.FinalState.PendingOperationCount);
             Assert.True(
                 enqueueStopwatch.Elapsed + syncStopwatch.Elapsed < FieldDayDatasetBudget,
@@ -516,23 +527,46 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
     [Fact]
     public void CloudReadbackParser_ExtractsRunTaggedStatusesAndDeleteTargetPresence()
     {
-        using var runTaggedFeatures = JsonDocument.Parse("""
-            {
-              "features": [
-                { "attributes": { "objectid": 9001, "status": "created-offline", "honua_acceptance_run": "run-1" } },
-                { "attributes": { "objectid": 1, "status": "inspection-complete", "honua_acceptance_run": "run-1" } }
-              ]
-            }
-            """);
-        using var deleteTarget = JsonDocument.Parse("""
-            {
-              "features": [
-                { "attributes": { "objectid": 3, "status": "seeded" } }
-              ]
-            }
-            """);
+        var runTaggedFeatures = new FeatureQueryResult
+        {
+            Features =
+            [
+                new FeatureRecord
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["objectid"] = JsonSerializer.SerializeToElement(9001),
+                        ["status"] = JsonSerializer.SerializeToElement("created-offline"),
+                        ["honua_acceptance_run"] = JsonSerializer.SerializeToElement("run-1"),
+                    },
+                },
+                new FeatureRecord
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["objectid"] = JsonSerializer.SerializeToElement(1),
+                        ["status"] = JsonSerializer.SerializeToElement("inspection-complete"),
+                        ["honua_acceptance_run"] = JsonSerializer.SerializeToElement("run-1"),
+                    },
+                },
+            ],
+        };
+        var deleteTarget = new FeatureQueryResult
+        {
+            Features =
+            [
+                new FeatureRecord
+                {
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["objectid"] = JsonSerializer.SerializeToElement(3),
+                        ["status"] = JsonSerializer.SerializeToElement("seeded"),
+                    },
+                },
+            ],
+        };
 
-        var readback = CloudReadback.FromQueryResponses(runTaggedFeatures, deleteTarget);
+        var readback = CloudReadback.FromQueryResults(runTaggedFeatures, deleteTarget);
 
         Assert.Equal(2, readback.RunTaggedFeatureCount);
         Assert.Equal(["created-offline", "inspection-complete"], readback.Statuses);
@@ -549,8 +583,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
     private static async Task<AcceptanceHarnessResult> RunHarnessAsync(
         AcceptanceHarnessConfiguration config,
-        Func<IReplicaSyncClient> createReplicaClient,
-        Func<IOfflineOperationUploader> createUploader,
+        Func<HonuaMobileSdkFeatureClient> createFeatureClient,
         Func<DisconnectedFieldWorkflowEvidence, Task> verifyPreSyncCloudStateAsync,
         Func<DisconnectedFieldWorkflowEvidence, Task> verifyPostSyncCloudStateAsync)
     {
@@ -558,6 +591,8 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         {
             DatabasePath = config.DatabasePath,
         });
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        var manifest = CreateManifest(config);
 
         var plan = AcceptanceWorkflowPlan.Create(config);
         var evidence = DisconnectedFieldWorkflowEvidence.Started(config, plan);
@@ -566,20 +601,22 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         {
             await RunPhaseAsync(evidence, "online-download", async phase =>
             {
-                var download = new DeltaDownloadEngine(
-                    store,
-                    createReplicaClient(),
-                    new DeltaDownloadOptions
+                var featureClient = createFeatureClient();
+                var engine = new SdkOfflineSyncEngine(
+                    featureClient,
+                    featureClient,
+                    adapter,
+                    adapter,
+                    adapter,
+                    new SdkOfflineSyncEngineOptions
                     {
-                        ReplicaName = config.ReplicaName,
-                        LayerIds = config.LayerIds,
-                    });
+                        BatchSize = 10,
+                        ConflictStrategy = OfflineConflictStrategy.ManualReview,
+                    },
+                    adapter);
 
-                var result = await download.DownloadAsync(config.ServiceId);
-                phase.Details["adds"] = result.Adds.ToString();
-                phase.Details["updates"] = result.Updates.ToString();
-                phase.Details["deletes"] = result.Deletes.ToString();
-                phase.Details["serverGen"] = result.ServerGen.ToString();
+                var result = await engine.PullAsync(manifest);
+                phase.Details["pullFailures"] = result.Failures.Count.ToString();
                 phase.Details["packageId"] = config.PackageId;
             });
 
@@ -604,16 +641,21 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             await RunPhaseAsync(evidence, "reconnect-sync", async phase =>
             {
-                var sync = new OfflineSyncEngine(
-                    store,
-                    createUploader(),
-                    new OfflineSyncEngineOptions
+                var featureClient = createFeatureClient();
+                var engine = new SdkOfflineSyncEngine(
+                    featureClient,
+                    featureClient,
+                    adapter,
+                    adapter,
+                    adapter,
+                    new SdkOfflineSyncEngineOptions
                     {
                         BatchSize = 10,
-                        ConflictStrategy = SyncConflictStrategy.ManualReview,
-                    });
+                        ConflictStrategy = OfflineConflictStrategy.ManualReview,
+                    },
+                    adapter);
 
-                var result = await sync.SyncAsync();
+                var result = await new SdkOfflineSyncRunner(engine, manifest).SyncAsync();
                 phase.Details["loaded"] = result.Loaded.ToString();
                 phase.Details["succeeded"] = result.Succeeded.ToString();
                 phase.Details["failed"] = result.Failed.ToString();
@@ -631,14 +673,10 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             await RunPhaseAsync(evidence, "verify", async phase =>
             {
-                var layerKey = config.LayerIds[0].ToString();
+                var layerKey = $"sdk-package:{config.PackageId}:{config.LayerIds[0].ToString(CultureInfo.InvariantCulture)}";
                 var features = await store.GetFeaturesAsync(layerKey);
                 var pending = await store.CountPendingAsync();
 
-                evidence.CursorState[$"replica:{config.ServiceId}"] =
-                    await store.GetSyncCursorAsync($"replica:{config.ServiceId}") ?? string.Empty;
-                evidence.CursorState[$"servergen:{config.ServiceId}"] =
-                    await store.GetSyncCursorAsync($"servergen:{config.ServiceId}") ?? string.Empty;
                 evidence.FinalState.LocalFeatureCount = features.Count;
                 evidence.FinalState.PendingOperationCount = pending;
                 evidence.FinalState.LocalVerification = "downloaded features retained and sync queue drained";
@@ -648,8 +686,6 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
                 Assert.NotEmpty(features);
                 Assert.Equal(0, pending);
-                Assert.False(string.IsNullOrWhiteSpace(evidence.CursorState[$"replica:{config.ServiceId}"]));
-                Assert.False(string.IsNullOrWhiteSpace(evidence.CursorState[$"servergen:{config.ServiceId}"]));
 
                 await verifyPostSyncCloudStateAsync(evidence);
             });
@@ -845,7 +881,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         return new OfflineEditOperation
         {
             OperationId = operationId,
-            LayerKey = $"{config.ServiceId}/{layerId}",
+            LayerKey = $"sdk-package:{config.PackageId}:{layerId.ToString(CultureInfo.InvariantCulture)}",
             TargetCollection = config.ServiceId,
             OperationType = operationType,
             CreatedAtUtc = FixedOperationTime.AddMinutes(priority - 1),
@@ -931,14 +967,27 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         int AttemptCount,
         string? LastError);
 
-    private static IReplicaSyncClient CreateReplicaClient(AcceptanceHarnessConfiguration config)
-    {
-        var http = new HttpClient { BaseAddress = config.BaseUri };
-        ApplyAuthHeaders(http.DefaultRequestHeaders, config);
-        return new ReplicaSyncClient(http);
-    }
+    private static OfflinePackageManifest CreateManifest(AcceptanceHarnessConfiguration config)
+        => new()
+        {
+            PackageId = config.PackageId,
+            DisplayName = WorkflowName,
+            Version = "1",
+            Sources = config.LayerIds
+                .Select(layerId => new OfflineSourceDescriptor
+                {
+                    SourceId = layerId.ToString(CultureInfo.InvariantCulture),
+                    Source = new SourceDescriptor
+                    {
+                        Id = $"{config.ServiceId}-{layerId}",
+                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Locator = new SourceLocator { ServiceId = config.ServiceId, LayerId = layerId },
+                    },
+                })
+                .ToArray(),
+        };
 
-    private static IOfflineOperationUploader CreateUploader(AcceptanceHarnessConfiguration config)
+    private static HonuaMobileSdkFeatureClient CreateFeatureClient(AcceptanceHarnessConfiguration config)
     {
         var options = new HonuaMobileClientOptions
         {
@@ -950,20 +999,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             PreferGrpcForFeatureEdits = false,
         };
 
-        return new HonuaApiOfflineOperationUploader(new HonuaMobileClient(new HttpClient(), options));
-    }
-
-    private static void ApplyAuthHeaders(HttpRequestHeaders headers, AcceptanceHarnessConfiguration config)
-    {
-        if (!string.IsNullOrWhiteSpace(config.ApiKey))
-        {
-            headers.TryAddWithoutValidation("X-API-Key", config.ApiKey);
-        }
-
-        if (!string.IsNullOrWhiteSpace(config.BearerToken))
-        {
-            headers.Authorization = new AuthenticationHeaderValue("Bearer", config.BearerToken);
-        }
+        return new HonuaMobileSdkFeatureClient(new HonuaMobileClient(new HttpClient(), options));
     }
 
     private static async Task<string> WriteEvidenceAsync(DisconnectedFieldWorkflowEvidence evidence)
@@ -1277,52 +1313,108 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         }
     }
 
-    private sealed class ConflictUploader : IOfflineOperationUploader
+    private sealed class ConflictFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
         private readonly string _message;
 
-        public ConflictUploader(string message)
+        public ConflictFeatureClient(string message)
         {
             _message = message;
         }
 
-        public Task<UploadResult> UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct = default)
-            => Task.FromResult(new UploadResult
+        public string ProviderName => "conflict-stub";
+
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
+        }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureEditResponse
             {
-                Outcome = UploadOutcome.Conflict,
-                Message = _message,
+                ProviderName = ProviderName,
+                UpdateResults =
+                [
+                    new FeatureEditResult
+                    {
+                        Succeeded = false,
+                        Error = new FeatureEditError { Code = 409, Message = _message },
+                    },
+                ],
             });
     }
 
-    private sealed class RetryThenSuccessUploader : IOfflineOperationUploader
+    private sealed class RetryThenSuccessFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
         private readonly string _firstFailureMessage;
-        private readonly HashSet<string> _failedOnce = new(StringComparer.Ordinal);
+        private int _calls;
 
-        public RetryThenSuccessUploader(string firstFailureMessage)
+        public RetryThenSuccessFeatureClient(string firstFailureMessage)
         {
             _firstFailureMessage = firstFailureMessage;
         }
 
-        public Task<UploadResult> UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct = default)
+        public string ProviderName => "retry-stub";
+
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            if (_failedOnce.Add(operation.OperationId))
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
+        }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
             {
-                return Task.FromResult(new UploadResult
-                {
-                    Outcome = UploadOutcome.RetryableFailure,
-                    Message = _firstFailureMessage,
-                });
+                throw new HttpRequestException(_firstFailureMessage);
             }
 
-            return Task.FromResult(new UploadResult { Outcome = UploadOutcome.Success });
+            return Task.FromResult(new FeatureEditResponse
+            {
+                ProviderName = ProviderName,
+                AddResults = [new FeatureEditResult { Succeeded = true, ObjectId = 9001 }],
+            });
         }
     }
 
-    private sealed class AlwaysSuccessUploader : IOfflineOperationUploader
+    private sealed class AlwaysSuccessFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
-        public Task<UploadResult> UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct = default)
-            => Task.FromResult(new UploadResult { Outcome = UploadOutcome.Success });
+        public string ProviderName => "success-stub";
+
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
+        }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureEditResponse
+            {
+                ProviderName = ProviderName,
+                AddResults = [new FeatureEditResult { Succeeded = true, ObjectId = 1 }],
+            });
     }
 
     private sealed class AcceptanceHarnessConfiguration
@@ -1604,26 +1696,24 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var layerId = config.LayerIds[0];
         var escapedRunId = config.RunId.Replace("'", "''", StringComparison.Ordinal);
 
-        using var runTagged = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var runTagged = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = config.ServiceId,
-            LayerId = layerId,
-            Where = $"honua_acceptance_run = '{escapedRunId}'",
+            Source = new FeatureSource { ServiceId = config.ServiceId, LayerId = layerId },
+            Filter = $"honua_acceptance_run = '{escapedRunId}'",
             OutFields = ["objectid", "status", "honua_acceptance_run"],
             ReturnGeometry = false,
-            ResultRecordCount = 10,
+            Limit = 10,
         });
-        using var deleteTarget = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var deleteTarget = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = config.ServiceId,
-            LayerId = layerId,
+            Source = new FeatureSource { ServiceId = config.ServiceId, LayerId = layerId },
             ObjectIds = [DeleteTargetObjectId],
             OutFields = ["objectid", "status"],
             ReturnGeometry = false,
-            ResultRecordCount = 1,
+            Limit = 1,
         });
 
-        return CloudReadback.FromQueryResponses(runTagged, deleteTarget);
+        return CloudReadback.FromQueryResults(runTagged, deleteTarget);
     }
 
     private static HonuaMobileClient CreateReadbackClient(AcceptanceHarnessConfiguration config)
@@ -1646,29 +1736,18 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         IReadOnlyList<string> Statuses,
         bool DeleteTargetPresent)
     {
-        public static CloudReadback FromQueryResponses(JsonDocument runTaggedFeatures, JsonDocument deleteTarget)
+        public static CloudReadback FromQueryResults(FeatureQueryResult runTaggedFeatures, FeatureQueryResult deleteTarget)
             => new(
-                CountFeatures(runTaggedFeatures.RootElement),
-                ReadFeatureStatuses(runTaggedFeatures.RootElement),
-                CountFeatures(deleteTarget.RootElement) > 0);
+                runTaggedFeatures.Features.Count,
+                ReadFeatureStatuses(runTaggedFeatures),
+                deleteTarget.Features.Count > 0);
 
-        private static int CountFeatures(JsonElement root)
-            => root.TryGetProperty("features", out var features) && features.ValueKind == JsonValueKind.Array
-                ? features.GetArrayLength()
-                : 0;
-
-        private static string[] ReadFeatureStatuses(JsonElement root)
+        private static string[] ReadFeatureStatuses(FeatureQueryResult result)
         {
-            if (!root.TryGetProperty("features", out var features) || features.ValueKind != JsonValueKind.Array)
-            {
-                return [];
-            }
-
             var statuses = new List<string>();
-            foreach (var feature in features.EnumerateArray())
+            foreach (var feature in result.Features)
             {
-                if (feature.TryGetProperty("attributes", out var attributes) &&
-                    attributes.TryGetProperty("status", out var status) &&
+                if (feature.Attributes.TryGetValue("status", out var status) &&
                     status.ValueKind == JsonValueKind.String &&
                     !string.IsNullOrWhiteSpace(status.GetString()))
                 {

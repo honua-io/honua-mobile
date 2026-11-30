@@ -1,6 +1,11 @@
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
+using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Extensions.Logging;
+using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
+using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
+using MobileOfflineSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -63,7 +68,7 @@ public sealed class BackgroundSyncOrchestratorTests
     }
 
     [Fact]
-    public async Task StartAsync_WhenSyncThrows_LogsStructuredServiceContext()
+    public async Task StartAsync_WhenSyncThrows_LogsStructuredContext()
     {
         var runner = new FlakySyncRunner(initialFailures: 1);
         var connectivity = new ToggleConnectivityProvider { IsOnline = true };
@@ -76,7 +81,6 @@ public sealed class BackgroundSyncOrchestratorTests
                 SyncInterval = TimeSpan.FromMilliseconds(25),
                 RunImmediately = true,
             },
-            downloadServiceId: "field-assets",
             logger: logger);
 
         await orchestrator.StartAsync();
@@ -85,8 +89,6 @@ public sealed class BackgroundSyncOrchestratorTests
 
         var errorEntry = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Error);
         Assert.IsType<InvalidOperationException>(errorEntry.Exception);
-        Assert.Contains("field-assets", errorEntry.Message, StringComparison.Ordinal);
-        Assert.Equal("field-assets", errorEntry.GetProperty("ServiceId"));
         Assert.Equal(TimeSpan.FromMilliseconds(25), errorEntry.GetProperty("SyncInterval"));
         Assert.Equal(true, errorEntry.GetProperty("IsOnline"));
     }
@@ -98,30 +100,47 @@ public sealed class BackgroundSyncOrchestratorTests
 
         try
         {
+            var manifest = new OfflinePackageManifest
+            {
+                PackageId = "outage-pkg",
+                DisplayName = "Outage Test",
+                Version = "1",
+                Sources =
+                [
+                    new OfflineSourceDescriptor
+                    {
+                        SourceId = "assets",
+                        Source = new SourceDescriptor
+                        {
+                            Id = "assets",
+                            Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                            Locator = new SourceLocator { ServiceId = "assets", LayerId = 0 },
+                        },
+                    },
+                ],
+            };
             var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
             await store.InitializeAsync();
 
             for (var index = 0; index < 100; index++)
             {
-                await store.EnqueueAsync(new OfflineEditOperation
+                await adapter.EnqueueAsync(new OfflineChangeJournalEntry
                 {
                     OperationId = $"outage-op-{index:000}",
-                    LayerKey = "assets",
-                    TargetCollection = "assets",
-                    OperationType = OfflineOperationType.Update,
-                    PayloadJson = $$"""{"id":{{index}}}""",
-                    Priority = 1,
+                    PackageId = manifest.PackageId,
+                    SourceId = "assets",
+                    Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+                    OperationKind = OfflineEditOperationKind.Update,
+                    Feature = new FeatureEditFeature { ObjectId = index + 1 },
                     CreatedAtUtc = DateTimeOffset.UtcNow.AddSeconds(index),
                 });
             }
 
             var connectivity = new ToggleConnectivityProvider { IsOnline = false };
-            var offlineStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
-            var offlineEngine = new OfflineSyncEngine(
-                offlineStore,
-                new AlwaysSuccessUploader(),
-                new OfflineSyncEngineOptions { BatchSize = 100 });
-            await using (var offlineOrchestrator = new BackgroundSyncOrchestrator(offlineEngine, connectivity))
+            var offlineAdapter = new GeoPackageSdkOfflineStoreAdapter(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath }));
+            var offlineRunner = CreateSdkRunner(offlineAdapter, manifest, batchSize: 100);
+            await using (var offlineOrchestrator = new BackgroundSyncOrchestrator(offlineRunner, connectivity))
             {
                 var offlineResult = await offlineOrchestrator.RunOnceIfOnlineAsync();
                 Assert.Null(offlineResult);
@@ -132,11 +151,9 @@ public sealed class BackgroundSyncOrchestratorTests
             Assert.Equal(100, await restartedStore.CountPendingAsync());
 
             connectivity.IsOnline = true;
-            var resumedEngine = new OfflineSyncEngine(
-                restartedStore,
-                new AlwaysSuccessUploader(),
-                new OfflineSyncEngineOptions { BatchSize = 100 });
-            await using var resumedOrchestrator = new BackgroundSyncOrchestrator(resumedEngine, connectivity);
+            var resumedAdapter = new GeoPackageSdkOfflineStoreAdapter(restartedStore);
+            var resumedRunner = CreateSdkRunner(resumedAdapter, manifest, batchSize: 100);
+            await using var resumedOrchestrator = new BackgroundSyncOrchestrator(resumedRunner, connectivity);
 
             var resumedResult = await resumedOrchestrator.RunOnceIfOnlineAsync();
 
@@ -155,7 +172,24 @@ public sealed class BackgroundSyncOrchestratorTests
         }
     }
 
-    private sealed class FakeSyncRunner : IOfflineSyncRunner
+    private static SdkOfflineSyncRunner CreateSdkRunner(
+        GeoPackageSdkOfflineStoreAdapter adapter,
+        OfflinePackageManifest manifest,
+        int batchSize)
+    {
+        var featureClient = new StubSdkFeatureClient();
+        var engine = new SdkOfflineSyncEngine(
+            featureClient,
+            featureClient,
+            adapter,
+            adapter,
+            adapter,
+            new SdkOfflineSyncEngineOptions { BatchSize = batchSize },
+            adapter);
+        return new SdkOfflineSyncRunner(engine, manifest);
+    }
+
+    private sealed class FakeSyncRunner : MobileOfflineSyncRunner
     {
         private int _callCount;
 
@@ -179,10 +213,29 @@ public sealed class BackgroundSyncOrchestratorTests
         }
     }
 
-    private sealed class AlwaysSuccessUploader : IOfflineOperationUploader
+    private sealed class StubSdkFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
-        public Task<UploadResult> UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct = default)
-            => Task.FromResult(new UploadResult { Outcome = UploadOutcome.Success });
+        public string ProviderName => "stub";
+
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
+        }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureEditResponse
+            {
+                ProviderName = "stub",
+                UpdateResults = [new FeatureEditResult { Succeeded = true, ObjectId = 1 }],
+            });
     }
 
     private sealed class ToggleConnectivityProvider : IConnectivityStateProvider
@@ -190,7 +243,7 @@ public sealed class BackgroundSyncOrchestratorTests
         public bool IsOnline { get; set; }
     }
 
-    private sealed class FlakySyncRunner : IOfflineSyncRunner
+    private sealed class FlakySyncRunner : MobileOfflineSyncRunner
     {
         private int _remainingFailures;
         private int _callCount;

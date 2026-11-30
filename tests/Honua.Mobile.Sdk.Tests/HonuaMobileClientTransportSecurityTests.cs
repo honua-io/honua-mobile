@@ -23,12 +23,12 @@ public sealed class HonuaMobileClientTransportSecurityTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryFeaturesAsync(CreateQueryRequest()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryAsync(CreateQueryRequest()));
         Assert.Equal(0, handler.RequestCount);
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithApiKeyOverHttp_AllowsWhenInsecureDevOverrideEnabled()
+    public async Task QueryAsync_WithApiKeyOverHttp_AllowsWhenInsecureDevOverrideEnabled()
     {
         var handler = new RecordingHandler((request, _) =>
         {
@@ -47,13 +47,13 @@ public sealed class HonuaMobileClientTransportSecurityTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        using var result = await client.QueryFeaturesAsync(CreateQueryRequest());
+        var result = await client.QueryAsync(CreateQueryRequest());
         Assert.Equal(1, handler.RequestCount);
-        Assert.Equal(JsonValueKind.Array, result.RootElement.GetProperty("features").ValueKind);
+        Assert.Empty(result.Features);
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithBearerTokenOverHttp_ThrowsAndDoesNotSendRequest()
+    public async Task QueryAsync_WithBearerTokenOverHttp_ThrowsAndDoesNotSendRequest()
     {
         var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -67,12 +67,12 @@ public sealed class HonuaMobileClientTransportSecurityTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryFeaturesAsync(CreateQueryRequest()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryAsync(CreateQueryRequest()));
         Assert.Equal(0, handler.RequestCount);
     }
 
     [Fact]
-    public async Task QueryFeaturesAsync_WithGrpcAuthOverHttp_ThrowsAndDoesNotFallBackToRest()
+    public async Task QueryAsync_WithGrpcAuthOverHttp_ThrowsAndDoesNotFallBackToRest()
     {
         var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -88,7 +88,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
             AllowRestFallbackOnGrpcFailure = true,
         });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryFeaturesAsync(CreateQueryRequest()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueryAsync(CreateQueryRequest()));
         Assert.Equal(0, handler.RequestCount);
     }
 
@@ -143,10 +143,9 @@ public sealed class HonuaMobileClientTransportSecurityTests
         }
     }
 
-    private static QueryFeaturesRequest CreateQueryRequest() => new()
+    private static FeatureQueryRequest CreateQueryRequest() => new()
     {
-        ServiceId = "assets",
-        LayerId = 0,
+        Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
     };
 
     private static HonuaMobileClient CreateClient(HttpMessageHandler handler, HonuaMobileClientOptions options)

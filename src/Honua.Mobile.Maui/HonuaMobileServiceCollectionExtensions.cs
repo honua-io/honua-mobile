@@ -14,7 +14,6 @@ using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
-using Honua.Sdk.Field.Records;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -132,20 +131,6 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the default <see cref="IOfflineOperationUploader"/> implementation that uploads
-    /// offline edits via the Honua API.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <returns>The service collection for chaining.</returns>
-    public static IServiceCollection AddHonuaApiOfflineUploader(this IServiceCollection services)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-
-        services.AddSingleton<IOfflineOperationUploader, HonuaApiOfflineOperationUploader>();
-        return services;
-    }
-
-    /// <summary>
     /// Registers <see cref="IHonuaSceneClient"/> from the configured <see cref="HonuaMobileClient"/>.
     /// Requires <see cref="AddHonuaMobileSdk"/> to be called first.
     /// </summary>
@@ -156,19 +141,6 @@ public static class HonuaMobileServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddSingleton<IHonuaSceneClient>(sp => sp.GetRequiredService<HonuaMobileClient>().Scenes);
-        return services;
-    }
-
-    /// <summary>
-    /// Registers field data-collection services backed by SDK-owned field contracts.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <returns>The service collection for chaining.</returns>
-    public static IServiceCollection AddHonuaMobileFieldCollection(this IServiceCollection services)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-
-        services.AddSingleton<DuplicateDetector>();
         return services;
     }
 
@@ -224,47 +196,6 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the legacy mobile-owned GeoPackage offline sync stack:
-    /// <see cref="IGeoPackageSyncStore"/>, <see cref="OfflineSyncEngine"/>, and
-    /// <see cref="IOfflineSyncRunner"/>.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <param name="storeOptions">GeoPackage store configuration (database path, etc.).</param>
-    /// <param name="syncOptions">Sync engine options; defaults are used when <see langword="null"/>.</param>
-    /// <returns>The service collection for chaining.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> or <paramref name="storeOptions"/> is <see langword="null"/>.</exception>
-    [Obsolete(
-        "Use AddHonuaSdkGeoPackageOfflineSync, which registers the SDK-owned " +
-        "offline sync engine with mobile GeoPackage storage adapters. This " +
-        "legacy overload remains for back-compat only and will be removed in a " +
-        "future release.",
-        error: false)]
-    public static IServiceCollection AddHonuaGeoPackageOfflineSync(
-        this IServiceCollection services,
-        GeoPackageSyncStoreOptions storeOptions,
-        OfflineSyncEngineOptions? syncOptions = null)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(storeOptions);
-
-        services.AddSingleton(storeOptions);
-        services.AddSingleton<IGeoPackageSyncStore, GeoPackageSyncStore>();
-        services.AddSingleton(syncOptions ?? new OfflineSyncEngineOptions());
-        services.AddSingleton<IConnectivityStateProvider, AlwaysOnlineConnectivityStateProvider>();
-
-        services.AddSingleton<OfflineSyncEngine>(sp =>
-        {
-            var store = sp.GetRequiredService<IGeoPackageSyncStore>();
-            var uploader = sp.GetRequiredService<IOfflineOperationUploader>();
-            var options = sp.GetRequiredService<OfflineSyncEngineOptions>();
-            return new OfflineSyncEngine(store, uploader, options);
-        });
-        services.AddSingleton<IOfflineSyncRunner>(sp => sp.GetRequiredService<OfflineSyncEngine>());
-
-        return services;
-    }
-
-    /// <summary>
     /// Registers the SDK-owned offline sync engine with mobile GeoPackage storage adapters.
     /// Requires <see cref="AddHonuaMobileSdk"/> to be called first.
     /// </summary>
@@ -290,9 +221,6 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton<IConnectivityStateProvider, AlwaysOnlineConnectivityStateProvider>();
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
         services.AddSingleton<SdkFeatureClient>();
-#pragma warning disable CS0618 // Back-compat: the offline-namespace shim is intentionally registered alongside the SDK feature client.
-        services.AddSingleton<HonuaMobileSdkFeatureClient>();
-#pragma warning restore CS0618
         services.AddSingleton<IHonuaFeatureQueryClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
         services.AddSingleton<IHonuaFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
         services.AddSingleton<IHonuaFeatureAttachmentClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
@@ -366,7 +294,7 @@ public static class HonuaMobileServiceCollectionExtensions
 
     /// <summary>
     /// Registers <see cref="BackgroundSyncOrchestrator"/> for periodic background sync.
-    /// Requires <see cref="AddHonuaGeoPackageOfflineSync"/> to be called first.
+    /// Requires <see cref="AddHonuaSdkGeoPackageOfflineSync"/> to be called first.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="options">Orchestrator options; defaults are used when <see langword="null"/>.</param>
@@ -409,24 +337,8 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the SDK replica client for <see cref="DeltaDownloadEngine"/> with the
-    /// supplied named HTTP client's endpoint, authentication, and policies.
-    /// </summary>
-    /// <param name="builder">Builder for a dedicated GeoServices replica HTTP client.</param>
-    /// <returns>The HTTP client builder for chaining.</returns>
-    public static IHttpClientBuilder AddHonuaDeltaReplicaClient(this IHttpClientBuilder builder)
-    {
-        ArgumentNullException.ThrowIfNull(builder);
-
-        return builder
-            .AddHttpMessageHandler(() => new DeltaReplicaRegistrationHandler())
-            .AddTypedClient<Honua.Sdk.Offline.Abstractions.IReplicaSyncClient>(
-                client => new Honua.Sdk.Offline.ReplicaSyncClient(client));
-    }
-
-    /// <summary>
     /// Registers <see cref="IMapAreaDownloader"/> for downloading offline map area packages.
-    /// Requires <see cref="AddHonuaGeoPackageOfflineSync"/> to be called first.
+    /// Requires <see cref="AddHonuaSdkGeoPackageOfflineSync"/> to be called first.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -448,7 +360,7 @@ public static class HonuaMobileServiceCollectionExtensions
 
     /// <summary>
     /// Registers <see cref="IHonuaScenePackageDownloader"/> for downloading immutable offline 3D scene packages.
-    /// Requires <see cref="AddHonuaGeoPackageOfflineSync"/> to be called first.
+    /// Requires <see cref="AddHonuaSdkGeoPackageOfflineSync"/> to be called first.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>

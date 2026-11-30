@@ -30,10 +30,9 @@ public sealed class AuthTokenProviderTests
             };
         }, new RefreshingAuthTokenProvider(store, new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)))));
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         Assert.Equal("provider-api-key", capturedApiKey);
@@ -73,10 +72,9 @@ public sealed class AuthTokenProviderTests
             PreferGrpcForFeatureEdits = false,
         });
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         Assert.Equal("provider-api-key", capturedApiKey);
@@ -153,10 +151,9 @@ public sealed class AuthTokenProviderTests
             };
         }, provider);
 
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
         var stored = await store.ReadAsync();

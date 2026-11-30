@@ -301,7 +301,7 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$layer_key", operation.LayerKey);
         command.Parameters.AddWithValue("$target_collection", operation.TargetCollection);
         command.Parameters.AddWithValue("$operation_type", operation.OperationType.ToString().ToLowerInvariant());
-        command.Parameters.AddWithValue("$payload_json", SelectEnqueuePayload(operation));
+        command.Parameters.AddWithValue("$payload_json", operation.PayloadJson);
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
@@ -310,45 +310,6 @@ AND NOT EXISTS (
         {
             throw new InvalidOperationException("A queued operation cannot be replaced when either payload uses geogrpc.");
         }
-    }
-
-    private string SelectEnqueuePayload(OfflineEditOperation operation)
-    {
-        if (!_options.QueueFeatureServerAddsForGeoGrpc || operation.OperationType != OfflineOperationType.Add ||
-            !HonuaApiOfflineOperationUploader.CanQueueGeoGrpcAdd(operation.PayloadJson))
-        {
-            return operation.PayloadJson;
-        }
-
-        try
-        {
-            if (JsonNode.Parse(operation.PayloadJson) is not JsonObject payload ||
-                payload.Any(pair => string.Equals(pair.Key, "packageId", StringComparison.OrdinalIgnoreCase)))
-            {
-                return operation.PayloadJson;
-            }
-
-            var protocols = payload.Where(pair => string.Equals(pair.Key, "protocol", StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (protocols.Length > 1)
-            {
-                return operation.PayloadJson;
-            }
-
-            var protocol = protocols.SingleOrDefault();
-            var protocolName = (protocol.Value as JsonValue)?.TryGetValue<string>(out var name) == true ? name : null;
-            if (protocol.Key is null || string.Equals(protocolName, "featureserver", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(protocolName, "esri", StringComparison.OrdinalIgnoreCase))
-            {
-                payload[protocol.Key ?? "protocol"] = "geogrpc";
-                return payload.ToJsonString();
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or ArgumentException)
-        {
-            // Preserve malformed payloads for the uploader's existing failure handling.
-        }
-
-        return operation.PayloadJson;
     }
 
     /// <inheritdoc />
@@ -2157,9 +2118,6 @@ LIMIT $limit;
             Priority = reader.GetInt32(5),
             CreatedAtUtc = createdAt,
             AttemptCount = reader.GetInt32(7),
-            FirstGeoGrpcAttemptAtUtc = reader.IsDBNull(8)
-                ? null
-                : DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
         };
     }
 

@@ -143,37 +143,6 @@ public static class MobileSyncProblemHelper
     }
 
     /// <summary>
-    /// Maps an exception to an upload result without exposing provider-specific exception names.
-    /// </summary>
-    /// <param name="exception">Exception to classify.</param>
-    /// <returns>Upload result matching the sanitized problem.</returns>
-    public static UploadResult ToUploadResult(Exception exception)
-    {
-        var problem = FromException(exception);
-        return ToUploadResult(problem);
-    }
-
-    /// <summary>
-    /// Maps a sanitized problem to an upload result.
-    /// </summary>
-    /// <param name="problem">Sanitized problem.</param>
-    /// <returns>Upload result matching the sanitized problem.</returns>
-    public static UploadResult ToUploadResult(MobileSyncProblem problem)
-    {
-        ArgumentNullException.ThrowIfNull(problem);
-
-        return new UploadResult
-        {
-            Outcome = problem.Category == MobileSyncProblemCategory.Conflict
-                ? UploadOutcome.Conflict
-                : problem.Retryable
-                    ? UploadOutcome.RetryableFailure
-                    : UploadOutcome.FatalFailure,
-            Message = problem.Message,
-        };
-    }
-
-    /// <summary>
     /// Maps a server edit error code to a sync problem.
     /// </summary>
     /// <remarks>

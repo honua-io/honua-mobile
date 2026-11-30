@@ -19,74 +19,6 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         _databasePath = Path.Combine(Path.GetTempPath(), $"honua-mobile-{Guid.NewGuid():N}.gpkg");
     }
 
-    [Fact]
-    public async Task ConfiguredQueue_ClaimsPreviouslyOfflineAddAndPreservesFirstAttemptAcrossRestart()
-    {
-        var store = CreateStore(queueGeoGrpc: true);
-        await store.InitializeAsync();
-        var operation = new OfflineEditOperation
-        {
-            LayerKey = "assets",
-            TargetCollection = "assets",
-            OperationType = OfflineOperationType.Add,
-            PayloadJson = """{"protocol":"FeatureServer","serviceId":"assets","layerId":0,"feature":{"attributes":{"name":"a"}}}""",
-            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-7),
-        };
-        await store.EnqueueAsync(operation);
-
-        var claimed = Assert.Single(await store.GetPendingAsync(1));
-        Assert.Contains("geogrpc", claimed.PayloadJson, StringComparison.Ordinal);
-        Assert.True(claimed.FirstGeoGrpcAttemptAtUtc > claimed.CreatedAtUtc.AddDays(6));
-        await store.MarkFailedAsync(operation.OperationId, "retry", retryable: true);
-
-        var retry = Assert.Single(await CreateStore().GetPendingAsync(1));
-        Assert.Equal(claimed.FirstGeoGrpcAttemptAtUtc, retry.FirstGeoGrpcAttemptAtUtc);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.EnqueueAsync(operation));
-    }
-
-    [Fact]
-    public async Task ConfiguredQueue_PreservesPreviouslyQueuedRestAdd()
-    {
-        var store = CreateStore();
-        await store.InitializeAsync();
-        var operation = new OfflineEditOperation
-        {
-            LayerKey = "assets",
-            TargetCollection = "assets",
-            OperationType = OfflineOperationType.Add,
-            PayloadJson = """{"protocol":"FeatureServer","serviceId":"assets","layerId":0,"feature":{"attributes":{"name":"a"}}}""",
-        };
-        await store.EnqueueAsync(operation);
-
-        var configured = CreateStore(queueGeoGrpc: true);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => configured.EnqueueAsync(operation));
-        var claimed = Assert.Single(await configured.GetPendingAsync(1));
-        Assert.Equal(operation.PayloadJson, claimed.PayloadJson);
-        Assert.Null(claimed.FirstGeoGrpcAttemptAtUtc);
-    }
-
-    [Fact]
-    public async Task ConfiguredQueue_PreservesRestForGeometryWithSpatialReference()
-    {
-        var store = CreateStore(queueGeoGrpc: true);
-        await store.InitializeAsync();
-        var operation = new OfflineEditOperation
-        {
-            LayerKey = "assets",
-            TargetCollection = "assets",
-            OperationType = OfflineOperationType.Add,
-            PayloadJson = """
-                {"protocol":"FeatureServer","serviceId":"assets","layerId":0,
-                 "feature":{"attributes":{"name":"a"},"geometry":{"x":1,"y":2,"spatialReference":{"wkid":4326}}}}
-                """,
-        };
-        await store.EnqueueAsync(operation);
-
-        var claimed = Assert.Single(await store.GetPendingAsync(1));
-        Assert.Equal(operation.PayloadJson, claimed.PayloadJson);
-        Assert.Null(claimed.FirstGeoGrpcAttemptAtUtc);
-    }
-
 #if HONUA_NATIVE_REPLICA_SDK
     [Fact]
     public async Task NativeReplicaDownload_IndexesByWireIdAndPreservesIndependentAttributesAfterRestart()
@@ -1001,12 +933,11 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         }
     }
 
-    private GeoPackageSyncStore CreateStore(bool queueGeoGrpc = false)
+    private GeoPackageSyncStore CreateStore()
     {
         return new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
-            QueueFeatureServerAddsForGeoGrpc = queueGeoGrpc,
         });
     }
 

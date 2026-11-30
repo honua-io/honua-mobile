@@ -73,8 +73,8 @@ public static class MobileSyncTelemetry
     /// Records a conflict handled by the specified strategy.
     /// </summary>
     /// <param name="strategy">Conflict strategy label.</param>
-    public static void RecordConflict(SyncConflictStrategy strategy)
-        => SyncConflicts.Add(1, new KeyValuePair<string, object?>("strategy", strategy.ToString()));
+    public static void RecordConflict(string strategy)
+        => SyncConflicts.Add(1, new KeyValuePair<string, object?>("strategy", strategy));
 
     /// <summary>
     /// Updates the pending operation gauge.
