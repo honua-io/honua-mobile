@@ -237,7 +237,7 @@ platform-agnostic field-platform migrations (Fulcrum, Survey123, KoBo) see the
 | Live server (Docker image) | Required | every PR via the `Live Server Integration` workflow (hard gate) | `LiveHonuaServerInteractionTests` (incl. unary + server-streaming live gRPC); Testcontainers spins up `honuaio/honua-server:nightly` + PostGIS with the vendored seed at `tests/seed/mobile-offline-demo-v1.sql` |
 | Cloud acceptance (staging) | 🟡 | manual `workflow_dispatch` | `DisconnectedFieldWorkflowAcceptanceTests`; production promotion blocked on honua-server#965 |
 | Installed Android app | Passed on emulator | Field Android end-to-end workflow | Field captures an inspection photo offline, reopens the outbox after a restart, syncs with Honua Server, and compares the downloaded photo with the device copy. [Device test coverage](docs/guides/validation-strategy.md#installed-field-app) |
-| Physical device | Partial | Field acceptance runs through GA | Field verified an in-place upgrade on a Pixel 8. Honua Field owns the remaining physical iPhone acceptance. |
+| Physical device | Partial | Field acceptance runs through GA | A Pixel 8 passed an upgrade and background sync with a camera photo and signature. Physical iPhones passed XLSForm draft and outbox upgrades. Signed upgrades on the founder’s Android phone and iPhone remain open. [Device results and acceptance gates](docs/guides/validation-strategy.md#installed-field-app) |
 
 Exact test counts are intentionally not pinned here (they drift every PR); the
 authoritative numbers are the per-project totals reported by each CI run. See
