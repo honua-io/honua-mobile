@@ -425,6 +425,30 @@ public sealed class HonuaMobileSdkFeatureClientTests
         Assert.Equal("photo.txt", attachment.Name);
     }
 
+    [Fact]
+    public async Task NativeReplicaSurface_ImplementsIdempotentEditClientAndValidatesGrpcRequirement()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            throw new InvalidOperationException("REST transport should not be invoked for native gRPC checks."));
+        var adapter = CreateAdapter(handler);
+
+        var idempotentClient = Assert.IsAssignableFrom<IHonuaIdempotentFeatureEditClient>(adapter);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => idempotentClient.ApplyIdempotentEditsAsync(
+            new FeatureEditRequest
+            {
+                Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            },
+            "offline-op-1"));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => adapter.DownloadReplicaPageAsync(
+            new Honua.Sdk.Grpc.Models.DownloadReplicaPageRequest
+            {
+                ServiceId = "assets",
+                LayerId = 0,
+            }));
+    }
+
     private static HonuaMobileSdkFeatureClient CreateAdapter(HttpMessageHandler handler)
     {
         var options = new HonuaMobileClientOptions

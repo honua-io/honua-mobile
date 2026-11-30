@@ -30,20 +30,14 @@ public static class MauiProgram
             {
                 BaseUri = new Uri("https://api.honua.io"),
             })
-#if HONUA_NATIVE_REPLICA_SDK
             .AddHonuaNativeGeoPackageOfflineSync(
-#else
-            .AddHonuaSdkGeoPackageOfflineSync(
-#endif
                 new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = offlineDb,
                     DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
                 },
                 CreateCloudDemoOfflineManifest(),
-#if HONUA_NATIVE_REPLICA_SDK
                 accountScope: "demo-anonymous",
-#endif
                 syncOptions: new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = 50,

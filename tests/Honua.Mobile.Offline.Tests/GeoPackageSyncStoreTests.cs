@@ -19,7 +19,6 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         _databasePath = Path.Combine(Path.GetTempPath(), $"honua-mobile-{Guid.NewGuid():N}.gpkg");
     }
 
-#if HONUA_NATIVE_REPLICA_SDK
     [Fact]
     public async Task NativeReplicaDownload_IndexesByWireIdAndPreservesIndependentAttributesAfterRestart()
     {
@@ -57,7 +56,6 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         }, default);
         Assert.Empty(await reopened.GetFeaturesAsync(layer));
     }
-#endif
 
     [Fact]
     public async Task NativeReplicaBaseline_StagesAcrossRestartAndReplacesCacheOnTerminalPage()

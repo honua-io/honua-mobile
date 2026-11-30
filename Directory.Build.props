@@ -1,17 +1,14 @@
 <Project>
   <PropertyGroup>
     <!-- Released Honua .NET SDK train with net11.0 assets. -->
-    <HonuaSdkDotNetTrainVersion>5.2.0</HonuaSdkDotNetTrainVersion>
-    <HonuaSdkDotNetTrainTag>dotnet-sdk-v5.2.0</HonuaSdkDotNetTrainTag>
+    <HonuaSdkDotNetTrainVersion>5.3.0</HonuaSdkDotNetTrainVersion>
+    <HonuaSdkDotNetTrainTag>dotnet-sdk-v5.3.0</HonuaSdkDotNetTrainTag>
     <HonuaSdkDotNetTrainRepository>honua-io/honua-sdk-dotnet</HonuaSdkDotNetTrainRepository>
-    <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v5.2.0</HonuaSdkDotNetTrainReleaseUrl>
-    <HonuaSdkDotNetTrainReleaseCommit>ec72c3752cb329a15f1dedec9754ccd22a342bcb</HonuaSdkDotNetTrainReleaseCommit>
-    <HonuaSdkDotNetTrainReleasePublishedAt>2026-11-28T02:22:51Z</HonuaSdkDotNetTrainReleasePublishedAt>
+    <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v5.3.0</HonuaSdkDotNetTrainReleaseUrl>
+    <HonuaSdkDotNetTrainReleaseCommit>0a3e925b78d7822c3896a80904956bc3a2602f5d</HonuaSdkDotNetTrainReleaseCommit>
+    <HonuaSdkDotNetTrainReleasePublishedAt>2026-11-30T05:35:36Z</HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
-    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">5.2.0</HonuaWorkTasksSdkVersion>
-    <HonuaNativeReplicaPackageVersion Condition="'$(HonuaNativeReplicaSdkVersion)' == ''">$(HonuaSdkDotNetTrainVersion)</HonuaNativeReplicaPackageVersion>
-    <HonuaNativeReplicaPackageVersion Condition="'$(HonuaNativeReplicaSdkVersion)' != ''">$(HonuaNativeReplicaSdkVersion)</HonuaNativeReplicaPackageVersion>
-    <DefineConstants Condition="'$(HonuaNativeReplicaSdkVersion)' != ''">$(DefineConstants);HONUA_NATIVE_REPLICA_SDK</DefineConstants>
+    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">5.3.0</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--

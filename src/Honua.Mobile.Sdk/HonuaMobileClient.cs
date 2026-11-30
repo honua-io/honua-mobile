@@ -27,6 +27,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly HttpClient _sdkHttp;
     private readonly HonuaFeatureServerClient _featureServerClient;
     private readonly HonuaOgcFeaturesClient _ogcFeaturesClient;
+    private readonly HonuaSceneClient _sceneClient;
     private readonly HonuaMobileClientOptions _options;
     private readonly IAuthTokenProvider? _authTokenProvider;
     private readonly Uri _baseUri;
@@ -83,13 +84,19 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             CreateGrpcClientHolder,
             LazyThreadSafetyMode.ExecutionAndPublication);
 
-        Scenes = new HonuaSceneClient(_sdkHttp, BuildSceneClientOptions(options));
+        _sceneClient = new HonuaSceneClient(_sdkHttp, BuildSceneClientOptions(options));
     }
 
     /// <summary>
     /// Scene metadata discovery client for 3D Tiles, terrain, and related render-ready endpoints.
     /// </summary>
-    public IHonuaSceneClient Scenes { get; }
+    public IHonuaSceneClient Scenes => _sceneClient;
+
+    /// <summary>
+    /// Concrete SDK scene client exposing canonical scene catalog discovery and
+    /// <see cref="HonuaSceneAssetSession"/> creation backed by this client's authenticated HTTP pipeline.
+    /// </summary>
+    public HonuaSceneClient SceneClient => _sceneClient;
 
     /// <summary>
     /// Creates a reusable <see cref="HonuaAuthHttpMessageHandler"/> configured with this client's

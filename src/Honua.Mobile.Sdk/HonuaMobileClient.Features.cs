@@ -288,12 +288,10 @@ public sealed partial class HonuaMobileClient
         string? idempotencyKey,
         CancellationToken ct)
     {
-#if HONUA_NATIVE_REPLICA_SDK
         if (CanUseGrpcForEdits && !string.IsNullOrWhiteSpace(idempotencyKey))
         {
             return await ApplyNativeEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
-#endif
         if (string.IsNullOrWhiteSpace(idempotencyKey) && CanUseGrpcForEdits)
         {
             try

@@ -33,20 +33,14 @@ public static class MauiProgram
                 BaseUri = new Uri("HONUA_SERVER_ENDPOINT"),
                 ApiKey = "YOUR_API_KEY_HERE",
             })
-#if HONUA_NATIVE_REPLICA_SDK
             .AddHonuaNativeGeoPackageOfflineSync(
-#else
-            .AddHonuaSdkGeoPackageOfflineSync(
-#endif
                 new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = offlineDb,
                     DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
                 },
                 CreateOfflinePackageManifest(),
-#if HONUA_NATIVE_REPLICA_SDK
                 accountScope: "field-template-installation",
-#endif
                 syncOptions: new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = 50,

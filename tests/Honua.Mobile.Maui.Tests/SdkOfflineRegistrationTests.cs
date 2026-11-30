@@ -3,7 +3,9 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Abstractions.Scenes;
 using Honua.Sdk.Offline.Abstractions;
+using Honua.Sdk.Scenes;
 using Microsoft.Extensions.DependencyInjection;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using MobileOfflineSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
@@ -46,6 +48,7 @@ public sealed class SdkOfflineRegistrationTests
             Assert.Same(adapter, provider.GetRequiredService<SdkOfflineStateStore>());
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureQueryClient>());
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureEditClient>());
+            Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaIdempotentFeatureEditClient>());
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureAttachmentClient>());
             Assert.Equal("mobile-offline-field-ops-v1", manifest.PackageId);
             Assert.Equal(
@@ -60,6 +63,106 @@ public sealed class SdkOfflineRegistrationTests
             }
         }
     }
+
+    [Fact]
+    public void AddHonuaNativeGeoPackageOfflineSync_RegistersNativeRunnerAndRequiresGrpc()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"honua-native-offline-di-{Guid.NewGuid():N}.gpkg");
+        try
+        {
+            using var provider = new ServiceCollection()
+                .AddLogging()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://example.honua.test"),
+                })
+                .AddHonuaNativeGeoPackageOfflineSync(
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    CreateNativeGrpcManifest(),
+                    accountScope: "field-user-42")
+                .BuildServiceProvider();
+
+            var runner = provider.GetRequiredService<MobileOfflineSyncRunner>();
+            var idempotentClient = provider.GetRequiredService<IHonuaIdempotentFeatureEditClient>();
+
+            Assert.IsType<NativeSdkOfflineSyncRunner>(runner);
+            Assert.IsType<SdkFeatureClient>(idempotentClient);
+
+            Assert.Throws<ArgumentException>(() => new ServiceCollection()
+                .AddHonuaNativeGeoPackageOfflineSync(
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    CreateNativeGrpcManifest(),
+                    accountScope: " "));
+
+            using var restOnlyProvider = new ServiceCollection()
+                .AddLogging()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://example.honua.test"),
+                    PreferGrpcForFeatureQueries = false,
+                })
+                .AddHonuaNativeGeoPackageOfflineSync(
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    CreateNativeGrpcManifest(),
+                    accountScope: "field-user-42")
+                .BuildServiceProvider();
+
+            Assert.Throws<InvalidOperationException>(() =>
+                restOnlyProvider.GetRequiredService<MobileOfflineSyncRunner>());
+        }
+        finally
+        {
+            if (File.Exists(databasePath))
+            {
+                File.Delete(databasePath);
+            }
+        }
+    }
+
+    [Fact]
+    public void AddHonuaScenes_RegistersInterfaceAndConcreteSceneClient()
+    {
+        using var provider = new ServiceCollection()
+            .AddHonuaMobileSdk(new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://example.honua.test"),
+            })
+            .AddHonuaScenes()
+            .BuildServiceProvider();
+
+        var mobileClient = provider.GetRequiredService<HonuaMobileClient>();
+        var sceneInterface = provider.GetRequiredService<IHonuaSceneClient>();
+        var sceneClient = provider.GetRequiredService<HonuaSceneClient>();
+
+        Assert.Same(mobileClient.Scenes, sceneInterface);
+        Assert.Same(mobileClient.SceneClient, sceneClient);
+        Assert.Same(sceneInterface, sceneClient);
+    }
+
+    private static OfflinePackageManifest CreateNativeGrpcManifest()
+        => new()
+        {
+            PackageId = "mobile-offline-native-v1",
+            DisplayName = "Mobile Offline Native Field Operations",
+            Version = "2026.05",
+            Sources =
+            [
+                new OfflineSourceDescriptor
+                {
+                    SourceId = "mobile_offline_demo/FeatureServer/68910",
+                    Source = new SourceDescriptor
+                    {
+                        Id = "mobile-offline-field-sites",
+                        Protocol = FeatureProtocolIds.Grpc,
+                        Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
+                    },
+                    Where = "1=1",
+                    OutFields = ["objectid", "globalid", "site_name"],
+                    ReturnGeometry = true,
+                    PageSize = 100,
+                },
+            ],
+        };
 
     private static OfflinePackageManifest CreateManifest()
         => new()

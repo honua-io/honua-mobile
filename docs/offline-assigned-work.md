@@ -127,7 +127,7 @@ before running the script:
 | `HONUA_ASSET_E2E_SERVER_PUBLISH` | Directory containing the published `Honua.Server` executable |
 | `HONUA_ASSET_E2E_FIELD_CHECKOUT` | Field checkout with the published workbook fixture under `scripts/e2e/fixtures` |
 | `HONUA_ASSET_E2E_NUGET_CONFIG` | Absolute path to a NuGet config resolving the pinned `Honua.Sdk.Field` package |
-| `HONUA_ASSET_E2E_TASK_SDK_VERSION` | Exact `Honua.Sdk.Field` NuGet version (use `5.2.0` for this release) |
+| `HONUA_ASSET_E2E_TASK_SDK_VERSION` | Exact `Honua.Sdk.Field` NuGet version (use `5.3.0` for this release) |
 | `HONUA_ASSET_E2E_REPORT_DIR` | Optional report directory, defaults to `TestResults/asset-request` |
 | `HONUA_ASSET_E2E_PORT` | Optional unused loopback TLS port, defaults to 5196 |
 
