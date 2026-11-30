@@ -145,15 +145,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
-          script: |
-            python3 scripts/run-android-native-replica-gate.py \
-              --apk "$RUNNER_TEMP/honua-mobile-platformsmoke.apk" \
-              --server-binary "$RUNNER_TEMP/published-server/Honua.Server" \
-              --seed-sql tests/seed/mobile-offline-demo-v1.sql \
-              --report-dir "$RUNNER_TEMP/android-native-replica-gate-report" \
-              --postgis-image "$POSTGIS_IMAGE" \
-              --page-size "$REPLICA_PAGE_SIZE" \
-              --server-revision "$SERVER_COMMIT"
+          script: python3 scripts/run-android-native-replica-gate.py --apk "$RUNNER_TEMP/honua-mobile-platformsmoke.apk" --server-binary "$RUNNER_TEMP/published-server/Honua.Server" --seed-sql tests/seed/mobile-offline-demo-v1.sql --report-dir "$RUNNER_TEMP/android-native-replica-gate-report" --postgis-image "$POSTGIS_IMAGE" --page-size "$REPLICA_PAGE_SIZE" --server-revision "$SERVER_COMMIT"
 
       - name: Upload Android native replica gate evidence
         if: always()
