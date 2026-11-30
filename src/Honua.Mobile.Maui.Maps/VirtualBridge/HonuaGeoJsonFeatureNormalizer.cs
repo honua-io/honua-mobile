@@ -124,6 +124,26 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         writer.WriteEndObject();
     }
 
+    /// <summary>
+    /// Normalizes a single GeoJSON or GeoServices geometry object and reprojects it to WGS84 (EPSG:4326) when needed.
+    /// </summary>
+    /// <param name="geometryElement">Raw GeoJSON or GeoServices geometry JSON object.</param>
+    /// <param name="defaultSourceCrs">Optional fallback CRS identifier when the geometry does not embed a spatial reference.</param>
+    /// <returns>Canonical RFC 7946 EPSG:4326 GeoJSON geometry element, or <see langword="null"/> if parsing fails.</returns>
+    public JsonElement? NormalizeGeometryToWgs84(JsonElement geometryElement, string? defaultSourceCrs = null)
+    {
+        if (geometryElement.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var sourceSr = TryExtractSpatialReference(geometryElement)
+            ?? ResolveSpatialReference(defaultSourceCrs)
+            ?? HonuaSpatialReference.Wgs84;
+
+        return NormalizeAndReprojectGeometry(geometryElement, sourceSr);
+    }
+
     private JsonElement? NormalizeAndReprojectGeometry(
         JsonElement geometryElement,
         HonuaSpatialReference sourceSr)

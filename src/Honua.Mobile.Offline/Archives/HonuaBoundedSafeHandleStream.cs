@@ -12,10 +12,11 @@ namespace Honua.Mobile.Offline.Archives;
 /// </summary>
 public sealed class HonuaBoundedSafeHandleStream : Stream
 {
-    private readonly SafeFileHandle _handle;
+    private readonly SafeFileHandle? _handle;
     private readonly long _baseOffset;
     private readonly long _length;
     private long _position;
+    private int _hasHandleRef;
     private int _disposed;
 
     /// <summary>
@@ -38,6 +39,7 @@ public sealed class HonuaBoundedSafeHandleStream : Stream
         }
 
         _handle = handle;
+        _hasHandleRef = 1;
         _baseOffset = baseOffset;
         _length = length;
     }
@@ -110,7 +112,7 @@ public sealed class HonuaBoundedSafeHandleStream : Stream
 
         var remaining = _length - _position;
         var toRead = (int)Math.Min(buffer.Length, remaining);
-        var read = RandomAccess.Read(_handle, buffer[..toRead], _baseOffset + _position);
+        var read = RandomAccess.Read(_handle!, buffer[..toRead], _baseOffset + _position);
         _position += read;
         return read;
     }
@@ -140,7 +142,7 @@ public sealed class HonuaBoundedSafeHandleStream : Stream
 
         var remaining = _length - _position;
         var toRead = (int)Math.Min(buffer.Length, remaining);
-        var read = await RandomAccess.ReadAsync(_handle, buffer[..toRead], _baseOffset + _position, cancellationToken)
+        var read = await RandomAccess.ReadAsync(_handle!, buffer[..toRead], _baseOffset + _position, cancellationToken)
             .ConfigureAwait(false);
         _position += read;
         return read;
@@ -179,7 +181,9 @@ public sealed class HonuaBoundedSafeHandleStream : Stream
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0
+            && Interlocked.Exchange(ref _hasHandleRef, 0) != 0
+            && _handle is not null)
         {
             _handle.DangerousRelease();
         }

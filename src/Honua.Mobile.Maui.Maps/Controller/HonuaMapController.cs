@@ -29,6 +29,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     private readonly Lock _stateGate = new();
     private readonly IHonuaFeatureQueryClient? _featureQueryClient;
     private readonly IHonuaLocalResourceRegistry? _resourceRegistry;
+    private readonly HonuaGeoJsonFeatureNormalizer _geoJsonNormalizer = new();
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _cameraIdleDebounceDelay;
     private readonly SemaphoreSlim _queryConcurrencyGate;
@@ -635,7 +636,10 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         ThrowIfDisposed();
         layer.Validate();
 
-        var geoJson = SerializeFeatureQueryResultToGeoJson(features);
+        var sourceCrs = !string.IsNullOrWhiteSpace(features.Extent?.Crs)
+            ? features.Extent.Crs
+            : layer.Projection.SourceCrs;
+        var geoJson = SerializeFeatureQueryResultToGeoJson(features, sourceCrs);
         await PublishLayerGeoJsonAsync(layer.Id, geoJson, ct).ConfigureAwait(false);
     }
 
@@ -737,6 +741,14 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             _interactionOptions = interactionOptions;
             _showUserLocation = showUserLocation;
             _trackingMode = trackingMode;
+        }
+    }
+
+    internal void SeedInitialStyle(HonuaMapStyleSource style)
+    {
+        lock (_stateGate)
+        {
+            _style ??= style;
         }
     }
 
@@ -846,7 +858,10 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             var result = await _featureQueryClient!.QueryAsync(request, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
-            var geoJson = SerializeFeatureQueryResultToGeoJson(result);
+            var sourceCrs = !string.IsNullOrWhiteSpace(result.Extent?.Crs)
+                ? result.Extent.Crs
+                : (!string.IsNullOrWhiteSpace(request.OutputCrs) ? request.OutputCrs : layer.Projection.SourceCrs);
+            var geoJson = SerializeFeatureQueryResultToGeoJson(result, sourceCrs);
             await PublishLayerGeoJsonAsync(layer.Id, geoJson, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -963,6 +978,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             Updated = updated,
             RemovedIds = removedIds,
             LayerOrder = nextOrder,
+            HasOrderChanged = orderChanged,
         };
     }
 
@@ -1080,7 +1096,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         Metadata = HonuaJsonValueNormalizer.NormalizeDictionary(annotation.Metadata),
     };
 
-    private static string SerializeFeatureQueryResultToGeoJson(FeatureQueryResult result)
+    private string SerializeFeatureQueryResultToGeoJson(FeatureQueryResult result, string? defaultSourceCrs)
     {
         var buffer = new ArrayBufferWriter<byte>(512);
         using (var writer = new Utf8JsonWriter(buffer))
@@ -1101,9 +1117,19 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 }
 
                 writer.WritePropertyName("geometry");
-                if (feature.Geometry.HasValue && feature.Geometry.Value.ValueKind is JsonValueKind.Object)
+                if (feature.Geometry.HasValue && feature.Geometry.Value.ValueKind == JsonValueKind.Object)
                 {
-                    feature.Geometry.Value.WriteTo(writer);
+                    var normalizedGeometry = _geoJsonNormalizer.NormalizeGeometryToWgs84(
+                        feature.Geometry.Value,
+                        defaultSourceCrs);
+                    if (normalizedGeometry.HasValue)
+                    {
+                        normalizedGeometry.Value.WriteTo(writer);
+                    }
+                    else
+                    {
+                        writer.WriteNullValue();
+                    }
                 }
                 else
                 {

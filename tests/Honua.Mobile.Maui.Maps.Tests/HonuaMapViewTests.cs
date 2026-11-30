@@ -284,6 +284,34 @@ public sealed class HonuaMapViewTests
         Assert.NotNull(provider.GetRequiredService<HonuaVirtualResourceRouter>());
     }
 
+    [Fact]
+    public async Task ConnectHandler_PreservesInitialCameraWithoutStyleOnDefaultHeadlessRenderer()
+    {
+        var services = new ServiceCollection()
+            .AddHonuaMapsServices()
+            .BuildServiceProvider();
+
+        var view = new HonuaMapView
+        {
+            Center = new HonuaMapCoordinate(21.3069, -157.8583),
+            Zoom = 13.5,
+            Bearing = 45d,
+            Pitch = 20d,
+        };
+
+        var handler = ConnectHandler(view, services);
+        await Task.Delay(50);
+
+        Assert.Equal(21.3069, view.Center.Latitude, precision: 6);
+        Assert.Equal(-157.8583, view.Center.Longitude, precision: 6);
+        Assert.Equal(13.5, view.Zoom, precision: 6);
+        Assert.Equal(45d, view.Bearing, precision: 6);
+        Assert.Equal(20d, view.Pitch, precision: 6);
+        Assert.Equal(21.3069, handler.ActiveController!.Camera.Center.Latitude, precision: 6);
+
+        ((IElementHandler)handler).DisconnectHandler();
+    }
+
     private static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
     {
         var handler = new HonuaMapViewHandler();

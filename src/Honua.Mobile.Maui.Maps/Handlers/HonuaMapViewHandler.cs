@@ -334,7 +334,11 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
             {
                 if (VirtualView is not null)
                 {
-                    SyncViewPropertiesIntoController(_activeController, VirtualView, initContext);
+                    SyncViewPropertiesIntoController(
+                        _activeController,
+                        isOwnedController: ReferenceEquals(_activeController, _ownedController),
+                        VirtualView,
+                        initContext);
                 }
 
                 await _activeController.AttachRendererAsync(renderer, ct).ConfigureAwait(false);
@@ -355,10 +359,11 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
 
     private static void SyncViewPropertiesIntoController(
         HonuaMapController controller,
+        bool isOwnedController,
         IHonuaMapView view,
         HonuaMapRendererInitContext initContext)
     {
-        if (controller.Style is null && initContext.InitialStyle is not null)
+        if (isOwnedController)
         {
             controller.SeedInitialState(
                 initContext.InitialStyle,
@@ -366,6 +371,10 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
                 initContext.InteractionOptions,
                 view.ShowUserLocation,
                 view.UserLocationTrackingMode);
+        }
+        else if (controller.Style is null && initContext.InitialStyle is not null)
+        {
+            controller.SeedInitialStyle(initContext.InitialStyle);
         }
     }
 

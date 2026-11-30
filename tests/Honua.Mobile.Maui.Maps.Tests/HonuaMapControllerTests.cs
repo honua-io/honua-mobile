@@ -9,6 +9,7 @@ using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Geometry;
 
 namespace Honua.Mobile.Maui.Maps.Tests;
 
@@ -244,6 +245,92 @@ public sealed class HonuaMapControllerTests
         Assert.All(queryClient.Requests, r => Assert.Equal(-122, r.Bbox!.MinX));
         Assert.InRange(maxObservedConcurrency, 1, 2);
         Assert.Equal(6, renderer.FeatureLayerDataCalls.Count);
+    }
+
+    [Fact]
+    public async Task SetSceneAsync_OrderOnlyChangeWithSameZIndex_DispatchesNonEmptyDiff()
+    {
+        using var controller = new HonuaMapController();
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        var layerA = CreateLayer("alpha", zIndex: 1);
+        var layerB = CreateLayer("beta", zIndex: 1);
+
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [layerA, layerB] });
+        Assert.Single(renderer.LayerDiffs);
+
+        // Swap order without changing ZIndex or layer properties.
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [layerB, layerA] });
+        Assert.Equal(2, renderer.LayerDiffs.Count);
+        var orderDiff = renderer.LayerDiffs[1];
+        Assert.False(orderDiff.IsEmpty);
+        Assert.True(orderDiff.HasOrderChanged);
+        Assert.Empty(orderDiff.Added);
+        Assert.Empty(orderDiff.Updated);
+        Assert.Empty(orderDiff.RemovedIds);
+        Assert.Equal(["beta", "alpha"], orderDiff.LayerOrder);
+        Assert.True(HonuaMapLayerDiff.Empty.IsEmpty);
+    }
+
+    [Fact]
+    public async Task RenderFeaturesAsync_NormalizesGeoServicesProjectedGeometryToRfc7946Wgs84()
+    {
+        using var archiveStore = new FileSystemOfflineArchiveStore();
+        var registry = new HonuaLocalResourceRegistry(archiveStore);
+        using var controller = new HonuaMapController(resourceRegistry: registry);
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        var transformer = new HonuaCoordinateTransformer();
+        var mercator = transformer.Transform(
+            new NetTopologySuite.Geometries.Coordinate(-157.8583, 21.3069),
+            HonuaSpatialReference.Wgs84,
+            HonuaSpatialReference.WebMercator);
+
+        var esriGeom = JsonDocument.Parse($$"""
+            {
+              "x": {{mercator.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}},
+              "y": {{mercator.Y.ToString(System.Globalization.CultureInfo.InvariantCulture)}},
+              "spatialReference": { "wkid": 3857 }
+            }
+            """).RootElement.Clone();
+
+        var result = new FeatureQueryResult
+        {
+            ProviderName = "featureserver",
+            Features =
+            [
+                new FeatureRecord
+                {
+                    Id = "honolulu-1",
+                    Geometry = esriGeom,
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["title"] = JsonDocument.Parse("\"Honolulu\"").RootElement.Clone(),
+                    },
+                },
+            ],
+            NumberReturned = 1,
+        };
+
+        await controller.RenderFeaturesAsync(CreateLayer("poi", zIndex: 1), result);
+        var dataCall = Assert.Single(renderer.FeatureLayerDataCalls);
+        Assert.NotNull(dataCall.VirtualDataUri);
+
+        using var router = new HonuaVirtualResourceRouter(registry);
+        using var response = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = dataCall.VirtualDataUri,
+        });
+        Assert.Equal(200, response.StatusCode);
+        using var doc = await JsonDocument.ParseAsync(response.Content!);
+        var geom = doc.RootElement.GetProperty("features")[0].GetProperty("geometry");
+        Assert.Equal("Point", geom.GetProperty("type").GetString());
+        var coords = geom.GetProperty("coordinates");
+        Assert.Equal(-157.8583, coords[0].GetDouble(), precision: 4);
+        Assert.Equal(21.3069, coords[1].GetDouble(), precision: 4);
     }
 
     private static HonuaNativeMapLayer CreateLayer(

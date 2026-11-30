@@ -604,8 +604,11 @@ public sealed record HonuaMapLayerDiff
     /// <summary>Authoritative z-ordered list of active layer identifiers.</summary>
     public IReadOnlyList<string> LayerOrder { get; init; } = [];
 
-    /// <summary><see langword="true"/> when no layers were added, updated, or removed.</summary>
-    public bool IsEmpty => Added.Count == 0 && Updated.Count == 0 && RemovedIds.Count == 0;
+    /// <summary><see langword="true"/> when the layer stacking order changed since the previous renderer snapshot.</summary>
+    public bool HasOrderChanged { get; init; }
+
+    /// <summary><see langword="true"/> when no layers were added, updated, removed, or reordered.</summary>
+    public bool IsEmpty => Added.Count == 0 && Updated.Count == 0 && RemovedIds.Count == 0 && !HasOrderChanged;
 }
 
 /// <summary>

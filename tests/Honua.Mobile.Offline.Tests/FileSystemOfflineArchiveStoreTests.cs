@@ -120,6 +120,20 @@ public sealed class FileSystemOfflineArchiveStoreTests : IDisposable
             store.RegisterArchive(badId, filePath, HonuaOfflineArchiveKind.PmTiles));
     }
 
+    [Fact]
+    public void BoundedSafeHandleStream_FailedConstructionDoesNotThrowDuringFinalization()
+    {
+        var filePath = CreatePatternFile("ctor-fail.pmtiles", 1024);
+        using var handle = File.OpenHandle(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HonuaBoundedSafeHandleStream(handle, baseOffset: -1, length: 10));
+
+        // Trigger finalizers to ensure partially constructed instance does not throw NRE on finalizer thread.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
     private string CreatePatternFile(string name, int length)
     {
         var path = Path.Combine(_tempDir, name);
