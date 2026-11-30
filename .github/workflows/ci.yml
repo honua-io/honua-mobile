@@ -82,7 +82,7 @@ jobs:
           SRC_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|\.github/workflows/|tests/Honua\.Mobile\.PlatformSmoke/)')
           CORE_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|tests/|\.github/workflows/|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config|package(-lock)?\.json)')
           TEST_CHANGED=$(match_changed '^tests/')
-          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-(android|ios)-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
+          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-(android|ios)-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
           ANDROID_SMOKE_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-android-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
 
           if [ "$FULL_MOBILE_REQUESTED" = "true" ]; then
@@ -165,6 +165,8 @@ jobs:
         run: |
           dotnet restore src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj
           dotnet restore src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj
+          dotnet restore src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj
+          dotnet restore src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj
           dotnet restore tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj
           npm ci --prefix src/Honua.Embed
 
@@ -176,6 +178,12 @@ jobs:
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           dotnet build src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj \
+            --no-restore --configuration Release /p:TreatWarningsAsErrors=true
+
+          dotnet build src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj \
+            --no-restore --configuration Release /p:TreatWarningsAsErrors=true
+
+          dotnet build src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj \
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           # Migration tooling (honua-migrate maui codemod) — platform-neutral,
@@ -190,6 +198,8 @@ jobs:
           dotnet format src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
           dotnet format src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
           dotnet format tools/Honua.Migrate.Maui/Honua.Migrate.Maui.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
@@ -238,6 +248,7 @@ jobs:
           dotnet restore tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj
           dotnet restore tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj
+          dotnet restore tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
           dotnet restore tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj
           npm ci --prefix src/Honua.Embed
 
@@ -253,6 +264,8 @@ jobs:
           dotnet build tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
             --no-restore --configuration Release
           dotnet build tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj \
+            --no-restore --configuration Release
+          dotnet build tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj \
             --no-restore --configuration Release
           dotnet build tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj \
             --no-restore --configuration Release
@@ -289,6 +302,15 @@ jobs:
           dotnet test tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj \
             --no-build --no-restore --configuration Release \
             --logger "trx;LogFileName=maui-tests.trx" \
+            --logger "console;verbosity=minimal" \
+            --results-directory ./TestResults \
+            --collect:"XPlat Code Coverage"
+
+      - name: Run MAUI Maps Tests
+        run: |
+          dotnet test tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj \
+            --no-build --no-restore --configuration Release \
+            --logger "trx;LogFileName=maui-maps-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
             --collect:"XPlat Code Coverage"
