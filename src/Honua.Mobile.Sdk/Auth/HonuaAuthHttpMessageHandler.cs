@@ -1,0 +1,224 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Net.Http.Headers;
+using Honua.Mobile.Sdk.Security;
+
+namespace Honua.Mobile.Sdk.Auth;
+
+/// <summary>
+/// Configuration options for <see cref="HonuaAuthHttpMessageHandler"/>.
+/// </summary>
+public sealed class HonuaAuthHttpMessageHandlerOptions
+{
+    /// <summary>
+    /// Optional base URI used to resolve relative request URIs during transport-security validation.
+    /// </summary>
+    public Uri? BaseUri { get; init; }
+
+    /// <summary>
+    /// Optional token provider supplying API-key or refreshable bearer tokens.
+    /// </summary>
+    public IAuthTokenProvider? AuthTokenProvider { get; init; }
+
+    /// <summary>
+    /// Optional async delegate supplying a bearer access token when <see cref="AuthTokenProvider"/>
+    /// is unset or returns no token.
+    /// </summary>
+    public Func<CancellationToken, ValueTask<string?>>? AccessTokenProvider { get; init; }
+
+    /// <summary>
+    /// Optional static bearer token used when neither <see cref="AuthTokenProvider"/> nor
+    /// <see cref="AccessTokenProvider"/> yields a token.
+    /// </summary>
+    public string? BearerToken { get; init; }
+
+    /// <summary>
+    /// Optional fallback API key sent via <c>X-API-Key</c>. When
+    /// <see cref="FailClosedOnExpiredBearerToken"/> is <see langword="true"/>, this fallback key is
+    /// never used to silently downgrade a lapsed bearer session.
+    /// </summary>
+    public string? FallbackApiKey { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/>, permits sending credentials over <c>http://</c> to
+    /// local-development loopback hosts (including Android emulator <c>10.0.2.2</c>).
+    /// Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool AllowDevelopmentLoopbackHttp { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/>, permits sending credentials over any plain HTTP endpoint.
+    /// Use only for local development; never in production.
+    /// </summary>
+    public bool AllowInsecureTransportForDevelopment { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/> (default), an expired bearer token or a previously active bearer
+    /// session that has lapsed fails closed: no credential is attached (and no downgrade to
+    /// <see cref="FallbackApiKey"/> occurs) so the caller receives HTTP 401 and can re-authenticate.
+    /// </summary>
+    public bool FailClosedOnExpiredBearerToken { get; init; } = true;
+
+    /// <summary>
+    /// Clock used to check bearer token expiration. Defaults to <see cref="TimeProvider.System"/>.
+    /// </summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+}
+
+/// <summary>
+/// Reusable <see cref="DelegatingHandler"/> that attaches Honua mobile credentials
+/// (<c>Authorization: Bearer</c> or <c>X-API-Key</c>) and enforces transport security so
+/// standalone <c>Honua.Sdk.*</c> clients, map views, and vertical apps share the same mobile
+/// auth and fail-closed session semantics without duplicating HTTP middleware.
+/// </summary>
+public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
+{
+    /// <summary>
+    /// HTTP header name used for API-key authentication.
+    /// </summary>
+    public const string ApiKeyHeader = "X-API-Key";
+
+    private readonly HonuaAuthHttpMessageHandlerOptions _options;
+    private int _hasObservedBearerSession;
+
+    /// <summary>
+    /// Initializes a new <see cref="HonuaAuthHttpMessageHandler"/> for use in an
+    /// <see cref="IHttpClientFactory"/> handler pipeline.
+    /// </summary>
+    /// <param name="options">Authentication and transport-security options.</param>
+    public HonuaAuthHttpMessageHandler(HonuaAuthHttpMessageHandlerOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="HonuaAuthHttpMessageHandler"/> wrapping an explicit inner handler.
+    /// </summary>
+    /// <param name="options">Authentication and transport-security options.</param>
+    /// <param name="innerHandler">The inner <see cref="HttpMessageHandler"/> to forward requests to.</param>
+    public HonuaAuthHttpMessageHandler(
+        HonuaAuthHttpMessageHandlerOptions options,
+        HttpMessageHandler innerHandler)
+        : base(innerHandler ?? throw new ArgumentNullException(nameof(innerHandler)))
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    /// <summary>
+    /// Resets the handler's observed bearer-session latch after an intentional sign-out so a
+    /// configured <see cref="HonuaAuthHttpMessageHandlerOptions.FallbackApiKey"/> may be used again
+    /// when appropriate.
+    /// </summary>
+    public void ResetObservedSession()
+        => Interlocked.Exchange(ref _hasObservedBearerSession, 0);
+
+    /// <inheritdoc />
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // An explicit Authorization header supplied by the caller always wins.
+        if (request.Headers.Authorization is not null)
+        {
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        var providerToken = _options.AuthTokenProvider is null
+            ? null
+            : await _options.AuthTokenProvider.GetTokenAsync(cancellationToken).ConfigureAwait(false);
+
+        if (providerToken is { Scheme: HonuaAuthScheme.Bearer })
+        {
+            Interlocked.Exchange(ref _hasObservedBearerSession, 1);
+
+            if (_options.FailClosedOnExpiredBearerToken &&
+                providerToken.IsExpired(_options.TimeProvider.GetUtcNow()))
+            {
+                // Fail closed: do not send an expired bearer token and do not silently downgrade
+                // to an anonymous/fallback API key.
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            EnsureSecureTransport(request);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", providerToken.AccessToken);
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (providerToken is { Scheme: HonuaAuthScheme.ApiKey })
+        {
+            EnsureSecureTransport(request);
+            if (!request.Headers.Contains(ApiKeyHeader))
+            {
+                request.Headers.TryAddWithoutValidation(ApiKeyHeader, providerToken.AccessToken);
+            }
+
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Provider returned null: if a bearer session was previously active, fail closed instead
+        // of downgrading to a fallback API key.
+        var sessionLapsed = Volatile.Read(ref _hasObservedBearerSession) != 0 &&
+            _options.FailClosedOnExpiredBearerToken;
+
+        string? bearerToken = null;
+        if (!sessionLapsed)
+        {
+            bearerToken = _options.BearerToken;
+            if (_options.AccessTokenProvider is not null)
+            {
+                bearerToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false)
+                    ?? bearerToken;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(bearerToken))
+        {
+            EnsureSecureTransport(request);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!sessionLapsed &&
+            !string.IsNullOrWhiteSpace(_options.FallbackApiKey) &&
+            !request.Headers.Contains(ApiKeyHeader))
+        {
+            EnsureSecureTransport(request);
+            request.Headers.TryAddWithoutValidation(ApiKeyHeader, _options.FallbackApiKey);
+        }
+
+        return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void EnsureSecureTransport(HttpRequestMessage request)
+    {
+        var targetUri = ResolveAbsoluteRequestUri(request);
+        HonuaEndpointSecurity.EnsureSecureTransport(
+            targetUri,
+            allowDevelopmentLoopback: _options.AllowDevelopmentLoopbackHttp,
+            allowInsecureTransportForDevelopment: _options.AllowInsecureTransportForDevelopment);
+    }
+
+    private Uri ResolveAbsoluteRequestUri(HttpRequestMessage request)
+    {
+        if (request.RequestUri is null)
+        {
+            throw new InvalidOperationException("Request URI cannot be null.");
+        }
+
+        if (request.RequestUri.IsAbsoluteUri)
+        {
+            return request.RequestUri;
+        }
+
+        if (_options.BaseUri is null)
+        {
+            throw new InvalidOperationException(
+                "Relative request URIs require HonuaAuthHttpMessageHandlerOptions.BaseUri to validate transport security.");
+        }
+
+        return new Uri(_options.BaseUri, request.RequestUri);
+    }
+}

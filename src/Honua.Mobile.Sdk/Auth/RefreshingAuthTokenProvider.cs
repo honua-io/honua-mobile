@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Honua.Mobile.Sdk.Security;
 
 namespace Honua.Mobile.Sdk.Auth;
 
@@ -338,13 +339,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
 
     private static void EnsureAllowedRefreshEndpoint(Uri refreshEndpoint)
     {
-        if (string.Equals(refreshEndpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        if (string.Equals(refreshEndpoint.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            refreshEndpoint.IsLoopback)
+        if (HonuaEndpointSecurity.IsTransportSecure(refreshEndpoint, allowDevelopmentLoopback: true))
         {
             return;
         }

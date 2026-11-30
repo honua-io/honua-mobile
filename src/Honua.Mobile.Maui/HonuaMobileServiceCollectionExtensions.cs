@@ -12,6 +12,7 @@ using Honua.Mobile.Offline.ScenePackages;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,7 +49,14 @@ public static class HonuaMobileServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(clientOptions);
 
         services.AddSingleton(clientOptions);
-        services.AddHttpClient("HonuaMobile");
+        var httpClientBuilder = services.AddHttpClient("HonuaMobile");
+        if (clientOptions.CertificatePins.Count > 0)
+        {
+            httpClientBuilder.ConfigurePrimaryHttpMessageHandler(
+                () => HonuaCertificatePinning.CreatePinnedHttpClientHandler(clientOptions.CertificatePins));
+        }
+
+        services.AddHonuaMobileAuthHandler();
         services.AddSingleton(sp =>
         {
             var factory = sp.GetRequiredService<IHttpClientFactory>();
@@ -56,6 +64,36 @@ public static class HonuaMobileServiceCollectionExtensions
             var authTokenProvider = sp.GetService<IAuthTokenProvider>();
             return new HonuaMobileClient(httpClient, clientOptions, authTokenProvider);
         });
+        return services;
+    }
+
+    /// <summary>
+    /// Registers a transient <see cref="HonuaAuthHttpMessageHandler"/> wired to the configured
+    /// <see cref="HonuaMobileClientOptions"/> and optional <see cref="IAuthTokenProvider"/> so
+    /// standalone <c>Honua.Sdk.*</c> HTTP clients can attach mobile authentication via
+    /// <c>AddHttpMessageHandler&lt;HonuaAuthHttpMessageHandler&gt;()</c>.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddHonuaMobileAuthHandler(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddTransient(sp =>
+        {
+            var options = sp.GetRequiredService<HonuaMobileClientOptions>();
+            var authTokenProvider = sp.GetService<IAuthTokenProvider>() ?? options.AuthTokenProvider;
+            return new HonuaAuthHttpMessageHandler(new HonuaAuthHttpMessageHandlerOptions
+            {
+                BaseUri = options.BaseUri,
+                AuthTokenProvider = authTokenProvider,
+                AccessTokenProvider = options.AccessTokenProvider,
+                BearerToken = options.BearerToken,
+                FallbackApiKey = options.ApiKey,
+                AllowInsecureTransportForDevelopment = options.AllowInsecureTransportForDevelopment,
+            });
+        });
+
         return services;
     }
 
