@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
+using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
 
 namespace Honua.Mobile.Smoke.Tests;
 
@@ -50,11 +52,26 @@ public sealed class SmokeTests : IDisposable
     {
         var store = CreateStore();
         await store.InitializeAsync();
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        var manifest = new OfflinePackageManifest
+        {
+            PackageId = "smoke-pkg",
+            DisplayName = "Smoke",
+            Version = "1",
+            Sources = [],
+        };
+        var featureClient = new NoOpFeatureClient();
+        var engine = new SdkOfflineSyncEngine(
+            featureClient,
+            featureClient,
+            adapter,
+            adapter,
+            adapter,
+            null,
+            adapter);
+        var runner = new SdkOfflineSyncRunner(engine, manifest);
 
-        var uploader = new NoOpUploader();
-        var engine = new OfflineSyncEngine(store, uploader);
-
-        var result = await engine.SyncAsync();
+        var result = await runner.SyncAsync();
 
         Assert.Equal(0, result.Loaded);
         Assert.Equal(0, result.Succeeded);
@@ -98,35 +115,7 @@ public sealed class SmokeTests : IDisposable
     }
 
     // ---------------------------------------------------------------
-    // 4. Delta download engine handles missing replica gracefully
-    //    When no replica cursor exists the engine creates one. We
-    //    verify this path with a fake client that returns an empty
-    //    change set.
-    // ---------------------------------------------------------------
-
-    [Fact]
-    public async Task DeltaDownloadEngine_MissingReplica_CreatesAndDownloads()
-    {
-        var store = CreateStore();
-        await store.InitializeAsync();
-
-        var fakeClient = new FakeReplicaSyncClient();
-        var engine = new DeltaDownloadEngine(store, fakeClient);
-
-        var result = await engine.DownloadAsync("service-1");
-
-        Assert.Equal(0, result.Adds);
-        Assert.Equal(0, result.Updates);
-        Assert.Equal(0, result.Deletes);
-
-        // The engine should have persisted the replica cursor.
-        var cursor = await store.GetSyncCursorAsync("replica:service-1");
-        Assert.NotNull(cursor);
-        Assert.Equal(fakeClient.CreatedReplicaId, cursor);
-    }
-
-    // ---------------------------------------------------------------
-    // 5. Background sync orchestrator starts and stops cleanly
+    // 4. Background sync orchestrator starts and stops cleanly
     // ---------------------------------------------------------------
 
     [Fact]
@@ -206,16 +195,15 @@ public sealed class SmokeTests : IDisposable
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         var stopwatch = Stopwatch.StartNew();
-        using var result = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            ServiceId = serviceId,
-            LayerId = layerId,
-            ResultRecordCount = 1,
+            Source = new FeatureSource { ServiceId = serviceId, LayerId = layerId },
+            Limit = 1,
         }, timeout.Token);
         stopwatch.Stop();
 
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"Live query took {stopwatch.Elapsed}.");
-        Assert.True(result.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object);
+        Assert.NotNull(result.Features);
     }
 
     // ---------------------------------------------------------------
@@ -240,15 +228,25 @@ public sealed class SmokeTests : IDisposable
 
     // -- Fakes -----------------------------------------------------
 
-    private sealed class NoOpUploader : IOfflineOperationUploader
+    private sealed class NoOpFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
-        public Task<UploadResult> UploadAsync(
-            OfflineEditOperation operation,
-            bool forceWrite,
-            CancellationToken ct = default)
+        public string ProviderName => "noop";
+
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(new UploadResult { Outcome = UploadOutcome.Success });
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
         }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureEditResponse { ProviderName = "noop" });
     }
 
     private sealed class NoOpSyncRunner : Honua.Mobile.Offline.Sync.IOfflineSyncRunner
@@ -264,49 +262,6 @@ public sealed class SmokeTests : IDisposable
                 Succeeded = 0,
                 Failed = 0,
             });
-        }
-    }
-
-    private sealed class FakeReplicaSyncClient : IReplicaSyncClient
-    {
-        public string CreatedReplicaId { get; } = Guid.NewGuid().ToString("N");
-
-        public Task<CreateReplicaResult> CreateReplicaAsync(
-            string serviceId,
-            string replicaName,
-            IReadOnlyList<int>? layerIds = null,
-            CancellationToken ct = default)
-        {
-            return Task.FromResult(new CreateReplicaResult(CreatedReplicaId, ServerGen: 1));
-        }
-
-        public Task<ExtractChangesResult> ExtractChangesAsync(
-            string serviceId,
-            string replicaId,
-            CancellationToken ct = default)
-        {
-            return Task.FromResult(new ExtractChangesResult
-            {
-                LayerChanges = [],
-                ServerGen = 2,
-            });
-        }
-
-        public Task<SynchronizeResult> SynchronizeReplicaAsync(
-            string serviceId,
-            string replicaId,
-            string syncDirection = "download",
-            CancellationToken ct = default)
-        {
-            return Task.FromResult(new SynchronizeResult(replicaId, ServerGen: 2));
-        }
-
-        public Task UnRegisterReplicaAsync(
-            string serviceId,
-            string replicaId,
-            CancellationToken ct = default)
-        {
-            return Task.CompletedTask;
         }
     }
 }

@@ -66,6 +66,14 @@ public sealed record HonuaAuthToken
     public DateTimeOffset? ExpiresAtUtc { get; }
 
     /// <summary>
+    /// Determines whether the token has expired at <paramref name="nowUtc"/>.
+    /// </summary>
+    /// <param name="nowUtc">Current UTC time.</param>
+    /// <returns><see langword="true"/> when <see cref="ExpiresAtUtc"/> is set and is less than or equal to <paramref name="nowUtc"/>.</returns>
+    public bool IsExpired(DateTimeOffset nowUtc)
+        => ExpiresAtUtc.HasValue && ExpiresAtUtc.Value <= nowUtc;
+
+    /// <summary>
     /// Determines whether the token should be refreshed before use.
     /// </summary>
     /// <param name="nowUtc">Current UTC time.</param>

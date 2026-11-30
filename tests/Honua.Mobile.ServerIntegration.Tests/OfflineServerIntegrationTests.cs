@@ -5,8 +5,11 @@ using Honua.Mobile.Offline.MapAreas;
 using Honua.Mobile.Offline.ScenePackages;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Features;
+using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
 using Honua.Sdk.Offline;
+using Honua.Sdk.Offline.Abstractions;
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -119,51 +122,87 @@ public sealed class OfflineServerIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task OfflineOperationUploader_UploadsFeatureServerAndOgcPayloadsThroughMobileClient()
+    public async Task SdkOfflineSyncRunner_PushesFeatureServerAndOgcJournalEntriesThroughMobileClient()
     {
         await using var server = await HonuaIntegrationServer.StartAsync();
         using var client = CreateMobileClient(server);
-        var uploader = new HonuaApiOfflineOperationUploader(client);
+        var store = CreateStore();
+        await store.InitializeAsync();
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        var featureClient = new HonuaMobileSdkFeatureClient(client);
 
-        var featureServerResult = await uploader.UploadAsync(new OfflineEditOperation
+        var manifest = new OfflinePackageManifest
         {
-            LayerKey = "assets/0",
-            TargetCollection = "assets",
-            OperationType = OfflineOperationType.Add,
-            PayloadJson = JsonSerializer.Serialize(new OfflineOperationPayload
-            {
-                Protocol = "FeatureServer",
-                ServiceId = "assets",
-                LayerId = 0,
-                Feature = JsonSerializer.SerializeToElement(new
+            PackageId = "integration-pkg",
+            DisplayName = "Integration",
+            Version = "1",
+            Sources =
+            [
+                new OfflineSourceDescriptor
                 {
-                    attributes = new { name = "Offline Pump" },
-                    geometry = new { x = -157.8, y = 21.3 },
-                }),
-            }, JsonOptions),
-        }, forceWrite: true);
+                    SourceId = "assets/0",
+                    Source = new SourceDescriptor
+                    {
+                        Id = "assets",
+                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Locator = new SourceLocator { ServiceId = "assets", LayerId = 0 },
+                    },
+                },
+                new OfflineSourceDescriptor
+                {
+                    SourceId = "buildings",
+                    Source = new SourceDescriptor
+                    {
+                        Id = "buildings",
+                        Protocol = FeatureProtocolIds.OgcFeatures,
+                        Locator = new SourceLocator { CollectionId = "buildings" },
+                    },
+                },
+            ],
+        };
 
-        var ogcPatchResult = await uploader.UploadAsync(new OfflineEditOperation
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
         {
-            LayerKey = "buildings",
-            TargetCollection = "buildings",
-            OperationType = OfflineOperationType.Update,
-            PayloadJson = JsonSerializer.Serialize(new OfflineOperationPayload
+            OperationId = "fs-add-1",
+            PackageId = manifest.PackageId,
+            SourceId = "assets/0",
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            OperationKind = OfflineEditOperationKind.Add,
+            Feature = new FeatureEditFeature
             {
-                Protocol = "ogc",
-                CollectionId = "buildings",
-                FeatureId = "building-1",
-                Patch = JsonSerializer.SerializeToElement(new
+                Attributes = new Dictionary<string, JsonElement>
                 {
-                    properties = new { name = "Offline HQ" },
-                }),
-            }, JsonOptions),
-        }, forceWrite: false);
+                    ["name"] = JsonSerializer.SerializeToElement("Offline Pump"),
+                },
+                Geometry = JsonSerializer.SerializeToElement(new { x = -157.8, y = 21.3 }),
+            },
+        });
 
-        Assert.Equal(UploadOutcome.Success, featureServerResult.Outcome);
-        Assert.Equal(UploadOutcome.Success, ogcPatchResult.Outcome);
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
+        {
+            OperationId = "ogc-del-1",
+            PackageId = manifest.PackageId,
+            SourceId = "buildings",
+            Source = new FeatureSource { CollectionId = "buildings" },
+            OperationKind = OfflineEditOperationKind.Delete,
+            DeleteIds = ["building-1"],
+        });
+
+        var engine = new OfflineSyncEngine(
+            featureClient,
+            featureClient,
+            adapter,
+            adapter,
+            adapter,
+            null,
+            adapter);
+        var result = await engine.PushAsync(manifest.PackageId);
+
+        Assert.Equal(2, result.Loaded);
+        Assert.Equal(2, result.Succeeded);
+        Assert.Empty(result.Failures);
         Assert.True(server.Received("POST", "/rest/services/assets/FeatureServer/0/applyEdits"));
-        Assert.True(server.Received("PATCH", "/ogc/features/collections/buildings/items/building-1"));
+        Assert.True(server.Received("DELETE", "/ogc/features/collections/buildings/items/building-1"));
     }
 
     public void Dispose()

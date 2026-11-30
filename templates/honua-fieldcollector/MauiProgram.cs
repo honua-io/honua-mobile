@@ -33,7 +33,6 @@ public static class MauiProgram
                 BaseUri = new Uri("HONUA_SERVER_ENDPOINT"),
                 ApiKey = "YOUR_API_KEY_HERE",
             })
-            .AddHonuaMobileFieldCollection()
 #if HONUA_NATIVE_REPLICA_SDK
             .AddHonuaNativeGeoPackageOfflineSync(
 #else

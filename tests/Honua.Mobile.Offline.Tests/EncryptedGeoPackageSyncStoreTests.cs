@@ -1,10 +1,14 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Runtime.CompilerServices;
 using System.Text;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
+using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Data.Sqlite;
+using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -40,25 +44,53 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
     [Fact]
     public async Task EncryptedQueue_SyncAfterReopen_DoesNotUploadAgain()
     {
+        var manifest = new OfflinePackageManifest
+        {
+            PackageId = "encrypted-pkg",
+            DisplayName = "Encrypted Test",
+            Version = "1",
+            Sources =
+            [
+                new OfflineSourceDescriptor
+                {
+                    SourceId = "assets",
+                    Source = new SourceDescriptor
+                    {
+                        Id = "assets",
+                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Locator = new SourceLocator { ServiceId = "assets", LayerId = 0 },
+                    },
+                },
+            ],
+        };
+
         var store = CreateStore("persisted-key");
         await store.InitializeAsync();
-        await store.EnqueueAsync(new OfflineEditOperation
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
         {
             OperationId = "upload-once",
-            LayerKey = "assets",
-            TargetCollection = "assets",
-            OperationType = OfflineOperationType.Add,
-            PayloadJson = "{}",
+            PackageId = manifest.PackageId,
+            SourceId = "assets",
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            OperationKind = OfflineEditOperationKind.Add,
+            Feature = new FeatureEditFeature { Id = "upload-once" },
         });
 
-        var uploader = new RecordingUploader();
-        var firstRun = await new OfflineSyncEngine(CreateStore("persisted-key"), uploader).SyncAsync();
-        var secondRun = await new OfflineSyncEngine(CreateStore("persisted-key"), uploader).SyncAsync();
+        var featureClient = new RecordingSdkFeatureClient();
+        var firstAdapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore("persisted-key"));
+        var firstRun = await new SdkOfflineSyncRunner(
+            new SdkOfflineSyncEngine(featureClient, featureClient, firstAdapter, firstAdapter, firstAdapter, null, firstAdapter),
+            manifest).SyncAsync();
+        var secondAdapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore("persisted-key"));
+        var secondRun = await new SdkOfflineSyncRunner(
+            new SdkOfflineSyncEngine(featureClient, featureClient, secondAdapter, secondAdapter, secondAdapter, null, secondAdapter),
+            manifest).SyncAsync();
 
         Assert.Equal(1, firstRun.Succeeded);
         Assert.Equal(0, firstRun.Failed);
         Assert.Equal(0, secondRun.Loaded);
-        Assert.Equal("upload-once", Assert.Single(uploader.OperationIds));
+        Assert.Equal(1, featureClient.EditCallCount);
     }
 
     [Fact]
@@ -119,14 +151,33 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
         EncryptionKey = key,
     });
 
-    private sealed class RecordingUploader : IOfflineOperationUploader
+    private sealed class RecordingSdkFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient
     {
-        public List<string> OperationIds { get; } = [];
+        public string ProviderName => "stub";
 
-        Task<UploadResult> IOfflineOperationUploader.UploadAsync(OfflineEditOperation operation, bool forceWrite, CancellationToken ct)
+        public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
+
+        public int EditCallCount { get; private set; }
+
+        public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new FeatureQueryResult { Features = [] });
+
+        public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+            FeatureQueryRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            OperationIds.Add(operation.OperationId);
-            return Task.FromResult(new UploadResult { Outcome = UploadOutcome.Success });
+            yield return new FeatureQueryResult { Features = [] };
+            await Task.CompletedTask;
+        }
+
+        public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
+        {
+            EditCallCount++;
+            return Task.FromResult(new FeatureEditResponse
+            {
+                ProviderName = "stub",
+                AddResults = [new FeatureEditResult { Succeeded = true, ObjectId = 1 }],
+            });
         }
     }
 

@@ -1,0 +1,501 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
+
+namespace Honua.Mobile.Offline.GeoPackage;
+
+/// <summary>
+/// Composable SQLite store for queued offline feature edits (<c>honua_sync_queue</c>)
+/// and durable server upload acknowledgements (<c>honua_upload_acknowledgements</c>).
+/// </summary>
+public sealed class OfflineSyncQueueStore
+{
+    internal const string SchemaSql = @"
+CREATE TABLE IF NOT EXISTS honua_sync_queue (
+    operation_id TEXT PRIMARY KEY,
+    layer_key TEXT NOT NULL,
+    target_collection TEXT NOT NULL,
+    operation_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    claimed_at_utc TEXT,
+    first_geogrpc_attempt_at_utc TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+);
+
+CREATE INDEX IF NOT EXISTS idx_honua_sync_queue_pending ON honua_sync_queue(status, priority, created_at_utc);
+
+INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id)
+VALUES ('honua_sync_queue', 'attributes', 'honua_sync_queue', 'Offline edit queue for Honua mobile sync', 4326);
+
+CREATE TABLE IF NOT EXISTS honua_upload_acknowledgements (
+    operation_id TEXT PRIMARY KEY,
+    layer_key TEXT NOT NULL,
+    target_collection TEXT NOT NULL,
+    server_feature_ids_json TEXT NOT NULL,
+    uploaded_at_utc TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description)
+VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledgements', 'Durable upload results');
+";
+
+    private readonly OfflineSqliteConnectionFactory _connectionFactory;
+
+    /// <summary>
+    /// Initializes a standalone <see cref="OfflineSyncQueueStore"/> over the supplied options.
+    /// </summary>
+    public OfflineSyncQueueStore(GeoPackageSyncStoreOptions options)
+        : this(new OfflineSqliteConnectionFactory(options))
+    {
+    }
+
+    /// <summary>
+    /// Initializes an <see cref="OfflineSyncQueueStore"/> sharing an existing <see cref="OfflineSqliteConnectionFactory"/>.
+    /// </summary>
+    public OfflineSyncQueueStore(OfflineSqliteConnectionFactory connectionFactory)
+    {
+        _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+    }
+
+    /// <summary>Creates the sync queue and upload acknowledgement tables if they do not already exist.</summary>
+    public async Task InitializeAsync(CancellationToken ct = default)
+    {
+        _connectionFactory.EnsureDirectoryExists();
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql + "\n" + SchemaSql;
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "claimed_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "first_geogrpc_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Enqueues an offline edit operation for later upload.</summary>
+    public async Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            await EnqueueCoreAsync(connection, operation, ct).ConfigureAwait(false);
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal async Task EnqueueCoreAsync(SqliteConnection connection, OfflineEditOperation operation, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        await RejectAcknowledgedOperationAsync(connection, operation.OperationId, ct).ConfigureAwait(false);
+        command.CommandText = @"
+INSERT INTO honua_sync_queue (operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, claimed_at_utc, attempt_count, status)
+VALUES ($operation_id, $layer_key, $target_collection, $operation_type, $payload_json, $priority, $created_at_utc, NULL, $attempt_count, 'pending')
+ON CONFLICT(operation_id) DO UPDATE SET
+  layer_key = excluded.layer_key,
+  target_collection = excluded.target_collection,
+  operation_type = excluded.operation_type,
+  payload_json = excluded.payload_json,
+  priority = excluded.priority,
+  created_at_utc = excluded.created_at_utc,
+  claimed_at_utc = NULL,
+  attempt_count = excluded.attempt_count,
+  status = 'pending',
+  last_error = NULL
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(honua_sync_queue.payload_json) THEN honua_sync_queue.payload_json ELSE '{}' END)
+    WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+)
+AND NOT EXISTS (
+    SELECT 1
+    FROM json_each(CASE WHEN json_valid(excluded.payload_json) THEN excluded.payload_json ELSE '{}' END)
+    WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+);
+";
+
+        command.Parameters.AddWithValue("$operation_id", operation.OperationId);
+        command.Parameters.AddWithValue("$layer_key", operation.LayerKey);
+        command.Parameters.AddWithValue("$target_collection", operation.TargetCollection);
+        command.Parameters.AddWithValue("$operation_type", operation.OperationType.ToString().ToLowerInvariant());
+        command.Parameters.AddWithValue("$payload_json", operation.PayloadJson);
+        command.Parameters.AddWithValue("$priority", operation.Priority);
+        command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
+
+        if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
+        {
+            throw new InvalidOperationException("A queued operation cannot be replaced when either payload uses geogrpc.");
+        }
+    }
+
+    /// <summary>Claims up to <paramref name="maxCount"/> pending operations, marking them as in-progress.</summary>
+    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default)
+        => GetPendingCoreAsync(maxCount, layerKeyPrefix: null, ct);
+
+    /// <summary>Claims pending operations whose layer keys start with <paramref name="layerKeyPrefix"/>.</summary>
+    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingByLayerKeyPrefixAsync(
+        string layerKeyPrefix,
+        int maxCount,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(layerKeyPrefix);
+        return GetPendingCoreAsync(maxCount, layerKeyPrefix, ct);
+    }
+
+    /// <summary>Returns the number of operations in pending or retry status.</summary>
+    public async Task<int> CountPendingAsync(CancellationToken ct = default)
+    {
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM honua_sync_queue WHERE status IN ('pending', 'retry');";
+
+        var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return Convert.ToInt32(value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Removes a successfully uploaded operation from the queue.</summary>
+    public async Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
+    {
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Records server feature IDs for an uploaded operation and removes it from the queue atomically.</summary>
+    public async Task MarkUploadedAsync(string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
+        ArgumentNullException.ThrowIfNull(serverFeatureIds);
+
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        await using var insert = connection.CreateCommand();
+        insert.Transaction = transaction;
+        insert.CommandText = @"
+INSERT INTO honua_upload_acknowledgements
+    (operation_id, layer_key, target_collection, server_feature_ids_json, uploaded_at_utc)
+SELECT operation_id, layer_key, target_collection, $ids, $uploaded_at
+FROM honua_sync_queue WHERE operation_id = $operation_id;
+";
+        insert.Parameters.AddWithValue("$operation_id", operationId);
+        insert.Parameters.AddWithValue("$ids", ToNonBlankIdsJson(serverFeatureIds));
+        insert.Parameters.AddWithValue("$uploaded_at", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        var inserted = await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (inserted == 0 && !await AcknowledgementExistsAsync(transaction, operationId, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                $"Operation '{operationId}' is no longer queued and has no acknowledgement; its server feature identifiers were not recorded.");
+        }
+
+        await DeleteQueuedOperationAsync(transaction, operationId, ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads a persisted upload acknowledgement, or null if none exists.</summary>
+    public async Task<OfflineUploadAcknowledgement?> GetUploadAcknowledgementAsync(string operationId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using (var exists = connection.CreateCommand())
+        {
+            exists.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'honua_upload_acknowledgements';";
+            if ((long)(await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) == 0)
+            {
+                return null;
+            }
+        }
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT layer_key, target_collection, server_feature_ids_json, uploaded_at_utc
+FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
+";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        using var ids = JsonDocument.Parse(reader.GetString(2));
+        return new OfflineUploadAcknowledgement
+        {
+            OperationId = operationId,
+            LayerKey = reader.GetString(0),
+            TargetCollection = reader.GetString(1),
+            ServerFeatureIds = ids.RootElement.EnumerateArray().Select(id => id.GetString()!).ToArray(),
+            UploadedAtUtc = DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+        };
+    }
+
+    /// <summary>Resets an operation back to pending status, clearing its claim and error state.</summary>
+    public async Task MarkPendingAsync(string operationId, CancellationToken ct = default)
+    {
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+UPDATE honua_sync_queue
+SET status = 'pending',
+    claimed_at_utc = NULL,
+    last_error = NULL
+WHERE operation_id = $operation_id;
+";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Records a failure for an operation, incrementing its attempt count.</summary>
+    public async Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
+    {
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+UPDATE honua_sync_queue
+SET status = $status,
+    attempt_count = attempt_count + 1,
+    claimed_at_utc = NULL,
+    last_error = $last_error
+WHERE operation_id = $operation_id;
+";
+
+        command.Parameters.AddWithValue("$status", retryable ? "retry" : "failed");
+        command.Parameters.AddWithValue("$last_error", failureReason);
+        command.Parameters.AddWithValue("$operation_id", operationId);
+
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<OfflineEditOperation>> GetPendingCoreAsync(
+        int maxCount,
+        string? layerKeyPrefix,
+        CancellationToken ct)
+    {
+        if (maxCount <= 0)
+        {
+            return [];
+        }
+
+        await using var connection = _connectionFactory.OpenConnection();
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            var leaseTimeout = _connectionFactory.Options.InProgressLeaseTimeout < TimeSpan.Zero
+                ? TimeSpan.Zero
+                : _connectionFactory.Options.InProgressLeaseTimeout;
+            var staleClaimCutoffUtc = DateTimeOffset.UtcNow - leaseTimeout;
+            var claimedOperationIds = await ReadPendingOperationIdsAsync(
+                connection,
+                maxCount,
+                staleClaimCutoffUtc,
+                layerKeyPrefix,
+                ct).ConfigureAwait(false);
+            if (claimedOperationIds.Count == 0)
+            {
+                await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+                return [];
+            }
+
+            await using (var claimCommand = connection.CreateCommand())
+            {
+                var idParameters = AddOperationIdParameters(claimCommand, claimedOperationIds);
+                claimCommand.CommandText = $@"
+UPDATE honua_sync_queue
+SET status = 'in_progress',
+    claimed_at_utc = $claimed_at_utc,
+    first_geogrpc_attempt_at_utc = CASE
+        WHEN first_geogrpc_attempt_at_utc IS NOT NULL THEN first_geogrpc_attempt_at_utc
+        WHEN EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{{}}' END)
+            WHERE lower(key) = 'protocol' AND lower(value) = 'geogrpc'
+        ) THEN $claimed_at_utc
+    END
+WHERE status IN ('pending', 'retry', 'in_progress')
+  AND operation_id IN ({idParameters});
+";
+                claimCommand.Parameters.AddWithValue("$claimed_at_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                await claimCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            var items = new List<OfflineEditOperation>(capacity: claimedOperationIds.Count);
+            await using (var command = connection.CreateCommand())
+            {
+                var idParameters = AddOperationIdParameters(command, claimedOperationIds);
+                command.CommandText = $@"
+SELECT operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, attempt_count, first_geogrpc_attempt_at_utc
+FROM honua_sync_queue
+WHERE operation_id IN ({idParameters})
+ORDER BY priority ASC, created_at_utc ASC;
+";
+
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    items.Add(ReadOfflineEditOperation(reader));
+                }
+            }
+
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+            return items;
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task<IReadOnlyList<string>> ReadPendingOperationIdsAsync(
+        SqliteConnection connection,
+        int maxCount,
+        DateTimeOffset staleClaimCutoffUtc,
+        string? layerKeyPrefix,
+        CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT operation_id
+FROM honua_sync_queue
+WHERE ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
+  AND (
+    status IN ('pending', 'retry')
+    OR (
+        status = 'in_progress'
+        AND (
+          claimed_at_utc IS NULL
+          OR claimed_at_utc <= $stale_claim_cutoff_utc
+        )
+    )
+  )
+ORDER BY priority ASC, created_at_utc ASC
+LIMIT $limit;
+";
+        command.Parameters.AddWithValue("$limit", maxCount);
+        command.Parameters.AddWithValue("$stale_claim_cutoff_utc", staleClaimCutoffUtc.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$layer_key_prefix", OfflineSqliteConnectionFactory.ToDbValue(layerKeyPrefix));
+        command.Parameters.AddWithValue("$layer_key_prefix_like", layerKeyPrefix is null ? DBNull.Value : EscapeLikePattern(layerKeyPrefix) + "%");
+
+        var operationIds = new List<string>(capacity: maxCount);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            operationIds.Add(reader.GetString(0));
+        }
+
+        return operationIds;
+    }
+
+    private static string EscapeLikePattern(string value)
+        => value.Replace(@"\", @"\\", StringComparison.Ordinal)
+            .Replace("%", @"\%", StringComparison.Ordinal)
+            .Replace("_", @"\_", StringComparison.Ordinal);
+
+    private static OfflineEditOperation ReadOfflineEditOperation(SqliteDataReader reader)
+    {
+        var operationType = Enum.Parse<OfflineOperationType>(reader.GetString(3), ignoreCase: true);
+        var createdAt = DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+
+        return new OfflineEditOperation
+        {
+            OperationId = reader.GetString(0),
+            LayerKey = reader.GetString(1),
+            TargetCollection = reader.GetString(2),
+            OperationType = operationType,
+            PayloadJson = reader.GetString(4),
+            Priority = reader.GetInt32(5),
+            CreatedAtUtc = createdAt,
+            AttemptCount = reader.GetInt32(7),
+        };
+    }
+
+    private static string AddOperationIdParameters(SqliteCommand command, IReadOnlyList<string> operationIds)
+    {
+        var parameterNames = new string[operationIds.Count];
+        for (var i = 0; i < operationIds.Count; i++)
+        {
+            var parameterName = $"$id_{i}";
+            command.Parameters.AddWithValue(parameterName, operationIds[i]);
+            parameterNames[i] = parameterName;
+        }
+
+        return string.Join(", ", parameterNames);
+    }
+
+    private static string ToNonBlankIdsJson(IReadOnlyList<string> serverFeatureIds)
+    {
+        var ids = new JsonArray();
+        foreach (var id in serverFeatureIds.Where(id => !string.IsNullOrWhiteSpace(id)))
+        {
+            ids.Add((JsonNode?)JsonValue.Create(id));
+        }
+
+        return ids.ToJsonString();
+    }
+
+    private static async Task<bool> AcknowledgementExistsAsync(SqliteTransaction transaction, string operationId, CancellationToken ct)
+    {
+        await using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
+    }
+
+    private static async Task DeleteQueuedOperationAsync(SqliteTransaction transaction, string operationId, CancellationToken ct)
+    {
+        await using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task RejectAcknowledgedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM honua_upload_acknowledgements WHERE operation_id = $operation_id
+) THEN 1 ELSE 0 END;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        if ((long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0)
+        {
+            throw new InvalidOperationException("An acknowledged operation ID cannot be reused; enqueue a new operation ID.");
+        }
+    }
+}

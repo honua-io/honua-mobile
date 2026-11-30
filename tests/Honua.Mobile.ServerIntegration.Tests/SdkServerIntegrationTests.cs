@@ -16,41 +16,23 @@ public sealed class SdkServerIntegrationTests
         await using var server = await HonuaIntegrationServer.StartAsync();
         using var client = CreateClient(server);
 
-        using var featureResult = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+        var streamPages = new List<FeatureQueryResult>();
+        await foreach (var page in client.QueryPagesAsync(new FeatureQueryRequest
         {
-            ServiceId = "assets",
-            LayerId = 0,
-            OutFields = ["objectid", "name"],
-            ReturnGeometry = true,
-        });
-        Assert.Equal("Pump Station", featureResult.RootElement
-            .GetProperty("features")[0]
-            .GetProperty("attributes")
-            .GetProperty("name")
-            .GetString());
-
-        var streamPages = new List<JsonDocument>();
-        await foreach (var page in client.QueryFeaturesStreamAsync(new QueryFeaturesRequest
-        {
-            ServiceId = "assets",
-            LayerId = 0,
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         }))
         {
             streamPages.Add(page);
         }
 
-        using (var streamPage = Assert.Single(streamPages))
-        {
-            Assert.Equal("Pump Station", streamPage.RootElement
-                .GetProperty("features")[0]
-                .GetProperty("attributes")
-                .GetProperty("name")
-                .GetString());
-        }
+        var streamPage = Assert.Single(streamPages);
+        Assert.Equal("Pump Station", streamPage.Features[0].Attributes["name"].GetString());
 
         var featureServerQuery = await client.QueryAsync(new FeatureQueryRequest
         {
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            OutFields = ["objectid", "name"],
+            ReturnGeometry = true,
             Limit = 1,
         });
         Assert.Equal("Pump Station", featureServerQuery.Features[0].Attributes["name"].GetString());
@@ -69,30 +51,11 @@ public sealed class SdkServerIntegrationTests
                     Geometry = JsonSerializer.SerializeToElement(new { x = -157.8, y = 21.3 }),
                 },
             ],
-        });
-        Assert.True(featureServerEdit.Succeeded);
-
-        using var editResult = await client.ApplyEditsAsync(new ApplyEditsRequest
-        {
-            ServiceId = "assets",
-            LayerId = 0,
-            Adds =
-            [
-                new FeatureEditFeature
-                {
-                    Attributes = new Dictionary<string, JsonElement>
-                    {
-                        ["name"] = JsonSerializer.SerializeToElement("Pump Station"),
-                    },
-                    Geometry = JsonSerializer.SerializeToElement(new { x = -157.8, y = 21.3 }),
-                },
-            ],
-            UpdatesJson = """[{ "attributes": { "objectid": 43, "name": "Updated" } }]""",
-            Deletes = [7],
+            DeleteObjectIds = [7],
             RollbackOnFailure = true,
             ForceWrite = true,
         });
-        Assert.True(editResult.RootElement.GetProperty("addResults")[0].GetProperty("success").GetBoolean());
+        Assert.True(featureServerEdit.Succeeded);
 
         using var collections = await client.GetOgcCollectionsAsync();
         Assert.Equal("buildings", collections.RootElement.GetProperty("collections")[0].GetProperty("id").GetString());

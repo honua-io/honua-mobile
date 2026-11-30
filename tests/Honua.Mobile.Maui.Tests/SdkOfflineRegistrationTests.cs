@@ -3,7 +3,6 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
-using Honua.Sdk.Field.Records;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
@@ -48,9 +47,6 @@ public sealed class SdkOfflineRegistrationTests
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureQueryClient>());
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureEditClient>());
             Assert.IsType<SdkFeatureClient>(provider.GetRequiredService<IHonuaFeatureAttachmentClient>());
-#pragma warning disable CS0618 // Back-compat assertion against the offline-namespace shim.
-            Assert.IsType<HonuaMobileSdkFeatureClient>(provider.GetRequiredService<HonuaMobileSdkFeatureClient>());
-#pragma warning restore CS0618
             Assert.Equal("mobile-offline-field-ops-v1", manifest.PackageId);
             Assert.Equal(
                 ["mobile_offline_demo/FeatureServer/68910", "mobile_offline_demo/FeatureServer/68920"],
@@ -63,16 +59,6 @@ public sealed class SdkOfflineRegistrationTests
                 File.Delete(databasePath);
             }
         }
-    }
-
-    [Fact]
-    public void AddHonuaMobileFieldCollection_RegistersSdkDuplicateDetector()
-    {
-        using var provider = new ServiceCollection()
-            .AddHonuaMobileFieldCollection()
-            .BuildServiceProvider();
-
-        Assert.NotNull(provider.GetRequiredService<DuplicateDetector>());
     }
 
     private static OfflinePackageManifest CreateManifest()

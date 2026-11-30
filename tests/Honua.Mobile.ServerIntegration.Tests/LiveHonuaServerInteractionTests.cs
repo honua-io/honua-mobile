@@ -17,8 +17,8 @@ using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
-using OfflineSyncEngine = Honua.Mobile.Offline.Sync.OfflineSyncEngine;
-using OfflineSyncEngineOptions = Honua.Mobile.Offline.Sync.OfflineSyncEngineOptions;
+using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
+using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
 #if HONUA_NATIVE_REPLICA_SDK
 using Grpc.Core;
 using Honua.Sdk.Grpc;
@@ -175,41 +175,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             FeatureContractConformance.FeatureQueryContract,
             async () =>
             {
-                using var query = await client.QueryFeaturesAsync(new QueryFeaturesRequest
-                {
-                    ServiceId = _server.Options.ServiceId,
-                    LayerId = _server.Options.LayerId,
-                    Where = "1=1",
-                    OutFields = ["*"],
-                    ReturnGeometry = true,
-                    ResultRecordCount = 1,
-                });
-                AssertFeatureQueryContract(query.RootElement, requireFeature: true);
-
-                JsonDocument? streamPage = null;
-                await foreach (var page in client.QueryFeaturesStreamAsync(new QueryFeaturesRequest
-                {
-                    ServiceId = _server.Options.ServiceId,
-                    LayerId = _server.Options.LayerId,
-                    ResultRecordCount = 1,
-                }))
-                {
-                    streamPage = page;
-                    break;
-                }
-
-                using (streamPage)
-                {
-                    if (streamPage is null)
-                    {
-                        throw new ContractDriftException(
-                            FeatureContractConformance.FeatureQueryContract,
-                            "server-streaming query yielded no page for the seeded layer.");
-                    }
-
-                    AssertFeatureQueryContract(streamPage.RootElement, requireFeature: false);
-                }
-
                 var sdkQuery = await client.QueryAsync(new FeatureQueryRequest
                 {
                     Source = FeatureSource(),
@@ -243,21 +208,21 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         try
         {
             restObjectId = await AddFeatureServerFeatureAsync(client, "rest");
-            using var update = await client.ApplyEditsAsync(new ApplyEditsRequest
+            var update = await client.ApplyEditsAsync(new FeatureEditRequest
             {
-                ServiceId = _server.Options.ServiceId,
-                LayerId = _server.Options.LayerId,
-                UpdatesJson = JsonSerializer.Serialize(new[]
-                {
-                    new
+                Source = FeatureSource(),
+                Updates =
+                [
+                    new FeatureEditFeature
                     {
-                        attributes = CreateFeatureAttributes("rest-update", restObjectId.Value),
-                        geometry = CreateFeatureServerGeometry(),
+                        ObjectId = restObjectId.Value,
+                        Attributes = CreateFeatureAttributes("rest-update", restObjectId.Value),
+                        Geometry = JsonSerializer.SerializeToElement(CreateFeatureServerGeometry(), JsonOptions),
                     },
-                }, JsonOptions),
+                ],
                 ForceWrite = true,
             });
-            AssertEditSucceeded(update, "updateResults");
+            Assert.True(update.Succeeded, FormatFeatureEditDiagnostic(update, "FeatureServer SDK ApplyEdits.Updates"));
 
             var sdkEdit = await client.ApplyEditsAsync(new FeatureEditRequest
             {
@@ -340,26 +305,26 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             FeatureContractConformance.FeatureQueryContract,
             async () =>
             {
-                using var query = await client.QueryFeaturesAsync(new QueryFeaturesRequest
+                var query = await client.QueryAsync(new FeatureQueryRequest
                 {
-                    ServiceId = _server.Options.ServiceId,
-                    LayerId = _server.Options.LayerId,
-                    ResultRecordCount = 1,
+                    Source = FeatureSource(),
+                    Limit = 1,
                 });
-                AssertFeatureQueryContract(query.RootElement, requireFeature: false);
+                AssertFeatureQueryContract(ToFeatureServerJson(query), requireFeature: false);
             });
 
         long? objectId = null;
         try
         {
-            using var add = await client.ApplyEditsAsync(new ApplyEditsRequest
+            var add = await client.ApplyEditsAsync(new FeatureEditRequest
             {
-                ServiceId = _server.Options.ServiceId,
-                LayerId = _server.Options.LayerId,
+                Source = FeatureSource(),
                 Adds = [CreateFeatureServerFeature("grpc-add")],
                 ForceWrite = true,
             });
-            objectId = AssertEditSucceeded(add, "addResults");
+            Assert.True(add.Succeeded, FormatFeatureEditDiagnostic(add, "gRPC ApplyEdits.Adds"));
+            objectId = Assert.Single(add.AddResults).ObjectId;
+            Assert.True(objectId > 0);
         }
         finally
         {
@@ -372,88 +337,13 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     }
 
     [SkippableFact]
-    public async Task LiveImage_QueuedGeoGrpcAdd_ReplaysSameReceiptAndPreservesGeometry()
-    {
-        Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
-
-        using var client = CreateMobileClient(
-            preferGrpc: false, allowRestFallbackOnGrpcFailure: false, supportsDurableGrpcEditReceipts: true);
-        using var restClient = CreateMobileClient(preferGrpc: false);
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
-        {
-            DatabasePath = Path.Combine(_rootDirectory, "grpc-edit-queue.gpkg"),
-            QueueFeatureServerAddsForGeoGrpc = true,
-        });
-        await store.InitializeAsync();
-
-        const double x = -158.01;
-        const double y = 21.31;
-        await store.EnqueueAsync(new OfflineEditOperation
-        {
-            LayerKey = $"{_server.Options.ServiceId}/{_server.Options.LayerId}",
-            TargetCollection = _server.Options.ServiceId,
-            OperationType = OfflineOperationType.Add,
-            CreatedAtUtc = DateTimeOffset.UtcNow.AddDays(-7),
-            PayloadJson = JsonSerializer.Serialize(new
-            {
-                protocol = "featureserver",
-                serviceId = _server.Options.ServiceId,
-                layerId = _server.Options.LayerId,
-                feature = new { attributes = CreateFeatureAttributes("keyed-grpc-add"), geometry = new { x, y } },
-            }, JsonOptions),
-        });
-
-        var claimed = Assert.Single(await store.GetPendingAsync(1));
-        using (var payload = JsonDocument.Parse(claimed.PayloadJson))
-        {
-            Assert.Equal("geogrpc", payload.RootElement.GetProperty("protocol").GetString());
-        }
-
-        var uploader = new HonuaApiOfflineOperationUploader(client);
-        var cleanupIds = new HashSet<long>();
-        try
-        {
-            var first = await uploader.UploadAsync(claimed, forceWrite: false);
-            Assert.True(first.Outcome == UploadOutcome.Success, first.Message);
-            var firstId = long.Parse(Assert.Single(first.ServerFeatureIds), CultureInfo.InvariantCulture);
-            cleanupIds.Add(firstId);
-
-            // Retry without acknowledging the first response locally, as after a lost response.
-            var replay = await uploader.UploadAsync(claimed, forceWrite: false);
-            Assert.True(replay.Outcome == UploadOutcome.Success, replay.Message);
-            var replayId = long.Parse(Assert.Single(replay.ServerFeatureIds), CultureInfo.InvariantCulture);
-            cleanupIds.Add(replayId);
-            Assert.Equal(firstId, replayId);
-
-            using var query = await restClient.QueryFeaturesAsync(new QueryFeaturesRequest
-            {
-                ServiceId = _server.Options.ServiceId,
-                LayerId = _server.Options.LayerId,
-                Where = FormattableString.Invariant($"objectid = {firstId}"),
-                ReturnGeometry = true,
-            });
-            var saved = Assert.Single(query.RootElement.GetProperty("features").EnumerateArray());
-            var geometry = saved.GetProperty("geometry");
-            Assert.Equal(x, geometry.GetProperty("x").GetDouble(), precision: 5);
-            Assert.Equal(y, geometry.GetProperty("y").GetDouble(), precision: 5);
-        }
-        finally
-        {
-            foreach (var objectId in cleanupIds)
-            {
-                await DeleteFeatureServerFeatureAsync(restClient, objectId);
-            }
-        }
-    }
-
-    [SkippableFact]
     public async Task LiveImage_GrpcFeatureQueryStream_RoundTrip()
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
 
         // Distinct from LiveImage_GrpcFeatureQueryAndEdit_RoundTrip (unary RPC + edit):
-        // this exercises the server-streaming RPC path (QueryFeaturesStreamAsync ->
-        // HonuaGrpcClient.QueryFeaturesStreamAsync) end-to-end against the live image,
+        // this exercises the server-streaming RPC path (QueryPagesAsync ->
+        // HonuaGrpcClient.QueryPagesAsync) end-to-end against the live image,
         // with REST fallback disabled so any pure-streaming bug surfaces here rather
         // than being silently masked by the unary REST path.
         using var client = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
@@ -462,34 +352,28 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             FeatureContractConformance.FeatureQueryContract,
             async () =>
             {
-                JsonDocument? page = null;
-                await foreach (var streamed in client.QueryFeaturesStreamAsync(new QueryFeaturesRequest
+                FeatureQueryResult? page = null;
+                await foreach (var streamed in client.QueryPagesAsync(new FeatureQueryRequest
                 {
-                    ServiceId = _server.Options.ServiceId,
-                    LayerId = _server.Options.LayerId,
-                    Where = "1=1",
+                    Source = FeatureSource(),
+                    Filter = "1=1",
                     OutFields = ["*"],
                     ReturnGeometry = true,
-                    ResultRecordCount = 1,
+                    Limit = 1,
                 }))
                 {
                     page = streamed;
                     break;
                 }
 
-                using (page)
+                if (page is null)
                 {
-                    if (page is null)
-                    {
-                        throw new ContractDriftException(
-                            FeatureContractConformance.FeatureQueryContract,
-                            "gRPC server-streaming query yielded no page for the seeded layer.");
-                    }
-
-                    // Conformance: gRPC streaming page conforms to the canonical
-                    // QueryFeaturesResponse envelope (features array + per-feature shape).
-                    AssertFeatureQueryContract(page.RootElement, requireFeature: false);
+                    throw new ContractDriftException(
+                        FeatureContractConformance.FeatureQueryContract,
+                        "gRPC server-streaming query yielded no page for the seeded layer.");
                 }
+
+                AssertFeatureQueryContract(ToFeatureServerJson(page), requireFeature: false);
             });
     }
 
@@ -704,73 +588,82 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     }
 
     [SkippableFact]
-    public async Task LiveImage_ReplicaSyncAndOfflineQueue_RoundTrip()
+    public async Task LiveImage_SdkOfflineSyncAndBackgroundQueue_RoundTrip()
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
 
-        var services = new ServiceCollection();
-        services.AddHttpClient("live-delta-replica", ConfigureHttpClient).AddHonuaDeltaReplicaClient();
-        using var provider = services.BuildServiceProvider();
-        var replicaClient = provider.GetRequiredService<IReplicaSyncClient>();
         using var client = CreateMobileClient(preferGrpc: false);
-        var serviceId = _server.Options.ServiceId;
-        var storeOptions = new GeoPackageSyncStoreOptions
-        {
-            DatabasePath = Path.Combine(_rootDirectory, "replica-cache.gpkg"),
-        };
-        var replicaStore = new GeoPackageSyncStore(storeOptions);
-        var options = new DeltaDownloadOptions
-        {
-            ReplicaName = $"mobile-live-{Guid.NewGuid():N}",
-            LayerIds = _server.Options.ReplicaLayerIds.ToArray(),
-        };
-
-        long? addedObjectId = null;
-        try
-        {
-            var initial = await new DeltaDownloadEngine(replicaStore, replicaClient, options).DownloadAsync(serviceId);
-            var replicaId = await replicaStore.GetSyncCursorAsync($"replica:{serviceId}");
-            Assert.False(string.IsNullOrWhiteSpace(replicaId));
-            Assert.True(initial.ServerGen >= 0);
-            Assert.Equal(initial.ServerGen.ToString(CultureInfo.InvariantCulture), await replicaStore.GetSyncCursorAsync($"servergen:{serviceId}"));
-
-            var marker = $"offline-delta-{Guid.NewGuid():N}";
-            addedObjectId = await AddFeatureServerFeatureAsync(client, marker);
-            var resumedStore = new GeoPackageSyncStore(storeOptions);
-            var resumed = await new DeltaDownloadEngine(resumedStore, replicaClient, options).DownloadAsync(serviceId);
-
-            Assert.Equal(replicaId, await resumedStore.GetSyncCursorAsync($"replica:{serviceId}"));
-            Assert.True(resumed.ServerGen > initial.ServerGen);
-            Assert.Equal(resumed.ServerGen.ToString(CultureInfo.InvariantCulture), await resumedStore.GetSyncCursorAsync($"servergen:{serviceId}"));
-            var cachedFeatures = await resumedStore.GetFeaturesAsync(_server.Options.LayerId.ToString(CultureInfo.InvariantCulture));
-            Assert.Single(cachedFeatures, feature => feature.Contains(marker, StringComparison.Ordinal));
-            var sync = await replicaClient.SynchronizeReplicaAsync(serviceId, replicaId!);
-            Assert.True(sync.ServerGen >= resumed.ServerGen);
-        }
-        finally
-        {
-            if (await replicaStore.GetSyncCursorAsync($"replica:{serviceId}") is { Length: > 0 } replicaId)
-            {
-                await replicaClient.UnRegisterReplicaAsync(serviceId, replicaId);
-            }
-
-            if (addedObjectId is { } objectId)
-            {
-                await DeleteFeatureServerFeatureAsync(client, objectId);
-            }
-        }
-
         var featureObjectId = await AddFeatureServerFeatureAsync(client, "offline-delete");
         var ogcId = await CreateOgcFeatureAsync(client, "offline-delete");
 
+        var manifest = new OfflinePackageManifest
+        {
+            PackageId = "live-offline-pkg",
+            DisplayName = "Live Offline Package",
+            Version = "1",
+            Sources =
+            [
+                new OfflineSourceDescriptor
+                {
+                    SourceId = $"{_server.Options.ServiceId}/{_server.Options.LayerId}",
+                    Source = new SourceDescriptor
+                    {
+                        Id = "live-featureserver",
+                        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                        Locator = new SourceLocator
+                        {
+                            ServiceId = _server.Options.ServiceId,
+                            LayerId = _server.Options.LayerId,
+                        },
+                    },
+                },
+                new OfflineSourceDescriptor
+                {
+                    SourceId = _server.Options.OgcCollectionId,
+                    Source = new SourceDescriptor
+                    {
+                        Id = "live-ogc",
+                        Protocol = FeatureProtocolIds.OgcFeatures,
+                        Locator = new SourceLocator { CollectionId = _server.Options.OgcCollectionId },
+                    },
+                },
+            ],
+        };
+
         var store = CreateStore();
         await store.InitializeAsync();
-        await store.EnqueueAsync(CreateFeatureServerDeleteOperation(featureObjectId));
-        await store.EnqueueAsync(CreateOgcDeleteOperation(ogcId));
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
+        {
+            OperationId = $"fs-del-{Guid.NewGuid():N}",
+            PackageId = manifest.PackageId,
+            SourceId = $"{_server.Options.ServiceId}/{_server.Options.LayerId}",
+            Source = FeatureSource(),
+            OperationKind = OfflineEditOperationKind.Delete,
+            DeleteObjectIds = [featureObjectId],
+        });
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
+        {
+            OperationId = $"ogc-del-{Guid.NewGuid():N}",
+            PackageId = manifest.PackageId,
+            SourceId = _server.Options.OgcCollectionId,
+            Source = new FeatureSource { CollectionId = _server.Options.OgcCollectionId },
+            OperationKind = OfflineEditOperationKind.Delete,
+            DeleteIds = [ogcId],
+        });
 
-        var engine = new OfflineSyncEngine(store, new HonuaApiOfflineOperationUploader(client));
+        var featureClient = new SdkFeatureClient(client);
+        var engine = new SdkOfflineSyncEngine(
+            featureClient,
+            featureClient,
+            adapter,
+            adapter,
+            adapter,
+            new SdkOfflineSyncEngineOptions(),
+            adapter);
+        var runner = new SdkOfflineSyncRunner(engine, manifest);
         await using var orchestrator = new BackgroundSyncOrchestrator(
-            engine,
+            runner,
             new AlwaysOnlineConnectivity(),
             new BackgroundSyncOrchestratorOptions { RunImmediately = false });
 
@@ -1031,29 +924,28 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
 
     private async Task<long> AddFeatureServerFeatureAsync(HonuaMobileClient client, string suffix)
     {
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        var result = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = _server.Options.ServiceId,
-            LayerId = _server.Options.LayerId,
+            Source = FeatureSource(),
             Adds = [CreateFeatureServerFeature(suffix)],
             ForceWrite = true,
         });
 
-        var objectId = AssertEditSucceeded(result, "addResults");
-        Assert.True(objectId > 0, result.RootElement.GetRawText());
-        return objectId;
+        Assert.True(result.Succeeded, FormatFeatureEditDiagnostic(result, "AddFeatureServerFeatureAsync"));
+        var objectId = Assert.Single(result.AddResults).ObjectId;
+        Assert.True(objectId > 0);
+        return objectId.Value;
     }
 
     private async Task DeleteFeatureServerFeatureAsync(HonuaMobileClient client, long objectId)
     {
-        using var result = await client.ApplyEditsAsync(new ApplyEditsRequest
+        var result = await client.ApplyEditsAsync(new FeatureEditRequest
         {
-            ServiceId = _server.Options.ServiceId,
-            LayerId = _server.Options.LayerId,
-            Deletes = [objectId],
+            Source = FeatureSource(),
+            DeleteObjectIds = [objectId],
             ForceWrite = true,
         });
-        AssertEditSucceeded(result, "deleteResults");
+        Assert.True(result.Succeeded, FormatFeatureEditDiagnostic(result, "DeleteFeatureServerFeatureAsync"));
     }
 
     private FeatureEditFeature CreateFeatureServerFeature(string suffix)

@@ -5,17 +5,20 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/honua-io/honua-mobile/badge)](https://scorecard.dev/viewer/?uri=github.com/honua-io/honua-mobile)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-.NET MAUI mobile SDK for [Honua Server](https://github.com/honua-io/honua-server),
-the multi-protocol cloud-native geospatial server. It gives .NET mobile developers
-an offline-first foundation for field apps: GeoPackage storage, gRPC-first
-transport with opt-in GeoServices REST compatibility, dynamic field-collection forms, 3D scene
-metadata, and connectivity-aware background sync. It also ships
-[`@honua-io/embed`](src/Honua.Embed/), a framework-agnostic web component package
-for embedding Honua maps and scenes.
+.NET MAUI **cross-platform mobile GIS runtime** for [Honua Server](https://github.com/honua-io/honua-server),
+the multi-protocol cloud-native geospatial server. Built for field collection,
+inspection, routing, offline viewers, 3D/AR, and third-party .NET MAUI apps, it
+composes directly with `Honua.Sdk.*` packages and owns reusable mobile runtime
+primitives: encrypted SQLite offline stores, mobile endpoint security and SPKI
+certificate pinning, authenticated HTTP middleware, connectivity-aware
+background sync, device location/geofencing, and cross-platform map/scene
+display integration. It also ships [`@honua-io/embed`](src/Honua.Embed/), a
+framework-agnostic web component package for embedding Honua maps and scenes.
 
-This repo is the **SDK** (libraries, reference apps, templates). If you want a
-ready-made field data collection **app** built on this SDK, see
-[Honua Field](https://github.com/honua-io/honua-field).
+This repo is the **reusable mobile GIS platform** (libraries, reference app,
+templates), proved in production by vertical applications such as
+[Honua Field](https://github.com/honua-io/honua-field), which owns end-user
+field workflow UX on top of this runtime.
 
 ## Status
 
@@ -30,9 +33,9 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 
 | Package | Purpose | Published |
 |---------|---------|-----------|
-| **Honua.Mobile.Sdk** | Transport, auth, gRPC feature client, opt-in GeoServices compatibility and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
-| **Honua.Mobile.Offline** | GeoPackage storage, sync queue, map area download, conflict resolution | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
-| **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries and device location orchestration | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
+| **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
+| **Honua.Mobile.Offline** | Composable SQLCipher-capable SQLite offline stores (`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
+| **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
 | **@honua-io/embed** | Framework-agnostic `<honua-map>` and `<honua-scene>` web components (plus React/Vue/Angular wrappers) for ISV embeds | Public release target: [npmjs.com](https://www.npmjs.com/package/@honua-io/embed), from signed `mobile-embed-v*` tags |
 
@@ -94,7 +97,6 @@ builder.Services
         PreferGrpcForFeatureQueries = true,
     })
     .AddHonuaScenes()
-    .AddHonuaMobileFieldCollection()
     .AddHonuaSdkGeoPackageOfflineSync(
         new GeoPackageSyncStoreOptions
         {
@@ -110,9 +112,11 @@ builder.Services
     .AddHonuaBackgroundSync();
 ```
 
+`AddHonuaMobileSdk` also registers `HonuaAuthHttpMessageHandler`, so standalone `Honua.Sdk.*` HTTP clients (routing, geocoding, catalog, or custom feature clients) can attach mobile auth and fail-closed session semantics via `.AddHttpMessageHandler<HonuaAuthHttpMessageHandler>()` or `client.CreateAuthenticatedHttpHandler(...)`.
+
 Set the service and layer IDs to a layer on your server. The public
 `Honua.Sdk.Offline` package supplies the sync engine. Mobile persists its
-journal, features and checkpoints in the device’s GeoPackage and schedules sync.
+journal, features and checkpoints in the device’s encrypted SQLite store and schedules sync.
 The preview native replica runner supports paged gRPC snapshots, delta downloads
 and recovery after a checkpoint expires. Its build and server dependencies are
 listed in the [native offline setup](docs/guides/offline-sync.md).
@@ -131,35 +135,27 @@ scenes).
 
 ## Key Features
 
-### Offline Sync
+### Offline Storage & Sync
 
-GeoPackage-backed offline storage with queue-based sync:
+Composable SQLCipher-capable SQLite offline stores paired with `Honua.Sdk.Offline`:
 
-- **GeoPackage storage** -- standards-compliant `.gpkg` files (interoperable with QGIS, ArcGIS)
-- **Sync queue** -- queued edits with claim/lease semantics to prevent duplicate processing
-- **Conflict resolution** -- ClientWins, ServerWins, or ManualReview strategies
+- **Composable offline stores** -- `EncryptedDocumentOutboxStore` (CAS-leased documents and immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON feature layers with SQLite R-tree bbox queries and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued edits and durable upload acknowledgements), and `SqliteXyzTileStore` (app-managed raster basemap tiles)
+- **`GeoPackageSyncStore` facade** -- composes those four stores over a single `OfflineSqliteConnectionFactory` with `gpkg_spatial_ref_sys` / `gpkg_contents` metadata tables and R-tree spatial indexing (note: features are persisted as indexed JSON payloads rather than OGC WKB binary geometry tables)
+- **Conflict resolution** -- `ClientWins`, `ServerWins`, or `ManualReview` strategies via `Honua.Sdk.Offline.OfflineSyncEngine`
 - **Background sync** -- connectivity-aware with periodic timer and semaphore gating
-- **Map area download** -- offline basemap packages with path traversal protection
-- **SQLite XYZ tile storage** -- app-managed raster tiles by source and coordinate, available after restart without network access
-- **Delta sync** -- replica-based incremental downloads with cursor persistence
-- **Cache governance** -- per-layer TTL eviction and R-tree-backed bbox lookups for replicated features
+- **Map area & 3D scene packages** -- offline downloads with path traversal protection and catalog persistence
+- **Cache governance** -- per-layer TTL eviction and R-tree-backed bbox lookups for cached features
 
 The opt-in .NET 11 assigned-work adapter caches a worker’s assignments and pinned form versions in the encrypted store. A worker can queue a transition or completion offline and recover its receipt after reconnecting. Building this adapter requires a version of `Honua.Sdk.Field` that includes `WorkTaskClient`. [Offline assigned work](docs/offline-assigned-work.md)
-
-With the mobile queue and uploader, you can opt in to Geo gRPC for eligible new
-FeatureServer adds on servers with durable edit receipts. Set
-`SupportsDurableGrpcEditReceipts` on the options passed to `AddHonuaMobileSdk`
-and `QueueFeatureServerAddsForGeoGrpc` on the store options passed to
-`AddHonuaGeoPackageOfflineSync`.
 
 See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 [encrypted offline storage](docs/guides/encrypted-offline-storage.md).
 
-### Field Collection
+### Mobile Transport Security & Auth
 
-- **SDK-owned contracts** -- `Honua.Sdk.Field` owns form schemas, validation, calculated fields, duplicate detection, and record workflow
-- **Mobile capture adapters** -- local media paths stay mobile-owned and convert to portable SDK attachment metadata before sync
-- **Validation and workflow DI** -- `AddHonuaMobileFieldCollection()` registers a mobile adapter over SDK field services
+- **Endpoint security (`HonuaEndpointSecurity`)** -- requires HTTPS by default, with opt-in local-development loopback support including Android emulator `10.0.2.2`
+- **SPKI certificate pinning (`HonuaCertificatePinning`)** -- opt-in RFC 7469 SubjectPublicKeyInfo SHA-256 pinning (strictly additive to platform TLS chain validation, fail-closed on chain errors) configurable via `HonuaMobileClientOptions.CertificatePins`
+- **Reusable authenticated middleware (`HonuaAuthHttpMessageHandler`)** -- attaches bearer or API-key credentials, enforces transport security, and fails closed when a bearer session expires (never downgrading to a fallback API key); compose directly with `Honua.Sdk.*` clients and map views via `AddHonuaMobileAuthHandler()` or `client.CreateAuthenticatedHttpHandler(...)`
 
 ### gRPC Transport
 
@@ -170,33 +166,30 @@ connecting to a GeoServices-only deployment. Read fallback after a native
 query failure requires `AllowRestFallbackOnGrpcFailure`.
 
 ```csharp
-var request = new QueryFeaturesRequest
+var request = new FeatureQueryRequest
 {
-    ServiceId = serviceId,
-    LayerId = layerId,
-    Where = "1=1",
-    OutFields = new[] { "*" },
+    Source = new FeatureSource { ServiceId = serviceId, LayerId = layerId },
+    Filter = "1=1",
+    OutFields = ["*"],
 };
 
-using var features = await client.QueryFeaturesAsync(request);
+var result = await client.QueryAsync(request);
 
-await foreach (var page in client.QueryFeaturesStreamAsync(request))
+await foreach (var page in client.QueryPagesAsync(request))
 {
-    using (page)
-    {
-        ProcessFeaturePage(page.RootElement);
-    }
+    ProcessFeaturePage(page);
 }
 ```
 
-Transport security enforced -- API keys and bearer tokens are never sent over HTTP
-unless `AllowInsecureTransportForDevelopment` is explicitly set.
+Transport security is enforced -- API keys and bearer tokens are never sent over plain HTTP
+unless explicitly permitted for local development.
 
-### Package scope
+### Platform Composition Scope
 
-Routing, native AR scene anchoring and the plugin host are no longer shipped
-in the field packages. Routing callers can use `Honua.Sdk.GeoServices` directly.
-See [field runtime scope](docs/guides/field-runtime-scope.md) for migration.
+This repository focuses on reusable mobile GIS runtime primitives rather than vertical
+application screens. Routing, geocoding, field form schemas, validation engines, and
+other platform-neutral server APIs compose directly from `Honua.Sdk.*` packages using
+`HonuaAuthHttpMessageHandler`. See [runtime package scope](docs/guides/field-runtime-scope.md).
 
 ### 3D Scene Metadata
 

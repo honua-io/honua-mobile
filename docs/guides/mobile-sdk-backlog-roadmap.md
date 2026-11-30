@@ -1,8 +1,13 @@
 # Mobile SDK Backlog Roadmap
 
-> Historical coverage: references to duplicate field app services and tests below
-> describe the retired implementation. See [M1 consolidation](field-sdk-consolidation.md)
-> for current SDK ownership and remaining Honua Field acceptance.
+> Platform positioning: `honua-mobile` targets **.NET 11** (`net11.0`) and
+> **.NET MAUI 11.0.10** as Honua's **reusable cross-platform mobile GIS runtime**
+> (for field collection, inspection, routing, offline viewers, 3D/AR, and
+> third-party MAUI apps), composable directly with `Honua.Sdk.*` and proved by
+> `honua-field-app` dogfooding. References below to retired duplicate field app
+> services (`apps/Honua.Mobile.FieldCollection*`) are historical; see
+> [M1 consolidation](field-sdk-consolidation.md) and
+> [runtime package scope](field-runtime-scope.md) for current ownership.
 
 
 Last reviewed: 2026-05-24.

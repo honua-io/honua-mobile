@@ -1,13 +1,27 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using Grpc.Net.Client;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Grpc;
+using Microsoft.Extensions.Options;
 
 namespace Honua.Mobile.Sdk;
 
 public sealed partial class HonuaMobileClient
 {
+    private sealed record GrpcClientHolder(HonuaGrpcClient Client, GrpcChannel? OwnedChannel) : IDisposable
+    {
+        public void Dispose()
+        {
+            Client.Dispose();
+            OwnedChannel?.Dispose();
+        }
+    }
+
+    internal bool HasOwnedPinnedGrpcChannel => _grpcClient.IsValueCreated && _grpcClient.Value.OwnedChannel is not null;
+
     internal bool CanReplayKeyedGrpcEdits =>
         _options.SupportsDurableGrpcEditReceipts &&
         _canUseGrpcEndpoint &&
@@ -39,7 +53,38 @@ public sealed partial class HonuaMobileClient
             throw new ObjectDisposedException(nameof(HonuaMobileClient));
         }
 
-        return _grpcClient.Value;
+        return _grpcClient.Value.Client;
+    }
+
+    private GrpcClientHolder CreateGrpcClientHolder()
+    {
+        var grpcOptions = BuildGrpcClientOptions();
+        if (_options.CertificatePins.Count == 0)
+        {
+            return new GrpcClientHolder(
+                new HonuaGrpcClient(Options.Create(grpcOptions)),
+                OwnedChannel: null);
+        }
+
+        var address = _options.GrpcEndpoint ?? _options.BaseUri;
+        var pinnedHandler = HonuaCertificatePinning.CreatePinnedHttpClientHandler(_options.CertificatePins);
+        var channel = GrpcChannel.ForAddress(
+            address,
+            new GrpcChannelOptions
+            {
+                HttpHandler = pinnedHandler,
+                DisposeHttpClient = true,
+            });
+        try
+        {
+            var client = new HonuaGrpcClient(channel, grpcOptions);
+            return new GrpcClientHolder(client, channel);
+        }
+        catch
+        {
+            channel.Dispose();
+            throw;
+        }
     }
 
     internal HonuaGrpcClientOptions BuildGrpcClientOptions()

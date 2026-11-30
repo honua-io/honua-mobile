@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
 using Honua.Sdk.GeoServices.FeatureServer;
@@ -12,7 +13,6 @@ using Honua.Sdk.Grpc;
 using Honua.Sdk.OgcFeatures;
 using Honua.Sdk.OgcFeatures.Exceptions;
 using Honua.Sdk.Scenes;
-using Microsoft.Extensions.Options;
 
 namespace Honua.Mobile.Sdk;
 
@@ -33,7 +33,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly TimeSpan _requestTimeout;
     private readonly ProductInfoHeaderValue _userAgent;
     private readonly bool _canUseGrpcEndpoint;
-    private readonly Lazy<HonuaGrpcClient> _grpcClient;
+    private readonly Lazy<GrpcClientHolder> _grpcClient;
     private int _disposed;
 
     /// <summary>
@@ -79,8 +79,8 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         var grpcAddress = options.GrpcEndpoint ?? options.BaseUri;
         _canUseGrpcEndpoint = grpcAddress.Scheme is "http" or "https";
 
-        _grpcClient = new Lazy<HonuaGrpcClient>(
-            () => new HonuaGrpcClient(Options.Create(BuildGrpcClientOptions())),
+        _grpcClient = new Lazy<GrpcClientHolder>(
+            CreateGrpcClientHolder,
             LazyThreadSafetyMode.ExecutionAndPublication);
 
         Scenes = new HonuaSceneClient(_sdkHttp, BuildSceneClientOptions(options));
@@ -90,6 +90,34 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     /// Scene metadata discovery client for 3D Tiles, terrain, and related render-ready endpoints.
     /// </summary>
     public IHonuaSceneClient Scenes { get; }
+
+    /// <summary>
+    /// Creates a reusable <see cref="HonuaAuthHttpMessageHandler"/> configured with this client's
+    /// authentication, transport-security, and optional SPKI certificate-pinning settings so
+    /// standalone <c>Honua.Sdk.*</c> clients (for example routing, geocoding, or custom feature
+    /// clients) and map views can compose directly with mobile auth.
+    /// </summary>
+    /// <param name="innerHandler">
+    /// Optional inner <see cref="HttpMessageHandler"/>. When omitted, a new
+    /// <see cref="HttpClientHandler"/> is created with <see cref="HonuaMobileClientOptions.CertificatePins"/>
+    /// applied when configured.
+    /// </param>
+    /// <returns>A configured <see cref="HonuaAuthHttpMessageHandler"/>.</returns>
+    public HonuaAuthHttpMessageHandler CreateAuthenticatedHttpHandler(HttpMessageHandler? innerHandler = null)
+    {
+        var handlerOptions = new HonuaAuthHttpMessageHandlerOptions
+        {
+            BaseUri = _options.BaseUri,
+            AuthTokenProvider = _authTokenProvider,
+            AccessTokenProvider = _options.AccessTokenProvider,
+            BearerToken = _options.BearerToken,
+            FallbackApiKey = _options.ApiKey,
+            AllowInsecureTransportForDevelopment = _options.AllowInsecureTransportForDevelopment,
+        };
+
+        var primary = innerHandler ?? HonuaCertificatePinning.CreatePinnedHttpClientHandler(_options.CertificatePins);
+        return new HonuaAuthHttpMessageHandler(handlerOptions, primary);
+    }
 
     /// <inheritdoc />
     public void Dispose()

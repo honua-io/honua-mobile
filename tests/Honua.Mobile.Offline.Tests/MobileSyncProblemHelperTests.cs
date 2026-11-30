@@ -19,10 +19,6 @@ public sealed class MobileSyncProblemHelperTests
 
         Assert.Equal(MobileSyncProblemCategory.Conflict, problem.Category);
         Assert.False(problem.Retryable);
-
-        // A conflict must drive the conflict-resolution path, not a fatal/retry outcome.
-        var upload = MobileSyncProblemHelper.ToUploadResult(problem);
-        Assert.Equal(UploadOutcome.Conflict, upload.Outcome);
     }
 
     [Theory]
@@ -32,8 +28,8 @@ public sealed class MobileSyncProblemHelperTests
     {
         var problem = MobileSyncProblemHelper.FromErrorCode(code, message: null);
 
+        Assert.Equal(MobileSyncProblemCategory.Transport, problem.Category);
         Assert.True(problem.Retryable);
-        Assert.Equal(UploadOutcome.RetryableFailure, MobileSyncProblemHelper.ToUploadResult(problem).Outcome);
     }
 
     [Theory]
@@ -47,7 +43,6 @@ public sealed class MobileSyncProblemHelperTests
 
         Assert.False(problem.Retryable);
         Assert.Equal(MobileSyncProblemCategory.InvalidOperation, problem.Category);
-        Assert.Equal(UploadOutcome.FatalFailure, MobileSyncProblemHelper.ToUploadResult(problem).Outcome);
     }
 
     [Fact]
@@ -67,7 +62,6 @@ public sealed class MobileSyncProblemHelperTests
 
         Assert.Equal(MobileSyncProblemCategory.Transport, problem.Category);
         Assert.True(problem.Retryable);
-        Assert.Equal(UploadOutcome.RetryableFailure, MobileSyncProblemHelper.ToUploadResult(ex).Outcome);
     }
 
     [Fact]
@@ -93,7 +87,6 @@ public sealed class MobileSyncProblemHelperTests
 
         Assert.Equal(MobileSyncProblemCategory.Transport, problem.Category);
         Assert.True(problem.Retryable);
-        Assert.Equal(UploadOutcome.RetryableFailure, MobileSyncProblemHelper.ToUploadResult(problem).Outcome);
     }
 
     [Fact]
@@ -102,7 +95,7 @@ public sealed class MobileSyncProblemHelperTests
         // 403 is a genuine authorization denial that will not succeed on a blind retry.
         var problem = MobileSyncProblemHelper.FromStatusCode(HttpStatusCode.Forbidden, message: null);
 
+        Assert.Equal(MobileSyncProblemCategory.InvalidOperation, problem.Category);
         Assert.False(problem.Retryable);
-        Assert.Equal(UploadOutcome.FatalFailure, MobileSyncProblemHelper.ToUploadResult(problem).Outcome);
     }
 }

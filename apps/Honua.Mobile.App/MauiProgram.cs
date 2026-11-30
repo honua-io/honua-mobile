@@ -30,7 +30,6 @@ public static class MauiProgram
             {
                 BaseUri = new Uri("https://api.honua.io"),
             })
-            .AddHonuaMobileFieldCollection()
 #if HONUA_NATIVE_REPLICA_SDK
             .AddHonuaNativeGeoPackageOfflineSync(
 #else

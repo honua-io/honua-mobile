@@ -59,9 +59,9 @@ The SDK follows an offline-first approach:
 
 ### Storage Technologies
 
-- **SQLite**: Local database for structured data
-- **File System**: Local storage for photos, attachments, and cached maps
-- **GeoPackage**: Standards-compliant offline geodatabase format
+- **Composable SQLCipher-capable SQLite stores**: `EncryptedDocumentOutboxStore` (application documents + CAS-leased immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON features, SQLite R-tree bbox indexing, and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued feature edits and upload acknowledgements), and `SqliteXyzTileStore` (raster basemap tiles), all sharing `OfflineSqliteConnectionFactory`
+- **`GeoPackageSyncStore` facade**: composes those stores behind `IGeoPackageSyncStore` with `gpkg_spatial_ref_sys` and `gpkg_contents` metadata tables (note: cached features are persisted as JSON payloads with R-tree bounding boxes rather than OGC WKB binary geometry tables)
+- **File System**: Local storage for photos, attachments, and downloaded map/scene packages
 
 ### SDK-backed sync registration
 
@@ -152,7 +152,7 @@ builder.Services
 
 The adapter partitions cached features and queued edits by SDK package ID and source ID, so multiple offline packages can safely include the same source without overwriting feature rows or claiming each other's pending edits.
 
-`AddHonuaGeoPackageOfflineSync(...)` remains available as lower-level mobile runtime plumbing for existing apps that already use the mobile-owned sync engine and uploader. New apps should prefer `AddHonuaSdkGeoPackageOfflineSync(...)` so portable package manifests, feature query/edit clients, journal, checkpoint, sync state, and `Honua.Sdk.Offline.OfflineSyncEngine` stay aligned with `honua-sdk-dotnet`, while this repo continues to own GeoPackage/SQLite storage, native file placement, connectivity, background scheduling, and permissions.
+`AddHonuaSdkGeoPackageOfflineSync(...)` is the canonical offline sync registration (with `AddHonuaNativeGeoPackageOfflineSync(...)` for the native gRPC replica preview). The legacy mobile-only `OfflineSyncEngine` and `AddHonuaGeoPackageOfflineSync(...)` registration were removed during pre-1.0 alpha consolidation so portable package manifests, feature query/edit clients, journal, checkpoint, sync state, and `Honua.Sdk.Offline.OfflineSyncEngine` stay aligned with `honua-sdk-dotnet`, while this repo owns encrypted SQLite storage, native file placement, connectivity, background scheduling, and permissions.
 
 ## Store raster basemap tiles for offline rendering
 
@@ -422,24 +422,18 @@ await using var orchestrator = new BackgroundSyncOrchestrator(
 await orchestrator.StartAsync();
 ```
 
-## GeoServices replica downloads
+## GeoServices and native replica downloads
 
-For apps using `DeltaDownloadEngine`, register its SDK replica client on a dedicated
-named HTTP client. The engine stores one generation per service, so new replicas
-use a replica-wide generation. Keep the app's authentication, policies, and
-lifetime configuration on the HTTP client builder.
+For offline synchronization against Honua Server, use `AddHonuaSdkGeoPackageOfflineSync`
+(for SDK-managed package pulls/pushes over gRPC or GeoServices) or
+`AddHonuaNativeGeoPackageOfflineSync` (for paged native gRPC replica snapshots and
+incremental deltas). Applications that directly call `Honua.Sdk.*` replica clients on a
+dedicated `HttpClient` can attach mobile authentication and transport security via
+`.AddHttpMessageHandler<HonuaAuthHttpMessageHandler>()` (or
+`HonuaMobileClient.CreateAuthenticatedHttpHandler(...)`).
 
-```csharp
-services.AddHttpClient("HonuaDeltaReplica", client => client.BaseAddress = serverBaseUri)
-    .AddHonuaDeltaReplicaClient();
-```
-
-Resolve `IReplicaSyncClient` from DI when constructing the engine. Apps that
-construct their own HTTP pipeline can add `DeltaReplicaRegistrationHandler` to
-the dedicated client passed to the SDK replica client.
-
-This configuration applies when creating replicas and leaves persisted replica
-IDs and generations intact.
+The legacy mobile-only `DeltaDownloadEngine`, `AddHonuaDeltaReplicaClient`, and
+`DeltaReplicaRegistrationHandler` wrappers were removed during pre-1.0 alpha consolidation.
 
 ## Sync Problems And Telemetry
 
