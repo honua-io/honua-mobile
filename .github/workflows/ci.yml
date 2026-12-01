@@ -642,11 +642,14 @@ jobs:
         run: |
           (cd src/Honua.Embed && node ./node_modules/@playwright/test/cli.js install chromium)
           python3 scripts/check-maps-package.py 0.1.0-alpha.3 "$RUNNER_TEMP/checked-maps"
+          git rev-parse HEAD > "$RUNNER_TEMP/checked-maps/mobile-build-sha.txt"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mobile-mapview-candidate
-          path: ${{ runner.temp }}/checked-maps/*.nupkg
+          path: |
+            ${{ runner.temp }}/checked-maps/*.nupkg
+            ${{ runner.temp }}/checked-maps/mobile-build-sha.txt
           if-no-files-found: error
 
   maps-windows-package:
