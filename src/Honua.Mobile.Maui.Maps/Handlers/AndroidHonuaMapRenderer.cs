@@ -19,6 +19,7 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
     private const string AssetPath = "/assets/HonuaMapAssets/";
     private const string Document = Origin + AssetPath + "map-host.html";
     private const string BridgeName = "honuaAndroid";
+    private static readonly Android.OS.Handler MainQueue = new(Android.OS.Looper.MainLooper!);
     private FrameLayout? _container;
     private NativeWebView? _webView;
     private bool _listening;
@@ -162,8 +163,14 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
                         return ErrorResponse(502, "Bad Gateway");
                     }
 
+                    var body = response.Content ?? Stream.Null;
+                    if (headers.ContainsKey("Range"))
+                    {
+                        body = new Android.Runtime.InputStreamInvoker(new RoutedRangeStream(body));
+                    }
+
                     return new WebResourceResponse(response.ContentType?.Split(';', 2)[0], null,
-                        response.StatusCode, response.ReasonPhrase, new Dictionary<string, string>(response.Headers), response.Content);
+                        response.StatusCode, response.ReasonPhrase, new Dictionary<string, string>(response.Headers), body);
                 }
                 catch
                 {
@@ -179,6 +186,27 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
             {
                 System.Diagnostics.Trace.TraceError("Android map resource request failed: {0}", error);
                 return ErrorResponse(500, "Internal Server Error");
+            }
+        }
+
+        // Chromium seeks the intercepted InputStream using the original HTTP Range before reading it.
+        // The router (or upstream proxy) already positioned and bounded the response body.
+        private sealed class RoutedRangeStream(Stream body) : Java.IO.FilterInputStream(body)
+        {
+            private bool _positioned;
+
+            // The length of the returned slice cannot be used to validate full-resource offsets.
+            public override int Available() => 0;
+
+            public override long Skip(long count)
+            {
+                if (!_positioned && count > 0)
+                {
+                    _positioned = true;
+                    return count;
+                }
+
+                return base.Skip(count);
             }
         }
 
@@ -228,13 +256,35 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
         WebViewCompat.PostWebMessage(web, payload, origin);
     }
 
-    protected override Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct) =>
-        MainThread.InvokeOnMainThreadAsync(() =>
+    protected override Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct)
+    {
+        // An inline send from the UI thread could overtake a previously enqueued background send.
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!MainQueue.Post(() =>
         {
-            ct.ThrowIfCancellationRequested();
-            ObjectDisposedException.ThrowIf(_disposed != 0 || _processGone, this);
-            Send(_webView ?? throw new InvalidOperationException("The map host is initializing."), message);
-        });
+            if (ct.IsCancellationRequested)
+            {
+                sent.TrySetCanceled(ct);
+                return;
+            }
+
+            try
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0 || _processGone, this);
+                Send(_webView ?? throw new InvalidOperationException("The map host is initializing."), message);
+                sent.TrySetResult();
+            }
+            catch (Exception error)
+            {
+                sent.TrySetException(error);
+            }
+        }))
+        {
+            sent.TrySetException(new InvalidOperationException("The Android UI thread could not enqueue the map message."));
+        }
+
+        return sent.Task;
+    }
 
     public override async ValueTask DisposeAsync()
     {

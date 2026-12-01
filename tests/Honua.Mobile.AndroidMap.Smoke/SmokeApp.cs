@@ -60,8 +60,21 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 await ready.Task.WaitAsync(ct);
                 var frame = (FrameLayout)map.Handler!.PlatformView!;
                 var web = (NativeWebView)frame.GetChildAt(0)!;
+                stage = "initial projection and rendered GeoJSON";
                 await CheckSiteAsync(map, ct);
-                stage = "native PMTiles ranges";
+                stage = "background and UI camera command order";
+                // Keep the UI queue occupied until the older background send has been enqueued.
+                var controller = ((HonuaMapViewHandler)map.Handler!).ActiveController!;
+                var enqueued = Task.Factory.StartNew(() => controller.SetCameraAsync(new HonuaCameraUpdate
+                {
+                    Center = new HonuaMapCoordinate(0, 0),
+                }, ct), ct, TaskCreationOptions.None, TaskScheduler.Default);
+                var olderSend = enqueued.WaitAsync(ct).GetAwaiter().GetResult();
+                var newerSend = controller.SetCameraAsync(new HonuaCameraUpdate { Center = Site }, ct);
+                await Task.WhenAll(olderSend, newerSend);
+                await CheckSiteAsync(map, ct);
+
+                stage = "native PMTiles and proxy ranges";
                 var fixture = Path.Combine(FileSystem.CacheDirectory, "world.pmtiles");
                 using (var package = await FileSystem.OpenAppPackageFileAsync("world.pmtiles"))
                 await using (var file = File.Create(fixture))
@@ -70,6 +83,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 }
 
                 resources.Archives.RegisterArchive("world", fixture, HonuaOfflineArchiveKind.PmTiles);
+                resources.RegisterSceneAssetProxy("range-smoke", new RangeProxy());
                 await EvaluateAsync(web, """
                     (async () => {
                         const path = '/offline/pmtiles/world';
@@ -78,6 +92,14 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                         if (!(size > 6) || r.status !== 206 || r.headers.get('Accept-Ranges') !== 'bytes' ||
                             r.headers.get('Content-Range') !== 'bytes 1-6/' + size || await r.text() !== 'MTiles')
                             throw Error('PMTiles range ' + r.status + ' ' + size);
+                        const full = new Uint8Array(await (await fetch(path)).arrayBuffer());
+                        const suffix = await fetch(path, {headers: {Range: 'bytes=-3'}});
+                        const tail = new Uint8Array(await suffix.arrayBuffer());
+                        if (suffix.status !== 206 || tail.length !== 3 ||
+                            !tail.every((b, i) => b === full[size - 3 + i])) throw Error('PMTiles suffix');
+                        const proxy = await fetch('/proxy/scene/range-smoke/scene.pmtiles', {headers: {Range: 'bytes=51-54'}});
+                        if (proxy.status !== 206 || proxy.headers.get('Content-Range') !== 'bytes 51-54/100' ||
+                            await proxy.text() !== 'tile') throw Error('Proxied range ' + proxy.status);
                         const invalid = await fetch(path, {headers: {Range: 'bytes=' + size + '-'}});
                         if (invalid.status !== 416) throw Error('Unsatisfiable range returned ' + invalid.status);
                         const anchor = document.createElement('a');
@@ -131,21 +153,54 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
         }
     }
 
+    private sealed class RangeProxy : IHonuaSceneAssetProxy
+    {
+        public Task<HttpResponseMessage> SendAsync(string relativeAssetPath, HttpMethod method, string? rangeHeader = null,
+            string? ifNoneMatchHeader = null, CancellationToken ct = default)
+        {
+            if (relativeAssetPath != "scene.pmtiles" || method != HttpMethod.Get || rangeHeader != "bytes=51-54")
+            {
+                throw new InvalidOperationException("Expected the original ranged scene request.");
+            }
+
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent("tile"u8.ToArray()),
+            };
+            response.Content.Headers.ContentRange = new(51, 54, 100);
+            return Task.FromResult(response);
+        }
+    }
+
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task CheckSiteAsync(HonuaMapView map, CancellationToken ct)
     {
+        var nextDiagnostic = DateTime.UtcNow;
         while (true)
         {
-            if (await map.CoordinateToScreenAsync(Site, ct) is { } p &&
-                Math.Abs(p.X - map.Width / 2) < 2 && Math.Abs(p.Y - map.Height / 2) < 2 &&
-                await map.ScreenToCoordinateAsync(p, ct) is { } coordinate &&
-                Math.Abs(coordinate.Latitude - Site.Latitude) < 1e-5 && Math.Abs(coordinate.Longitude - Site.Longitude) < 1e-5)
+            var point = await map.CoordinateToScreenAsync(Site, ct);
+            if (point is { } p)
             {
+                var coordinate = await map.ScreenToCoordinateAsync(p, ct);
                 var hits = await map.QueryRenderedFeaturesAsync(p, layerIds: ["survey"], ct: ct);
-                if (hits.Any(f => f.Properties.TryGetValue("name", out var name) && name.GetString() == "Survey site"))
+                if (Math.Abs(p.X - map.Width / 2) < 2 && Math.Abs(p.Y - map.Height / 2) < 2 &&
+                    coordinate is { } c && Math.Abs(c.Latitude - Site.Latitude) < 1e-5 && Math.Abs(c.Longitude - Site.Longitude) < 1e-5 &&
+                    hits.Any(f => f.Properties.TryGetValue("name", out var name) && name.GetString() == "Survey site"))
                 {
                     return;
+                }
+
+                if (DateTime.UtcNow >= nextDiagnostic)
+                {
+                    var web = (NativeWebView)((FrameLayout)map.Handler!.PlatformView!).GetChildAt(0)!;
+                    var viewport = await EvaluateAsync(web, """
+                        ({width: innerWidth, height: innerHeight, canvas: document.querySelector('canvas')?.getBoundingClientRect().toJSON(),
+                          resources: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)})
+                        """, ct);
+                    Android.Util.Log.Info("HonuaMapSmoke",
+                        $"Site projected to {p} in {map.Width}x{map.Height}, round trip {coordinate}, hits {hits.Count}, camera {map.GetCameraState()}, WebView {viewport}");
+                    nextDiagnostic = DateTime.UtcNow.AddSeconds(20);
                 }
             }
 

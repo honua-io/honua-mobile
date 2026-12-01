@@ -20,6 +20,7 @@ dotnet build "$project/Honua.Mobile.AndroidMap.Smoke.csproj" -t:SignAndroidPacka
 apk="$project/bin/$configuration/net11.0-android/$rid/io.honua.mobile.androidmapsmoke-Signed.apk"
 "${adb[@]}" install -r "$apk"
 run_id="map-$(date +%s)-$$"
+"${adb[@]}" shell dumpsys webviewupdate | sed -n '1,12p'
 "${adb[@]}" shell am start -S -W -n io.honua.mobile.androidmapsmoke/.MainActivity --es honua-run-id "$run_id"
 deadline=$((SECONDS + 150))
 while (( SECONDS < deadline )); do
@@ -29,6 +30,7 @@ while (( SECONDS < deadline )); do
         exit 0
     elif [[ "$output" == *"$run_id FAIL"* ]]; then
         echo "$output" >&2
+        "${adb[@]}" logcat -d -s chromium:I AndroidRuntime:E | tail -n 100 >&2
         exit 1
     fi
     sleep 2
