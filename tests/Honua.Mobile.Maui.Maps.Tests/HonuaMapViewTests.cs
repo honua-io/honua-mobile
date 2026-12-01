@@ -349,6 +349,45 @@ public sealed class HonuaMapViewTests
         Assert.True(replacement.IsDisposed);
     }
 
+    [Fact]
+    public async Task ChangingController_DiscardsPreviousRendererStateAndReplaysNewController()
+    {
+        var factory = new FakeRendererFactory();
+        using var provider = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        using var firstController = new HonuaMapController();
+        firstController.Annotations.DrawPoint(new HonuaMapCoordinate(21.3, -157.8), id: "first-pin");
+        using var secondController = new HonuaMapController();
+        var style = HonuaMapStyleSource.FromJson("""{"version":8,"sources":{},"layers":[]}""");
+        var view = new HonuaMapView { Controller = firstController, StyleSource = style };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = ConnectHandler(view, provider);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = Assert.Single(factory.CreatedRenderers);
+        Assert.Equal("first-pin", Assert.Single(Assert.Single(first.AnnotationDiffs).Added).Id);
+
+        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.Controller = secondController;
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(firstController.IsRendererAttached);
+        Assert.True(first.IsDisposed);
+        Assert.True(secondController.IsRendererAttached);
+        var second = Assert.IsType<FakeHonuaMapRenderer>(handler.Renderer);
+        Assert.Same(style, second.InitContext?.InitialStyle);
+        Assert.Empty(second.AnnotationDiffs);
+        Assert.Empty(second.FeatureLayerDataCalls);
+        firstController.Annotations.DrawPoint(new HonuaMapCoordinate(21.4, -157.9), id: "detached-pin");
+        await firstController.SyncAnnotationsAsync();
+        Assert.Empty(second.AnnotationDiffs);
+        HonuaMapViewHandler.MapController(handler, view);
+        Assert.Same(second, handler.Renderer);
+        Assert.Equal(2, factory.CreatedRenderers.Count);
+        ((IElementHandler)handler).DisconnectHandler();
+    }
+
     private static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
     {
         var handler = new HonuaMapViewHandler();

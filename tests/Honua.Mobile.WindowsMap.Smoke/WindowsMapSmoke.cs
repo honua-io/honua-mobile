@@ -106,6 +106,26 @@ internal static class WindowsMapSmoke
 
                 stage = "replayed style and camera";
                 await CheckSiteAsync(page.Map, ct);
+                stage = "controller replacement clears the previous map overlays";
+                var previous = ((HonuaMapViewHandler)page.Map.Handler!).ActiveController!;
+                previous.Annotations.DrawPoint(Site, id: "previous-controller-pin");
+                await previous.SyncAnnotationsAsync(ct);
+                while (!await HasAnnotationAsync(page.Map, ct))
+                {
+                    await Task.Delay(100, ct);
+                }
+
+                using var replacement = new HonuaMapController();
+                await replacement.SetCameraAsync(new HonuaCameraUpdate { Center = Site, Zoom = 13 }, ct);
+                ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                page.Map.Controller = replacement;
+                await ready.Task.WaitAsync(ct);
+                await CheckSiteAsync(page.Map, ct);
+                if (await HasAnnotationAsync(page.Map, ct))
+                {
+                    throw new InvalidOperationException("The replaced controller's annotation remained on the map.");
+                }
+
                 stage = "handler disconnect";
                 page.Map.Handler!.DisconnectHandler();
                 while (grid.Children.Count > 0)
@@ -144,6 +164,17 @@ internal static class WindowsMapSmoke
 
             await Task.Delay(150, ct);
         }
+    }
+
+    private static async Task<bool> HasAnnotationAsync(HonuaMapView map, CancellationToken ct)
+    {
+        if (await map.CoordinateToScreenAsync(Site, ct) is not { } point)
+        {
+            return false;
+        }
+
+        var hits = await map.QueryRenderedFeaturesAsync(point, ct: ct);
+        return hits.Any(feature => feature.LayerId == "honua:annotations:point");
     }
 
     private static async Task CrashRendererAsync(NativeWebView webView)

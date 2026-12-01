@@ -50,7 +50,6 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     private HonuaMapController? _activeController;
     private IHonuaMapRenderer? _renderer;
     private bool _isConnected;
-    private bool _rendererInitialized;
     private bool _initialSnapshotApplied;
     private bool _readyPending;
 
@@ -98,7 +97,6 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     protected override void DisconnectHandler(MapPlatformView platformView)
     {
         _isConnected = false;
-        _rendererInitialized = false;
         _initialSnapshotApplied = false;
         _readyPending = false;
 
@@ -147,11 +145,20 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             return;
         }
 
+        var previous = handler._activeController;
         handler.AttachController(view.Controller);
-        if (handler._rendererInitialized && handler._renderer is not null && handler._activeController is not null)
+        if (handler._activeController is not { } current || ReferenceEquals(previous, current))
         {
-            var token = handler._lifecycleCts?.Token ?? CancellationToken.None;
-            handler.ObserveBackgroundTask(handler._activeController.AttachRendererAsync(handler._renderer, token));
+            return;
+        }
+
+        var context = handler.BuildInitContext(handler.PlatformView, handler.MauiContext?.Services);
+        SyncViewPropertiesIntoController(current, ReferenceEquals(current, handler._ownedController), view, context);
+        if (handler._renderer is { } renderer)
+        {
+            // A new controller owns its entire scene. A fresh renderer also drops feature data
+            // and overlays that only existed in the previous controller's snapshot.
+            handler.ReplaceRenderer(renderer, previous);
         }
     }
 
@@ -254,19 +261,8 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void AttachController(HonuaMapController? externalController)
     {
-        var previous = _activeController;
         if (externalController is not null)
         {
-            if (ReferenceEquals(previous, externalController))
-            {
-                return;
-            }
-
-            if (previous is not null && _renderer is not null)
-            {
-                ObserveBackgroundTask(previous.DetachRendererAsync(_renderer));
-            }
-
             if (_ownedController is not null && !ReferenceEquals(_ownedController, externalController))
             {
                 _ownedController.Dispose();
@@ -277,20 +273,10 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             return;
         }
 
-        if (_ownedController is null)
-        {
-            var services = MauiContext?.Services;
-            _ownedController = new HonuaMapController(
-                featureQueryClient: services?.GetService<IHonuaFeatureQueryClient>(),
-                resourceRegistry: services?.GetService<IHonuaLocalResourceRegistry>());
-        }
-
-        if (previous is not null && !ReferenceEquals(previous, _ownedController) && _renderer is not null)
-        {
-            ObserveBackgroundTask(previous.DetachRendererAsync(_renderer));
-        }
-
-        _activeController = _ownedController;
+        var services = MauiContext?.Services;
+        _activeController = _ownedController ??= new HonuaMapController(
+            featureQueryClient: services?.GetService<IHonuaFeatureQueryClient>(),
+            resourceRegistry: services?.GetService<IHonuaLocalResourceRegistry>());
     }
 
     private HonuaMapRendererInitContext BuildInitContext(object platformView, IServiceProvider? services)
@@ -361,7 +347,6 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
                 return;
             }
 
-            _rendererInitialized = true;
             if (_activeController is not null)
             {
                 await _activeController.AttachRendererAsync(renderer, ct);
@@ -390,7 +375,6 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             }
 
             _renderer = null;
-            _rendererInitialized = false;
             _initialSnapshotApplied = false;
             _readyPending = false;
             UnsubscribeRendererEvents(renderer);
@@ -518,27 +502,31 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         if (e.Code == HonuaMapErrorCode.RendererLost && sender is IHonuaMapRenderer lost &&
             ReferenceEquals(lost, _renderer) && _lifecycleCts is not null)
         {
-            _renderer = null;
-            _rendererInitialized = false;
-            _initialSnapshotApplied = false;
-            _readyPending = false;
-            UnsubscribeRendererEvents(lost);
-            ObserveBackgroundTask(RecoverRendererAsync(lost, _lifecycleCts.Token));
+            ReplaceRenderer(lost, _activeController);
         }
         VirtualView?.NotifyMapError(e);
     }
 
-    private async Task RecoverRendererAsync(IHonuaMapRenderer lost, CancellationToken ct)
+    private void ReplaceRenderer(IHonuaMapRenderer renderer, HonuaMapController? previousController)
     {
-        if (_activeController is { } controller)
+        _renderer = null;
+        _initialSnapshotApplied = false;
+        _readyPending = false;
+        UnsubscribeRendererEvents(renderer);
+        ObserveBackgroundTask(ReplaceRendererAsync(renderer, previousController, _lifecycleCts!.Token));
+    }
+
+    private async Task ReplaceRendererAsync(IHonuaMapRenderer renderer, HonuaMapController? previousController, CancellationToken ct)
+    {
+        if (previousController is not null)
         {
-            await controller.DetachRendererAsync(lost);
+            await previousController.DetachRendererAsync(renderer);
         }
-        // WebView2 requires the callback that reported the loss to return before it is closed.
+        // WebView2 requires the callback that reported a renderer loss to return before it is closed.
         await Task.Yield();
         try
         {
-            await lost.DisposeAsync();
+            await renderer.DisposeAsync();
         }
         finally
         {

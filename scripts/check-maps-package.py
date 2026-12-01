@@ -66,9 +66,14 @@ if (controller.Camera != HonuaCameraState.Default) throw new System.Exception("U
     (consumer / "Consumer.cs").write_text(code + "\n", encoding="utf-8")
     env = dict(os.environ, NUGET_PACKAGES=str(scratch / "restored"))
     output = consumer / "output"
+    options = cross_target(windows)
+    if options:
+        # MAUI's native PRI resources require the Windows SDK's MakePri.exe.
+        # Cross-build the consumer and deploy its content without expanding those resources.
+        options.append("-p:ExpandPriResources=false")
     subprocess.run(
         ["dotnet", "build", project, "-c", "Release", "-o", output, "--disable-build-servers",
-         f"-p:RestoreConfigFile={config}", *cross_target(windows)],
+         f"-p:RestoreConfigFile={config}", *options],
         cwd=ROOT, check=True, env=env,
     )
     assets = json.loads((consumer / "obj" / "project.assets.json").read_text(encoding="utf-8-sig"))

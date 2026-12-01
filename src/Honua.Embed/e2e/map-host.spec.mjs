@@ -17,9 +17,12 @@ let server;
 test.beforeAll(async () => {
   server = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://localhost").pathname;
-    const useInstalledHost = installedHost && pathname.startsWith("/map-host/");
-    const root = useInstalledHost ? installedHost : assets;
-    const file = new URL(useInstalledHost ? pathname.slice("/map-host/".length) : "." + pathname, root);
+    if (installedHost && !pathname.startsWith("/map-host/")) {
+      response.writeHead(404).end();
+      return;
+    }
+    const root = installedHost ?? assets;
+    const file = new URL(installedHost ? pathname.slice("/map-host/".length) : "." + pathname, root);
     if (!file.href.startsWith(root.href)) {
       response.writeHead(404).end();
       return;

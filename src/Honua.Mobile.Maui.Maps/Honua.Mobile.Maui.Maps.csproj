@@ -4,6 +4,8 @@
     <TargetFrameworks>net11.0</TargetFrameworks>
     <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows')) or '$(EnableWindowsTargeting)' == 'true'">$(TargetFrameworks);net11.0-windows10.0.19041.0</TargetFrameworks>
     <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">10.0.17763.0</SupportedOSPlatformVersion>
+    <!-- The Windows app resource indexer resolves referenced PRI files using the app's RID. -->
+    <IsRidAgnostic Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">false</IsRidAgnostic>
     <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../Honua.Embed/dist/map-host</HonuaMapHostDirectory>
     <!-- The bundled CSS belongs to MapLibre. Keep it in the NuGet asset set. -->
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
