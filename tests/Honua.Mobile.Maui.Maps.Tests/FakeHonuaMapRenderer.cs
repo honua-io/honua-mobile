@@ -22,6 +22,8 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
 
     public List<HonuaMapLayerDiff> LayerDiffs { get; } = [];
 
+    public Task InteractionOptionsCompletion { get; init; } = Task.CompletedTask;
+
     public Task LayerDiffCompletion { get; set; } = Task.CompletedTask;
 
     public List<HonuaAnnotationDiff> AnnotationDiffs { get; } = [];
@@ -111,7 +113,7 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public Task SetInteractionOptionsAsync(HonuaMapInteractionOptions options, CancellationToken ct = default)
     {
         InteractionOptionsCalls.Add(options);
-        return Task.CompletedTask;
+        return InteractionOptionsCompletion;
     }
 
     public Task SetFeatureLayerDataAsync(

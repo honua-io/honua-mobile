@@ -217,10 +217,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         HonuaDeviceLocation? userLocation;
         bool showUserLocation;
         HonuaUserLocationTrackingMode trackingMode;
-        HonuaMapLayerDiff fullLayerDiff;
-        HonuaAnnotationDiff fullAnnotationDiff;
-        List<(string LayerId, Uri? VirtualUri, string? InlineGeoJson)> cachedPayloads;
-
         lock (_stateGate)
         {
             previousRenderer = _renderer;
@@ -238,17 +234,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             userLocation = _userLocation;
             showUserLocation = _showUserLocation;
             trackingMode = _trackingMode;
-
-            fullLayerDiff = new HonuaMapLayerDiff
-            {
-                Added = _layerOrder.Select(id => _layerStates[id]).ToArray(),
-                LayerOrder = _layerOrder,
-                HasOrderChanged = _layerOrder.Count > 0,
-            };
-            fullAnnotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
-            cachedPayloads = _latestLayerPayloads
-                .Select(kvp => (kvp.Key, kvp.Value.VirtualUri, kvp.Value.InlineGeoJson))
-                .ToList();
         }
 
         if (previousRenderer is not null)
@@ -268,10 +253,31 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
         await renderer.SetCameraAsync(HonuaCameraUpdate.FromState(camera), ct).ConfigureAwait(false);
 
-        if (!fullLayerDiff.IsEmpty)
+        List<(string LayerId, Uri? VirtualUri, string? InlineGeoJson)> cachedPayloads;
+        Task layers;
+        Task annotations;
+        lock (_stateGate)
         {
-            await renderer.ApplyLayerDiffAsync(fullLayerDiff, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_renderer, renderer))
+            {
+                return;
+            }
+
+            var fullLayerDiff = new HonuaMapLayerDiff
+            {
+                Added = _layerOrder.Select(id => _layerStates[id]).ToArray(),
+                LayerOrder = _layerOrder,
+                HasOrderChanged = _layerOrder.Count > 0,
+            };
+            var fullAnnotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
+            cachedPayloads = _latestLayerPayloads
+                .Select(kvp => (kvp.Key, kvp.Value.VirtualUri, kvp.Value.InlineGeoJson))
+                .ToList();
+            layers = fullLayerDiff.IsEmpty ? Task.CompletedTask : renderer.ApplyLayerDiffAsync(fullLayerDiff, ct);
+            annotations = fullAnnotationDiff.IsEmpty ? Task.CompletedTask : renderer.ApplyAnnotationDiffAsync(fullAnnotationDiff, ct);
         }
+
+        await Task.WhenAll(layers, annotations).ConfigureAwait(false);
 
         foreach (var (layerId, virtualUri, inlineGeoJson) in cachedPayloads)
         {
@@ -288,11 +294,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             }
 
             await dispatch.ConfigureAwait(false);
-        }
-
-        if (!fullAnnotationDiff.IsEmpty)
-        {
-            await renderer.ApplyAnnotationDiffAsync(fullAnnotationDiff, ct).ConfigureAwait(false);
         }
 
         await renderer.SetUserLocationAsync(userLocation, showUserLocation, trackingMode, ct).ConfigureAwait(false);

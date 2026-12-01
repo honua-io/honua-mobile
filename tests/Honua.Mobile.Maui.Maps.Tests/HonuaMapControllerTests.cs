@@ -115,6 +115,23 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
+    public async Task AttachRenderer_ReplaysTheCurrentSceneAfterPendingSetup()
+    {
+        using var controller = new HonuaMapController();
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("previous", zIndex: 1)] });
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renderer = new FakeHonuaMapRenderer { InteractionOptionsCompletion = pending.Task };
+        var attach = controller.AttachRendererAsync(renderer);
+
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("current", zIndex: 1)] });
+        pending.SetResult();
+        await attach;
+
+        Assert.Equal(["current"], renderer.LayerDiffs[^1].Added.Select(layer => layer.Id));
+        Assert.DoesNotContain(renderer.LayerDiffs.SelectMany(diff => diff.Added), layer => layer.Id == "previous");
+    }
+
+    [Fact]
     public async Task LegacyNativeMapDisplayController_WorksSeamlesslyThroughIHonuaNativeMapAdapter()
     {
         using var archiveStore = new FileSystemOfflineArchiveStore();
