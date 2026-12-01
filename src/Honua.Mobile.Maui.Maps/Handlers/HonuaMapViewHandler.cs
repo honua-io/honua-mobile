@@ -64,6 +64,11 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     private bool _readyPending;
     private readonly Queue<HonuaMapErrorEventArgs> _pendingStyleErrors = new();
 
+    static HonuaMapViewHandler()
+    {
+        Mapper.AppendToMapping(nameof(IView.Visibility), static (handler, _) => handler.UpdateLocation());
+    }
+
     /// <summary>Initializes a new <see cref="HonuaMapViewHandler"/> with default mappers.</summary>
     public HonuaMapViewHandler()
         : base(Mapper, CommandMapper)
@@ -294,9 +299,9 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void OnMapLoaded(object? sender, EventArgs args)
     {
-        OnMapUnloaded(sender, args);
-        if (sender is HonuaMapView { Window: { } window })
+        if (sender is HonuaMapView { Window: { } window } && !ReferenceEquals(window, _locationWindow))
         {
+            OnMapUnloaded(sender, args);
             _locationWindow = window;
             window.Stopped += OnWindowStopped;
             window.Resumed += OnWindowResumed;
@@ -337,7 +342,8 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void UpdateLocation()
     {
-        if (!_isConnected || _locationWindow is null || _windowStopped || VirtualView?.ShowUserLocation != true)
+        if (!_isConnected || _locationWindow is null || _windowStopped ||
+            VirtualView is not { ShowUserLocation: true, Visibility: Visibility.Visible })
         {
             StopLocation();
             return;
@@ -357,9 +363,12 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         {
             while (!token.IsCancellationRequested)
             {
-                var fix = await coordinator.AcquireCurrentLocationAsync(ct: token);
+                var fix = await coordinator.TryAcquireCurrentLocationAsync(ct: token);
                 token.ThrowIfCancellationRequested();
-                await controller.SetUserLocationAsync(fix, token);
+                if (fix is not null)
+                {
+                    await controller.SetUserLocationAsync(fix, token);
+                }
                 await Task.Delay(TimeSpan.FromSeconds(5), token);
             }
         }

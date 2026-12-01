@@ -44,6 +44,17 @@ public sealed class HonuaDeviceLocationTests
     }
 
     [Fact]
+    public async Task MissingFix_ReturnsNullForPollingAndFailsSingleFixAcquisition()
+    {
+        var coordinator = new HonuaDeviceLocationCoordinator(
+            new RecordingPermissionService(),
+            new RecordingLocationProvider { Location = null });
+
+        Assert.Null(await coordinator.TryAcquireCurrentLocationAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.AcquireCurrentLocationAsync().AsTask());
+    }
+
+    [Fact]
     public async Task StartBackgroundUpdatesAsync_RequiresBackgroundPermission()
     {
         var permissions = new RecordingPermissionService
