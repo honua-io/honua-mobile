@@ -44,6 +44,7 @@ jobs:
     timeout-minutes: 30
     env:
       HONUA_MOBILE_CLOUD_ACCEPTANCE: "1"
+      HONUA_MOBILE_ACCEPTANCE_RUN_ID: ${{ inputs.run_id }}
       HONUA_MOBILE_CLOUD_BASE_URL: ${{ inputs.base_url }}
       HONUA_MOBILE_CLOUD_SERVICE_ID: ${{ inputs.service_id }}
       HONUA_MOBILE_CLOUD_LAYER_IDS: ${{ inputs.layer_ids }}
@@ -86,10 +87,6 @@ jobs:
         run: |
           mkdir -p TestResults
           mkdir -p "${HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR}"
-
-      - name: Configure optional run id
-        if: ${{ inputs.run_id != '' }}
-        run: echo "HONUA_MOBILE_ACCEPTANCE_RUN_ID=${{ inputs.run_id }}" >> "$GITHUB_ENV"
 
       - name: Run SDK-backed offline demo harness
         run: |

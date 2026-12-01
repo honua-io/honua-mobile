@@ -94,8 +94,8 @@ HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR=/tmp/honua-mobile-acceptance-evidence \
 dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj --filter "Category=CloudAcceptance"
 ```
 
-The cloud run expects the fixture to preserve `honua_acceptance_run` and
-`status` fields on create/update and to seed `objectid = 3` as the deterministic
-delete target. If a fixture is still being brought up, set
-`HONUA_MOBILE_CLOUD_VERIFY_READBACK=0` to collect upload evidence without
-claiming final readback acceptance.
+The cloud run prepares its own update and delete targets on the inspection
+layer, identifies its rows using `globalid` and `notes`, then cleans them up.
+Leave `HONUA_MOBILE_CLOUD_VERIFY_READBACK` enabled for acceptance. Set it to
+`0` for upload-only diagnostic evidence. Setup and cleanup always query the
+fixture to verify ownership.

@@ -44,34 +44,27 @@ for acceptance edits:
 | `HONUA_MOBILE_CLOUD_ACCEPTANCE` | Yes | Set to `1` or `true` to enable the cloud acceptance path. |
 | `HONUA_MOBILE_CLOUD_BASE_URL` | Yes | Base URL for cloud Honua, for example `https://staging-api.honua.io`. |
 | `HONUA_MOBILE_CLOUD_SERVICE_ID` | Yes | FeatureServer service id for the seeded fixture. |
-| `HONUA_MOBILE_CLOUD_LAYER_IDS` | No | Comma-separated FeatureServer layer ids. Defaults to `0`; the first layer is the editable source. |
+| `HONUA_MOBILE_CLOUD_LAYER_IDS` | Yes when enabled | Comma-separated FeatureServer layer IDs. The first is the editable source. Use `68910` for the seeded inspection layer. |
 | `HONUA_MOBILE_CLOUD_API_KEY` | No | API key sent as `X-API-Key` when the fixture uses API key auth. |
 | `HONUA_MOBILE_CLOUD_BEARER_TOKEN` | No | Bearer token when the fixture uses token auth. |
-| `HONUA_MOBILE_CLOUD_VERIFY_READBACK` | No | Defaults to `true`. Set to `0`, `false`, or `no` only for bring-up runs where the fixture can accept edits but cannot yet answer readback queries. |
+| `HONUA_MOBILE_CLOUD_VERIFY_READBACK` | No | Defaults to `true`. Set to `0`, `false`, or `no` for an upload-only diagnostic. Setup and cleanup still require queries. |
 | `HONUA_MOBILE_ACCEPTANCE_PACKAGE_ID` | No | Package id recorded in queued operation payloads and evidence. Defaults to `pkg_acceptance_field_workflow`. |
-| `HONUA_MOBILE_ACCEPTANCE_RUN_ID` | No | Stable run id used in operation metadata and artifact file names. Defaults to a UTC timestamped cloud run id. |
-| `HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR` | No | Directory for evidence artifacts. Defaults to a temp directory for cloud runs. |
-| `HONUA_MOBILE_ACCEPTANCE_DATABASE_PATH` | No | GeoPackage path for the cloud run. Defaults under the evidence directory. |
+| `HONUA_MOBILE_ACCEPTANCE_RUN_ID` | No | Run label used in artifact filenames. Supply a single filename component. Defaults to a unique timestamped identifier. Use a distinct evidence directory for runs sharing a label. |
+| `HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR` | No | Directory for evidence artifacts. Each run requires a new evidence filename. Defaults to a temp directory for cloud runs. |
+| `HONUA_MOBILE_ACCEPTANCE_DATABASE_PATH` | No | New GeoPackage path for the cloud run. An existing file fails the run before contacting the service. Defaults under the evidence directory. |
 
-The fixture must support the FeatureServer replica endpoints used by
-`ReplicaSyncClient` and the `applyEdits` endpoint used by
-`HonuaApiOfflineOperationUploader`:
+The cloud harness uses the FeatureServer layer's `query` and `applyEdits`
+endpoints. Use the dedicated writable inspection layer from
+`tests/seed/mobile-offline-demo-v1.sql` (service `mobile_offline_demo`, layer
+`68910`). The client needs permission to query features and add, update, and
+delete its own records.
 
-| Endpoint | Purpose |
-| --- | --- |
-| `/rest/services/{serviceId}/FeatureServer/createReplica` | Seed the local replica cursor. |
-| `/rest/services/{serviceId}/FeatureServer/extractChanges` | Download deterministic pre-edit features into the GeoPackage cache. |
-| `/rest/services/{serviceId}/FeatureServer/synchronizeReplica` | Advance the download cursor after extraction. |
-| `/rest/services/{serviceId}/FeatureServer/{layerId}/applyEdits` | Reconcile create, update, and delete operations after reconnect. |
-| `/rest/services/{serviceId}/FeatureServer/{layerId}/query` | Read back run-tagged create/update records and deterministic delete-target state. |
-
-When readback verification is enabled, the fixture must expose:
-
-- a seeded feature with `objectid = 3` so the delete operation can prove
-  pre-sync presence and post-sync removal;
-- a writable `honua_acceptance_run` field on the editable layer;
-- a writable `status` field that preserves `created-offline` and
-  `inspection-complete` after reconnect sync.
+Each run creates two disposable rows and discovers their assigned object IDs.
+During the offline phase it queues a create, an update, and a delete. On
+reconnect it checks that the create has a new object ID and status `in_progress`,
+the original update target has status `resolved`, and the delete target is gone.
+Cleanup queries the exact run-owned `globalid` values, including after a failed
+phase. The evidence records the unique prefix for inspection.
 
 If the fixture supports attachment or media readback, capture it as additional
 manual evidence. The current automated harness records attachment/media metadata
@@ -91,15 +84,15 @@ Cloud or staging validation:
 ```bash
 export HONUA_MOBILE_CLOUD_ACCEPTANCE=1
 export HONUA_MOBILE_CLOUD_BASE_URL=https://staging-api.honua.io
-export HONUA_MOBILE_CLOUD_SERVICE_ID=assets
-export HONUA_MOBILE_CLOUD_LAYER_IDS=0
+export HONUA_MOBILE_CLOUD_SERVICE_ID=mobile_offline_demo
+export HONUA_MOBILE_CLOUD_LAYER_IDS=68910
 export HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR=/tmp/honua-mobile-acceptance-evidence
 
 dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj --filter "Category=CloudAcceptance"
 ```
 
-Use a unique `HONUA_MOBILE_ACCEPTANCE_RUN_ID` for repeated cloud runs when the
-server fixture records edit history by run id.
+Give each execution its own evidence directory or run ID so its GeoPackage and
+JSON evidence are kept separately.
 
 ## Evidence Artifacts
 

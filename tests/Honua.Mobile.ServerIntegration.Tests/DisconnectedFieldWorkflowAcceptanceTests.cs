@@ -29,7 +29,6 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
     private const string FailureCategoryEditQueue = "edit-queue";
     private const string FailureCategoryTransport = "transport";
     private const string FailureCategoryConflict = "conflict";
-    private const long DeleteTargetObjectId = 3;
     private static readonly DateTimeOffset FixedOperationTime = new(2026, 5, 4, 10, 0, 0, TimeSpan.Zero);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -52,9 +51,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             server.BaseUri,
             Path.Combine(_rootDirectory, "evidence"));
 
+        using var http = new HttpClient();
+        using var client = CreateMobileClient(http, config);
         var result = await RunHarnessAsync(
             config,
-            createFeatureClient: () => CreateFeatureClient(config),
+            new HonuaMobileSdkFeatureClient(client),
             verifyPreSyncCloudStateAsync: evidence =>
             {
                 Assert.DoesNotContain(server.Requests, request =>
@@ -78,7 +79,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 Assert.Contains(applyEdits, body => body.Contains("adds=", StringComparison.OrdinalIgnoreCase) &&
                                                      body.Contains("Offline Pump Acceptance", StringComparison.Ordinal));
                 Assert.Contains(applyEdits, body => body.Contains("updates=", StringComparison.OrdinalIgnoreCase) &&
-                                                     body.Contains("inspection-complete", StringComparison.Ordinal));
+                                                     body.Contains("resolved", StringComparison.Ordinal));
                 Assert.Contains(applyEdits, body => body.Contains("deletes=", StringComparison.OrdinalIgnoreCase) &&
                                                      body.Contains("3", StringComparison.Ordinal));
                 evidence.FinalState.CloudVerification = "loopback applyEdits observed for create/update/delete";
@@ -141,9 +142,74 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             return;
         }
 
+        await RunCloudHarnessAsync(config);
+    }
+
+    [Fact]
+    public async Task CloudHarness_RejectsAnExistingDatabaseBeforeContactingTheFixture()
+    {
+        await using var server = await HonuaIntegrationServer.StartAsync();
+        var config = AcceptanceHarnessConfiguration.Loopback(server.BaseUri, _rootDirectory);
+        await File.WriteAllTextAsync(config.DatabasePath, "existing database");
+
+        await Assert.ThrowsAsync<IOException>(() => RunCloudHarnessAsync(config));
+
+        Assert.Empty(server.Requests);
+        Assert.Equal("existing database", await File.ReadAllTextAsync(config.DatabasePath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloudHarness_RejectsEvidenceCollisionsBeforeContactingTheFixture(bool useEvidenceAsDatabase)
+    {
+        await using var server = await HonuaIntegrationServer.StartAsync();
+        var config = AcceptanceHarnessConfiguration.Loopback(server.BaseUri, _rootDirectory);
+        var evidencePath = Path.Combine(_rootDirectory, $"{config.RunId}.evidence.json");
+        if (useEvidenceAsDatabase)
+        {
+            config = config with { DatabasePath = evidencePath };
+        }
+        else
+        {
+            await File.WriteAllTextAsync(evidencePath, "first run evidence");
+        }
+
+        await Assert.ThrowsAsync<IOException>(() => RunCloudHarnessAsync(config));
+
+        Assert.Empty(server.Requests);
+        Assert.False(File.Exists(config.DatabasePath));
+        if (!useEvidenceAsDatabase)
+        {
+            Assert.Equal("first run evidence", await File.ReadAllTextAsync(evidencePath));
+        }
+    }
+
+    [Theory]
+    [InlineData("../unrelated")]
+    [InlineData("nested/report")]
+    [InlineData("nested\\report")]
+    [InlineData("label\nmore")]
+    public void CloudHarness_RejectsRunIdsThatAreNotPortableFileNames(string label)
+    {
+        Assert.Throws<InvalidOperationException>(() => AcceptanceHarnessConfiguration.CloudRunId(label));
+    }
+
+    [Fact]
+    public void CloudHarness_UsesUniqueDefaultsForMissingRunIdsAndPreservesLabels()
+    {
+        Assert.NotEqual(AcceptanceHarnessConfiguration.CloudRunId(null), AcceptanceHarnessConfiguration.CloudRunId(""));
+        Assert.Equal("Field run 1", AcceptanceHarnessConfiguration.CloudRunId("Field run 1"));
+    }
+
+    internal static async Task RunCloudHarnessAsync(AcceptanceHarnessConfiguration config)
+    {
+        using var http = new HttpClient();
+        using var client = CreateMobileClient(http, config);
+        var fixture = new CloudFixtureRows(client, config);
         var result = await RunHarnessAsync(
             config,
-            createFeatureClient: () => CreateFeatureClient(config),
+            new HonuaMobileSdkFeatureClient(client),
             verifyPreSyncCloudStateAsync: async evidence =>
             {
                 if (!config.VerifyCloudReadback)
@@ -153,11 +219,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                     return;
                 }
 
-                var preSync = await QueryCloudReadbackAsync(config);
+                var preSync = await fixture.ReadbackAsync(afterReconnect: false);
                 evidence.FinalState.RunTaggedFeatureCountBeforeReconnect = preSync.RunTaggedFeatureCount;
                 evidence.FinalState.DeleteTargetPresentBeforeReconnect = preSync.DeleteTargetPresent;
                 evidence.FinalState.PreSyncCloudVerification =
-                    "cloud fixture has no run-tagged edits before reconnect and includes the deterministic delete target";
+                    "cloud fixture has no run-tagged edits before reconnect and includes the run-owned delete target";
 
                 Assert.Equal(0, preSync.RunTaggedFeatureCount);
                 Assert.True(preSync.DeleteTargetPresent);
@@ -171,17 +237,16 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                     return;
                 }
 
-                var postSync = await QueryCloudReadbackAsync(config);
+                var postSync = await fixture.ReadbackAsync(afterReconnect: true);
                 evidence.FinalState.RunTaggedFeatureCount = postSync.RunTaggedFeatureCount;
                 evidence.FinalState.DeleteTargetPresent = postSync.DeleteTargetPresent;
                 evidence.FinalState.CloudVerification =
-                    "cloud readback found run-tagged create/update edits and confirmed deterministic delete target removal";
+                    "cloud readback found run-tagged create/update edits and confirmed run-owned delete target removal";
 
-                Assert.True(postSync.RunTaggedFeatureCount >= 2, $"Expected at least two run-tagged create/update records, got {postSync.RunTaggedFeatureCount}.");
-                Assert.Contains("created-offline", postSync.Statuses);
-                Assert.Contains("inspection-complete", postSync.Statuses);
+                Assert.Equal(2, postSync.RunTaggedFeatureCount);
                 Assert.False(postSync.DeleteTargetPresent);
-            });
+            },
+            fixture);
 
         Assert.Equal("passed", result.Evidence.Status);
         Assert.True(File.Exists(result.EvidencePath));
@@ -525,52 +590,19 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
     }
 
     [Fact]
-    public void CloudReadbackParser_ExtractsRunTaggedStatusesAndDeleteTargetPresence()
+    public void CloudReadback_RejectsReplacementOfOriginalUpdateRow()
     {
-        var runTaggedFeatures = new FeatureQueryResult
+        var rows = new AcceptanceRows("run-1", 1, 3);
+        FeatureRecord Record(string role, string status, long id) => new()
         {
-            Features =
-            [
-                new FeatureRecord
-                {
-                    Attributes = new Dictionary<string, JsonElement>
-                    {
-                        ["objectid"] = JsonSerializer.SerializeToElement(9001),
-                        ["status"] = JsonSerializer.SerializeToElement("created-offline"),
-                        ["honua_acceptance_run"] = JsonSerializer.SerializeToElement("run-1"),
-                    },
-                },
-                new FeatureRecord
-                {
-                    Attributes = new Dictionary<string, JsonElement>
-                    {
-                        ["objectid"] = JsonSerializer.SerializeToElement(1),
-                        ["status"] = JsonSerializer.SerializeToElement("inspection-complete"),
-                        ["honua_acceptance_run"] = JsonSerializer.SerializeToElement("run-1"),
-                    },
-                },
-            ],
+            Attributes = rows.Feature(role, status, rows.ResultMarker, id).Attributes,
         };
-        var deleteTarget = new FeatureQueryResult
+        var records = new FeatureQueryResult
         {
-            Features =
-            [
-                new FeatureRecord
-                {
-                    Attributes = new Dictionary<string, JsonElement>
-                    {
-                        ["objectid"] = JsonSerializer.SerializeToElement(3),
-                        ["status"] = JsonSerializer.SerializeToElement("seeded"),
-                    },
-                },
-            ],
+            Features = [Record("create", "in_progress", 4), Record("update", "resolved", 5)],
         };
 
-        var readback = CloudReadback.FromQueryResults(runTaggedFeatures, deleteTarget);
-
-        Assert.Equal(2, readback.RunTaggedFeatureCount);
-        Assert.Equal(["created-offline", "inspection-complete"], readback.Statuses);
-        Assert.True(readback.DeleteTargetPresent);
+        Assert.Throws<Xunit.Sdk.EqualException>(() => rows.VerifyReadback(records, afterReconnect: true));
     }
 
     public void Dispose()
@@ -583,9 +615,10 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
     private static async Task<AcceptanceHarnessResult> RunHarnessAsync(
         AcceptanceHarnessConfiguration config,
-        Func<HonuaMobileSdkFeatureClient> createFeatureClient,
+        HonuaMobileSdkFeatureClient featureClient,
         Func<DisconnectedFieldWorkflowEvidence, Task> verifyPreSyncCloudStateAsync,
-        Func<DisconnectedFieldWorkflowEvidence, Task> verifyPostSyncCloudStateAsync)
+        Func<DisconnectedFieldWorkflowEvidence, Task> verifyPostSyncCloudStateAsync,
+        CloudFixtureRows? fixture = null)
     {
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
@@ -594,14 +627,31 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
         var manifest = CreateManifest(config);
 
-        var plan = AcceptanceWorkflowPlan.Create(config);
-        var evidence = DisconnectedFieldWorkflowEvidence.Started(config, plan);
+        var evidence = DisconnectedFieldWorkflowEvidence.Started(config);
+        var evidencePath = EvidencePath(evidence);
+        if (fixture is not null && string.Equals(Path.GetFullPath(config.DatabasePath), Path.GetFullPath(evidencePath),
+            OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException("The evidence and GeoPackage must have distinct paths.");
+        }
+        Directory.CreateDirectory(evidence.ArtifactDirectory);
+        await using var evidenceStream = File.Open(evidencePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 
         try
         {
+            if (fixture is not null)
+            {
+                await RunPhaseAsync(evidence, "cloud-fixture-prepare", async phase =>
+                {
+                    phase.Details["owner"] = fixture.Rows.Prefix;
+                    await fixture.PrepareAsync();
+                });
+            }
+
+            var plan = AcceptanceWorkflowPlan.Create(config, fixture?.Rows);
+            evidence.RecordPlan(plan);
             await RunPhaseAsync(evidence, "online-download", async phase =>
             {
-                var featureClient = createFeatureClient();
                 var engine = new SdkOfflineSyncEngine(
                     featureClient,
                     featureClient,
@@ -618,6 +668,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 var result = await engine.PullAsync(manifest);
                 phase.Details["pullFailures"] = result.Failures.Count.ToString();
                 phase.Details["packageId"] = config.PackageId;
+                Assert.Empty(result.Failures);
             });
 
             await RunPhaseAsync(evidence, "offline-edit", async phase =>
@@ -641,7 +692,6 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             await RunPhaseAsync(evidence, "reconnect-sync", async phase =>
             {
-                var featureClient = createFeatureClient();
                 var engine = new SdkOfflineSyncEngine(
                     featureClient,
                     featureClient,
@@ -691,17 +741,34 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             });
 
             evidence.Status = "passed";
-            evidence.CompletedAtUtc = DateTimeOffset.UtcNow;
-            var evidencePath = await WriteEvidenceAsync(evidence);
-            return new AcceptanceHarnessResult(evidence, evidencePath);
         }
         catch
         {
             evidence.Status = "failed";
-            evidence.CompletedAtUtc = DateTimeOffset.UtcNow;
-            await WriteEvidenceAsync(evidence);
             throw;
         }
+        finally
+        {
+            try
+            {
+                if (fixture?.SetupAttempted == true)
+                {
+                    await RunPhaseAsync(evidence, "cloud-fixture-cleanup", _ => fixture.CleanupAsync());
+                }
+            }
+            catch
+            {
+                evidence.Status = "failed";
+                throw;
+            }
+            finally
+            {
+                evidence.CompletedAtUtc = DateTimeOffset.UtcNow;
+                await JsonSerializer.SerializeAsync(evidenceStream, evidence, JsonOptions);
+            }
+        }
+
+        return new AcceptanceHarnessResult(evidence, evidencePath);
     }
 
     private static async Task RunPhaseAsync(
@@ -987,28 +1054,17 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 .ToArray(),
         };
 
-    private static HonuaMobileSdkFeatureClient CreateFeatureClient(AcceptanceHarnessConfiguration config)
-    {
-        var options = new HonuaMobileClientOptions
-        {
-            BaseUri = config.BaseUri,
-            ApiKey = config.ApiKey,
-            BearerToken = config.BearerToken,
-            AllowInsecureTransportForDevelopment = config.BaseUri.Scheme == Uri.UriSchemeHttp,
-            PreferGrpcForFeatureQueries = false,
-            PreferGrpcForFeatureEdits = false,
-        };
-
-        return new HonuaMobileSdkFeatureClient(new HonuaMobileClient(new HttpClient(), options));
-    }
-
     private static async Task<string> WriteEvidenceAsync(DisconnectedFieldWorkflowEvidence evidence)
     {
         Directory.CreateDirectory(evidence.ArtifactDirectory);
-        var path = Path.Combine(evidence.ArtifactDirectory, $"{evidence.RunId}.evidence.json");
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(evidence, JsonOptions));
+        var path = EvidencePath(evidence);
+        await using var stream = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await JsonSerializer.SerializeAsync(stream, evidence, JsonOptions);
         return path;
     }
+
+    private static string EvidencePath(DisconnectedFieldWorkflowEvidence evidence)
+        => Path.Combine(evidence.ArtifactDirectory, $"{evidence.RunId}.evidence.json");
 
     private sealed record AcceptanceHarnessResult(
         DisconnectedFieldWorkflowEvidence Evidence,
@@ -1025,8 +1081,9 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         public IReadOnlyList<PlannedAcceptanceOperation> SyncableOperations
             => Operations.Where(operation => operation.IsSyncable).ToArray();
 
-        public static AcceptanceWorkflowPlan Create(AcceptanceHarnessConfiguration config)
+        public static AcceptanceWorkflowPlan Create(AcceptanceHarnessConfiguration config, AcceptanceRows? rows = null)
         {
+            rows ??= new AcceptanceRows("loopback", 1, 3);
             var layerId = config.LayerIds[0];
             var sourceId = layerId.ToString();
             var mediaOperation = new PlannedAcceptanceOperation
@@ -1034,7 +1091,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 OperationId = "op-acceptance-media-001",
                 Kind = "attachment-metadata",
                 SourceId = sourceId,
-                TargetId = "objectid:9001",
+                TargetId = $"globalid:{rows.Prefix}-create",
                 Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["fileName"] = "offline-pump-photo.jpg",
@@ -1045,37 +1102,8 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 },
             };
 
-            var createFeature = JsonSerializer.SerializeToElement(new
-            {
-                attributes = new
-                {
-                    objectid = 9001,
-                    name = "Offline Pump Acceptance",
-                    status = "created-offline",
-                    honua_acceptance_run = config.RunId,
-                    media_operation_id = mediaOperation.OperationId,
-                },
-                geometry = new
-                {
-                    x = -157.8,
-                    y = 21.3,
-                },
-            }, JsonOptions);
-            var updateFeature = JsonSerializer.SerializeToElement(new
-            {
-                attributes = new
-                {
-                    objectid = 1,
-                    name = "Pump Station",
-                    status = "inspection-complete",
-                    honua_acceptance_run = config.RunId,
-                },
-                geometry = new
-                {
-                    x = -157.8001,
-                    y = 21.3001,
-                },
-            }, JsonOptions);
+            var createFeature = rows.Feature("create", "in_progress", rows.ResultMarker);
+            var updateFeature = rows.Feature("update", "resolved", rows.ResultMarker, rows.UpdateId);
 
             var createOperation = CreateFeatureOperation(
                 config,
@@ -1084,7 +1112,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 OfflineOperationType.Add,
                 layerId,
                 priority: 1,
-                feature: createFeature,
+                feature: JsonSerializer.SerializeToElement(new { createFeature.Attributes, createFeature.Geometry }, JsonOptions),
                 extraMetadata: new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["mediaOperationId"] = mediaOperation.OperationId,
@@ -1099,7 +1127,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 OfflineOperationType.Update,
                 layerId,
                 priority: 2,
-                feature: updateFeature);
+                feature: JsonSerializer.SerializeToElement(new { updateFeature.Attributes, updateFeature.Geometry }, JsonOptions));
             var deleteOperation = CreateFeatureOperation(
                 config,
                 "op-acceptance-delete-001",
@@ -1107,7 +1135,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 OfflineOperationType.Delete,
                 layerId,
                 priority: 3,
-                deleteObjectIds: [DeleteTargetObjectId]);
+                deleteObjectIds: [rows.DeleteId]);
 
             return new AcceptanceWorkflowPlan
             {
@@ -1121,11 +1149,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                         Kind = "feature-create",
                         OperationType = createOperation.OperationType,
                         SourceId = sourceId,
-                        TargetId = "objectid:9001",
+                        TargetId = $"globalid:{rows.Prefix}-create",
                         SyncOperation = createOperation,
                         Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
                         {
-                            ["status"] = "created-offline",
+                            ["status"] = "in_progress",
                             ["mediaOperationId"] = mediaOperation.OperationId,
                         },
                     },
@@ -1135,11 +1163,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                         Kind = "feature-update",
                         OperationType = updateOperation.OperationType,
                         SourceId = sourceId,
-                        TargetId = "objectid:1",
+                        TargetId = $"objectid:{rows.UpdateId}",
                         SyncOperation = updateOperation,
                         Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
                         {
-                            ["status"] = "inspection-complete",
+                            ["status"] = "resolved",
                         },
                     },
                     new PlannedAcceptanceOperation
@@ -1148,11 +1176,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                         Kind = "feature-delete",
                         OperationType = deleteOperation.OperationType,
                         SourceId = sourceId,
-                        TargetId = "objectid:3",
+                        TargetId = $"objectid:{rows.DeleteId}",
                         SyncOperation = deleteOperation,
                         Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
                         {
-                            ["deleteObjectIds"] = "3",
+                            ["deleteObjectIds"] = rows.DeleteId.ToString(CultureInfo.InvariantCulture),
                         },
                     },
                     mediaOperation,
@@ -1417,7 +1445,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             });
     }
 
-    private sealed class AcceptanceHarnessConfiguration
+    internal sealed record AcceptanceHarnessConfiguration
     {
         public required Uri BaseUri { get; init; }
 
@@ -1466,11 +1494,10 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             var baseUrl = RequireEnvironment("HONUA_MOBILE_CLOUD_BASE_URL");
             var serviceId = RequireEnvironment("HONUA_MOBILE_CLOUD_SERVICE_ID");
-            var layerIds = ParseLayerIds(Environment.GetEnvironmentVariable("HONUA_MOBILE_CLOUD_LAYER_IDS") ?? "0");
+            var layerIds = ParseLayerIds(RequireEnvironment("HONUA_MOBILE_CLOUD_LAYER_IDS"));
             var artifactDirectory = Environment.GetEnvironmentVariable("HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR")
                 ?? Path.Combine(Path.GetTempPath(), "honua-mobile-acceptance-evidence");
-            var runId = Environment.GetEnvironmentVariable("HONUA_MOBILE_ACCEPTANCE_RUN_ID")
-                ?? $"cloud-disconnected-field-workflow-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}";
+            var runId = CloudRunId(Environment.GetEnvironmentVariable("HONUA_MOBILE_ACCEPTANCE_RUN_ID"));
 
             return new AcceptanceHarnessConfiguration
             {
@@ -1486,6 +1513,21 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 BearerToken = Environment.GetEnvironmentVariable("HONUA_MOBILE_CLOUD_BEARER_TOKEN"),
                 VerifyCloudReadback = ReadBoolean(Environment.GetEnvironmentVariable("HONUA_MOBILE_CLOUD_VERIFY_READBACK"), defaultValue: true),
             };
+        }
+
+        public static string CloudRunId(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return $"cloud-disconnected-field-workflow-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}";
+            }
+
+            if (value is "." or ".." || value.Any(c => char.IsControl(c) || "/\\<>:\"|?*".Contains(c)))
+            {
+                throw new InvalidOperationException("HONUA_MOBILE_ACCEPTANCE_RUN_ID must be a portable filename component.");
+            }
+
+            return value;
         }
 
         private static string RequireEnvironment(string name)
@@ -1568,7 +1610,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         public IReadOnlyDictionary<string, string> FailureCategories { get; init; } =
             DisconnectedFieldWorkflowAcceptanceTests.FailureCategories();
 
-        public static DisconnectedFieldWorkflowEvidence Started(AcceptanceHarnessConfiguration config, AcceptanceWorkflowPlan plan)
+        public static DisconnectedFieldWorkflowEvidence Started(AcceptanceHarnessConfiguration config, AcceptanceWorkflowPlan? plan = null)
         {
             var evidence = new DisconnectedFieldWorkflowEvidence
             {
@@ -1580,11 +1622,19 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 ServiceId = config.ServiceId,
                 SourceIds = config.SourceIds.ToList(),
             };
-            evidence.OperationIds.AddRange(plan.Operations.Select(operation => operation.OperationId));
-            evidence.PlannedOperations.AddRange(plan.Operations.Select(operation => operation.ToEvidence()));
-            evidence.ScenarioCoverage.AddRange(plan.ScenarioCoverage);
+            if (plan is not null)
+            {
+                evidence.RecordPlan(plan);
+            }
             evidence.FinalState.GeoPackagePath = config.DatabasePath;
             return evidence;
+        }
+
+        public void RecordPlan(AcceptanceWorkflowPlan plan)
+        {
+            OperationIds.AddRange(plan.Operations.Select(operation => operation.OperationId));
+            PlannedOperations.AddRange(plan.Operations.Select(operation => operation.ToEvidence()));
+            ScenarioCoverage.AddRange(plan.ScenarioCoverage);
         }
 
         public static DisconnectedFieldWorkflowEvidence Skipped(string artifactDirectory, string reason)
@@ -1690,72 +1740,150 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         public string? CloudVerification { get; set; }
     }
 
-    private static async Task<CloudReadback> QueryCloudReadbackAsync(AcceptanceHarnessConfiguration config)
+    internal sealed record AcceptanceRows(string Prefix, long UpdateId, long DeleteId)
     {
-        using var client = CreateReadbackClient(config);
-        var layerId = config.LayerIds[0];
-        var escapedRunId = config.RunId.Replace("'", "''", StringComparison.Ordinal);
+        public string ResultMarker => $"{Prefix}-result";
 
-        var runTagged = await client.QueryAsync(new FeatureQueryRequest
-        {
-            Source = new FeatureSource { ServiceId = config.ServiceId, LayerId = layerId },
-            Filter = $"honua_acceptance_run = '{escapedRunId}'",
-            OutFields = ["objectid", "status", "honua_acceptance_run"],
-            ReturnGeometry = false,
-            Limit = 10,
-        });
-        var deleteTarget = await client.QueryAsync(new FeatureQueryRequest
-        {
-            Source = new FeatureSource { ServiceId = config.ServiceId, LayerId = layerId },
-            ObjectIds = [DeleteTargetObjectId],
-            OutFields = ["objectid", "status"],
-            ReturnGeometry = false,
-            Limit = 1,
-        });
+        public string GlobalId(string role) => $"{Prefix}-{role}";
 
-        return CloudReadback.FromQueryResults(runTagged, deleteTarget);
+        public long VerifyFeature(FeatureQueryResult records, string role, string status, string marker)
+        {
+            var feature = Assert.Single(records.Features, f => f.Attributes["globalid"].GetString() == GlobalId(role));
+            Assert.Equal(status, feature.Attributes["status"].GetString());
+            Assert.Equal(marker, feature.Attributes["notes"].GetString());
+            return feature.Attributes["objectid"].GetInt64();
+        }
+
+        public void VerifyReadback(FeatureQueryResult records, bool afterReconnect)
+        {
+            Assert.Equal(2, records.Features.Count);
+            if (afterReconnect)
+            {
+                Assert.Equal(UpdateId, VerifyFeature(records, "update", "resolved", ResultMarker));
+                var createdId = VerifyFeature(records, "create", "in_progress", ResultMarker);
+                Assert.NotEqual(UpdateId, createdId);
+                Assert.NotEqual(DeleteId, createdId);
+            }
+            else
+            {
+                Assert.Equal(UpdateId, VerifyFeature(records, "update", "open", Prefix));
+                Assert.Equal(DeleteId, VerifyFeature(records, "delete", "open", Prefix));
+            }
+        }
+
+        public FeatureEditFeature Feature(string role, string status, string marker, long? objectId = null)
+        {
+            var attributes = new Dictionary<string, JsonElement>
+            {
+                ["globalid"] = JsonSerializer.SerializeToElement(GlobalId(role)),
+                ["site_name"] = JsonSerializer.SerializeToElement("Offline Pump Acceptance"),
+                ["status"] = JsonSerializer.SerializeToElement(status),
+                ["priority"] = JsonSerializer.SerializeToElement("normal"),
+                ["inspection_date"] = JsonSerializer.SerializeToElement(FixedOperationTime),
+                ["sync_version"] = JsonSerializer.SerializeToElement(1),
+                ["offline_action"] = JsonSerializer.SerializeToElement(role),
+                ["notes"] = JsonSerializer.SerializeToElement(marker),
+            };
+            if (objectId.HasValue)
+            {
+                attributes["objectid"] = JsonSerializer.SerializeToElement(objectId.Value);
+            }
+
+            return new FeatureEditFeature
+            {
+                Attributes = attributes,
+                Geometry = JsonSerializer.SerializeToElement(new { x = -158.01, y = 21.31, spatialReference = new { wkid = 4326 } }),
+            };
+        }
     }
 
-    private static HonuaMobileClient CreateReadbackClient(AcceptanceHarnessConfiguration config)
+    internal sealed class CloudFixtureRows(HonuaMobileClient client, AcceptanceHarnessConfiguration config)
+    {
+        private readonly FeatureSource _source = new() { ServiceId = config.ServiceId, LayerId = config.LayerIds[0] };
+        public AcceptanceRows Rows { get; private set; } = new($"acceptance-{Guid.NewGuid():N}", 0, 0);
+        public bool SetupAttempted { get; private set; }
+
+        public async Task PrepareAsync()
+        {
+            // A reused GeoPackage can contain pending operations from another run.
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(config.DatabasePath))!);
+            File.Open(config.DatabasePath, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
+            Assert.Empty((await QueryOwnedAsync()).Features);
+            SetupAttempted = true;
+            var result = await client.ApplyEditsAsync(new FeatureEditRequest
+            {
+                Source = _source,
+                Adds = [Rows.Feature("update", "open", Rows.Prefix), Rows.Feature("delete", "open", Rows.Prefix)],
+                ForceWrite = true,
+            });
+            Assert.True(result.Succeeded, JsonSerializer.Serialize(result, JsonOptions));
+            Assert.Equal(2, result.AddResults.Count);
+            var owned = await QueryOwnedAsync();
+            Assert.Equal(2, owned.Features.Count);
+            Rows = Rows with
+            {
+                UpdateId = Rows.VerifyFeature(owned, "update", "open", Rows.Prefix),
+                DeleteId = Rows.VerifyFeature(owned, "delete", "open", Rows.Prefix),
+            };
+            Assert.NotEqual(Rows.UpdateId, Rows.DeleteId);
+        }
+
+        public async Task<(int RunTaggedFeatureCount, bool DeleteTargetPresent)> ReadbackAsync(bool afterReconnect)
+        {
+            var owned = await QueryOwnedAsync();
+            Rows.VerifyReadback(owned, afterReconnect);
+            var deleteTarget = await client.QueryAsync(new FeatureQueryRequest
+            {
+                Source = _source,
+                ObjectIds = [Rows.DeleteId],
+                OutFields = ["objectid"],
+                ReturnGeometry = false,
+            });
+            return (owned.Features.Count(f => f.Attributes["notes"].GetString() == Rows.ResultMarker),
+                deleteTarget.Features.Count > 0);
+        }
+
+        public async Task CleanupAsync()
+        {
+            var owned = await QueryOwnedAsync();
+            var ids = owned.Features.Select(f => f.Attributes["objectid"].GetInt64()).ToArray();
+            if (ids.Length > 0)
+            {
+                var result = await client.ApplyEditsAsync(new FeatureEditRequest { Source = _source, DeleteObjectIds = ids, ForceWrite = true });
+                Assert.True(result.Succeeded, JsonSerializer.Serialize(result, JsonOptions));
+                Assert.Equal(ids.Length, result.DeleteResults.Count);
+                Assert.Empty((await QueryOwnedAsync()).Features);
+            }
+        }
+
+        private async Task<FeatureQueryResult> QueryOwnedAsync()
+        {
+            var globalIds = new[] { Rows.GlobalId("update"), Rows.GlobalId("delete"), Rows.GlobalId("create") };
+            var owned = await client.QueryAsync(new FeatureQueryRequest
+            {
+                Source = _source,
+                Filter = $"globalid IN ('{string.Join("','", globalIds)}')",
+                OutFields = ["objectid", "globalid", "status", "notes"],
+                ReturnGeometry = false,
+                Limit = 10,
+            });
+            Assert.All(owned.Features, f => Assert.Contains(f.Attributes["globalid"].GetString(), globalIds));
+            return owned;
+        }
+    }
+
+    private static HonuaMobileClient CreateMobileClient(HttpClient http, AcceptanceHarnessConfiguration config)
     {
         return new HonuaMobileClient(
-            new HttpClient(),
+            http,
             new HonuaMobileClientOptions
             {
                 BaseUri = config.BaseUri,
                 ApiKey = config.ApiKey,
                 BearerToken = config.BearerToken,
-                AllowInsecureTransportForDevelopment = config.BaseUri.Scheme == Uri.UriSchemeHttp,
+                AllowInsecureTransportForDevelopment = config.BaseUri.IsLoopback && config.BaseUri.Scheme == Uri.UriSchemeHttp,
                 PreferGrpcForFeatureQueries = false,
                 PreferGrpcForFeatureEdits = false,
             });
-    }
-
-    private sealed record CloudReadback(
-        int RunTaggedFeatureCount,
-        IReadOnlyList<string> Statuses,
-        bool DeleteTargetPresent)
-    {
-        public static CloudReadback FromQueryResults(FeatureQueryResult runTaggedFeatures, FeatureQueryResult deleteTarget)
-            => new(
-                runTaggedFeatures.Features.Count,
-                ReadFeatureStatuses(runTaggedFeatures),
-                deleteTarget.Features.Count > 0);
-
-        private static string[] ReadFeatureStatuses(FeatureQueryResult result)
-        {
-            var statuses = new List<string>();
-            foreach (var feature in result.Features)
-            {
-                if (feature.Attributes.TryGetValue("status", out var status) &&
-                    status.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(status.GetString()))
-                {
-                    statuses.Add(status.GetString()!);
-                }
-            }
-
-            return statuses.ToArray();
-        }
     }
 }

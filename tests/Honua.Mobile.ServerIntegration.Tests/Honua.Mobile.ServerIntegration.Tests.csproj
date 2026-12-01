@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="../seed/mobile-offline-demo-v1.sql" Link="seed/mobile-offline-demo-v1.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

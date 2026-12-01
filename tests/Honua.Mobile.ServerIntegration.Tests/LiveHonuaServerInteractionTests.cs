@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Maui;
@@ -39,6 +40,88 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         _server = server;
         _rootDirectory = Path.Combine(Path.GetTempPath(), $"honua-live-server-integration-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_rootDirectory);
+    }
+
+    [SkippableFact]
+    public async Task LiveImage_DisconnectedAcceptance_UsesAndCleansRunOwnedFeatures()
+    {
+        RequireSeededInspectionLayer();
+        using var client = CreateMobileClient(preferGrpc: false);
+        var anchors = new FeatureQueryRequest
+        {
+            Source = FeatureSource(),
+            ObjectIds = [6891001, 6891002, 6891003],
+            OutFields = ["objectid", "globalid", "status", "notes"],
+            ReturnGeometry = false,
+        };
+        var before = await client.QueryAsync(anchors);
+        Assert.Equal(3, before.Features.Count);
+
+        async Task RunAsync(string attempt)
+        {
+            var directory = Path.Combine(_rootDirectory, attempt);
+            await DisconnectedFieldWorkflowAcceptanceTests.RunCloudHarnessAsync(new()
+            {
+                BaseUri = _server.BaseUri,
+                ServiceId = _server.Options.ServiceId,
+                LayerIds = [_server.Options.LayerId],
+                PackageId = "live-disconnected-acceptance",
+                RunId = "same-label",
+                DatabasePath = Path.Combine(directory, "acceptance.gpkg"),
+                ArtifactDirectory = directory,
+                ApiKey = _server.Options.ApiKey,
+            });
+        }
+
+        await Task.WhenAll(RunAsync("first"), RunAsync("second"));
+        var after = await client.QueryAsync(anchors);
+        Assert.Equal(JsonSerializer.Serialize(before.Features.OrderBy(f => f.Attributes["objectid"].GetInt64())),
+            JsonSerializer.Serialize(after.Features.OrderBy(f => f.Attributes["objectid"].GetInt64())));
+    }
+
+    [SkippableFact]
+    public async Task LiveImage_DisconnectedAcceptance_CleansPartialSetupWithMissingNotes()
+    {
+        RequireSeededInspectionLayer();
+        using var client = CreateMobileClient(preferGrpc: false);
+        var config = DisconnectedFieldWorkflowAcceptanceTests.AcceptanceHarnessConfiguration.Loopback(_server.BaseUri, _rootDirectory) with
+        {
+            ServiceId = _server.Options.ServiceId,
+            LayerIds = [_server.Options.LayerId],
+        };
+        var fixture = new DisconnectedFieldWorkflowAcceptanceTests.CloudFixtureRows(client, config);
+        var first = fixture.Rows.Feature("update", "open", fixture.Rows.Prefix);
+        var attributes = first.Attributes.ToDictionary();
+        attributes.Remove("notes");
+        var add = await client.ApplyEditsAsync(new FeatureEditRequest
+        {
+            Source = FeatureSource(),
+            Adds = [first with { Attributes = attributes }],
+            ForceWrite = true,
+        });
+        Assert.True(add.Succeeded);
+
+        await fixture.CleanupAsync();
+
+        var readback = await client.QueryAsync(new FeatureQueryRequest
+        {
+            Source = FeatureSource(),
+            ObjectIds = [Assert.Single(add.AddResults).ObjectId!.Value],
+            OutFields = ["objectid"],
+            ReturnGeometry = false,
+        });
+        Assert.Empty(readback.Features);
+    }
+
+    private void RequireSeededInspectionLayer()
+    {
+        var options = _server.Options;
+        const string reason = "This regression requires the inspections layer in the vendored mobile-offline-demo-v1 Testcontainers fixture.";
+        Skip.IfNot(options.Enabled && options.BaseUri is null && options.FixtureSqlPath is not null &&
+            options.ServiceId == "mobile_offline_demo" && options.LayerId == 68910, reason);
+        using var seed = File.OpenRead(options.FixtureSqlPath!);
+        using var vendoredSeed = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "seed", "mobile-offline-demo-v1.sql"));
+        Skip.IfNot(SHA256.HashData(seed).SequenceEqual(SHA256.HashData(vendoredSeed)), reason);
     }
 
     [SkippableFact]
