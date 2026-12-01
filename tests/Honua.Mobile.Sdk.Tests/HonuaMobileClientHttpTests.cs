@@ -424,22 +424,20 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task PatchOgcItemAsync_UsesSdkPatchAndMergePatchContentType()
+    public async Task PatchOgcItemAsync_SendsMergePatchAndPreservesRawAcknowledgement()
     {
-        string? capturedBody = null;
-        string? capturedMediaType = null;
-        Uri? capturedUri = null;
+        const string patch = """{"properties":{"name":"HQ","obsolete":null}}""";
+        const string responseBody = """{"id":"building-1","receipt":{"revision":7,"warnings":["normalized"]}}""";
         var handler = new StubHttpMessageHandler(async (request, ct) =>
         {
-            capturedUri = request.RequestUri;
-            capturedMediaType = request.Content?.Headers.ContentType?.MediaType;
-            capturedBody = request.Content is null
-                ? null
-                : await request.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
+            Assert.Equal(HttpMethod.Patch, request.Method);
+            Assert.Equal("/ogc/features/collections/buildings/items/building-1", request.RequestUri!.PathAndQuery);
+            Assert.Equal("application/merge-patch+json", request.Content!.Headers.ContentType?.MediaType);
+            using var sent = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(patch), sent.RootElement));
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"type":"Feature","id":"building-1"}""", Encoding.UTF8, "application/json"),
+                Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),
             };
         });
 
@@ -448,18 +446,53 @@ public sealed class HonuaMobileClientHttpTests
         {
             CollectionId = "buildings",
             FeatureId = "building-1",
-            Patch = JsonSerializer.SerializeToElement(new
-            {
-                properties = new { name = "HQ" },
-            }),
+            Patch = JsonSerializer.Deserialize<JsonElement>(patch),
         });
 
-        Assert.NotNull(capturedUri);
-        Assert.Contains("/ogc/features/collections/buildings/items/building-1", capturedUri.PathAndQuery);
-        Assert.Equal("application/merge-patch+json", capturedMediaType);
-        Assert.NotNull(capturedBody);
-        Assert.Contains("\"name\":\"HQ\"", capturedBody);
-        Assert.Equal("building-1", result.RootElement.GetProperty("id").GetString());
+        Assert.Equal(1, handler.RequestCount);
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(responseBody), result.RootElement));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent)]
+    [InlineData(HttpStatusCode.OK)]
+    public async Task PatchOgcItemAsync_EmptyAcknowledgementReturnsEmptyObject(HttpStatusCode status)
+    {
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(status)));
+        var client = CreateClient(handler);
+
+        using var result = await client.PatchOgcItemAsync(new OgcPatchItemRequest
+        {
+            CollectionId = "buildings",
+            FeatureId = "building-1",
+            Patch = JsonSerializer.SerializeToElement(new { }),
+        });
+
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal(JsonValueKind.Object, result.RootElement.ValueKind);
+        Assert.Empty(result.RootElement.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task PatchOgcItemAsync_PreservesConflictStatusAndBody()
+    {
+        const string responseBody = """{"code":"stale_revision","latestRevision":9}""";
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),
+        }));
+        var client = CreateClient(handler);
+
+        var error = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.PatchOgcItemAsync(new OgcPatchItemRequest
+        {
+            CollectionId = "buildings",
+            FeatureId = "building-1",
+            Patch = JsonSerializer.SerializeToElement(new { }),
+        }));
+
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        Assert.Equal(responseBody, error.ResponseBody);
     }
 
     [Fact]
@@ -693,7 +726,12 @@ public sealed class HonuaMobileClientHttpTests
             _handler = handler;
         }
 
+        public int RequestCount { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => _handler(request, cancellationToken);
+        {
+            RequestCount++;
+            return _handler(request, cancellationToken);
+        }
     }
 }
