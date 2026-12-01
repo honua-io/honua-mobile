@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run against the source-built artifacts from the Pack NuGet packages workflow step.
+# Run against the Mobile release candidate packages.
 # Passing proves compatibility of the supplied artifacts. Downstream pins require
 # separate publication of that package version to the downstream feed.
 set -euo pipefail
