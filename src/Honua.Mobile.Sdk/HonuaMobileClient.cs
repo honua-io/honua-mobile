@@ -198,7 +198,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             // uploads) are not buffered into a byte[] before being sent.
             using var forwarded = CloneRequestForForwarding(request);
             await _authenticate(forwarded, cancellationToken).ConfigureAwait(false);
-            return await _inner.SendAsync(forwarded, cancellationToken).ConfigureAwait(false);
+            return await _inner.SendAsync(forwarded, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         }
 
         private static HttpRequestMessage CloneRequestForForwarding(HttpRequestMessage request)

@@ -640,6 +640,19 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             });
             Assert.Contains(listed, attachment => attachment.AttachmentId == attachmentId);
 
+            using var compatibilityHandler = new MissingFeatureAttachmentListHandler(objectId.Value);
+            using var http = new HttpClient(compatibilityHandler);
+            using var compatibilityClient = new HonuaMobileClient(http, CreateClientOptions(false, true));
+            var fallback = await compatibilityClient.ListAttachmentsAsync(new FeatureAttachmentListRequest
+            {
+                Source = source,
+                ObjectId = objectId.Value,
+            });
+            Assert.Equal(1, compatibilityHandler.MissingResponses);
+            var fromLayer = Assert.Single(fallback, attachment => attachment.AttachmentId == attachmentId);
+            Assert.Equal(objectId.Value, fromLayer.ParentObjectId);
+            Assert.Equal("live-attachment.txt", fromLayer.Name);
+
             var downloaded = await client.DownloadAttachmentAsync(new FeatureAttachmentDownloadRequest
             {
                 Source = source,
@@ -1006,6 +1019,23 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
             SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
         };
+
+    private sealed class MissingFeatureAttachmentListHandler(long objectId) : DelegatingHandler(new HttpClientHandler())
+    {
+        public int MissingResponses { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith(
+                $"/{objectId.ToString(CultureInfo.InvariantCulture)}/attachments", StringComparison.Ordinal))
+            {
+                MissingResponses++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
 
     private GeoPackageSyncStore CreateStore()
         => new(new GeoPackageSyncStoreOptions

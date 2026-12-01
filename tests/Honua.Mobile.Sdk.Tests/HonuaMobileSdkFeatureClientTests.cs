@@ -408,7 +408,14 @@ public sealed class HonuaMobileSdkFeatureClientTests
             });
         });
 
-        IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler, bearerToken: "attachment-session", basePath: basePath);
+        using var http = new HttpClient(handler) { MaxResponseContentBufferSize = 64 };
+        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test" + basePath),
+            BearerToken = "attachment-session",
+            PreferGrpcForFeatureQueries = false,
+        });
+        IHonuaFeatureAttachmentClient attachments = new HonuaMobileSdkFeatureClient(mobile);
         var listed = await attachments.ListAttachmentsAsync(AttachmentListRequest());
 
         Assert.Equal([featurePath, layerPath + "/queryAttachments"], requestedPaths);
