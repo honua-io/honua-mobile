@@ -80,6 +80,15 @@
 	  <ProjectReference Include="..\..\src\Honua.Mobile.Sdk\Honua.Mobile.Sdk.csproj" />
 	</ItemGroup>
 
+	<ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+	  <ProjectReference Include="..\..\src\Honua.Mobile.Maui.Maps\Honua.Mobile.Maui.Maps.csproj" />
+	  <Compile Condition="'$(HonuaMapSmoke)' == 'true'" Include="..\..\tests\Honua.Mobile.WindowsMap.Smoke\WindowsMapSmoke.cs" Link="Platforms\Windows\WindowsMapSmoke.cs" />
+	  <Content Condition="'$(HonuaMapSmoke)' == 'true'" Include="..\..\tests\fixtures\maps\world.pmtiles" Link="map-smoke-world.pmtiles" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+	<PropertyGroup Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+	  <DefineConstants>$(DefineConstants);HONUA_MAP_SMOKE</DefineConstants>
+	</PropertyGroup>
+
 	<Import Project="..\..\build\Honua.Mobile.BuildMetadata.props" />
 
 </Project>

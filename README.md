@@ -36,6 +36,7 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 | **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
 | **Honua.Mobile.Offline** | Composable SQLCipher-capable SQLite offline stores (`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
 | **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
+| **Honua.Mobile.Maui.Maps** | MAUI map control with an offline MapLibre host and Windows WebView2 renderer | Available from source |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
 | **@honua-io/embed** | Framework-agnostic `<honua-map>` and `<honua-scene>` web components (plus React/Vue/Angular wrappers) for ISV embeds | Public release target: [npmjs.com](https://www.npmjs.com/package/@honua-io/embed), from signed `mobile-embed-v*` tags |
 
@@ -191,6 +192,22 @@ application screens. Routing, geocoding, field form schemas, validation engines,
 other platform-neutral server APIs compose directly from `Honua.Sdk.*` packages using
 `HonuaAuthHttpMessageHandler`. See [runtime package scope](docs/guides/field-runtime-scope.md).
 
+### Windows map view
+
+Reference `Honua.Mobile.Maui.Maps` and call `builder.UseHonuaMaps()` in
+`MauiProgram` with `using Honua.Mobile.Maui.Maps;`. The Windows handler uses
+the WebView2 Runtime and loads MapLibre and its worker from the app package.
+The reference app’s **Map** tab renders an offline GeoJSON survey site in
+Honolulu. Tap the site to see its name.
+
+When building from a source checkout, generate the host assets before building
+the Windows app.
+
+```bash
+npm ci --prefix src/Honua.Embed
+npm run build:map-host --prefix src/Honua.Embed
+```
+
 ### 3D Scene Metadata
 
 Scene discovery resolves server-managed 3D Tiles and terrain URLs before a
@@ -262,8 +279,8 @@ docs/                         Getting started, guides, feature map, API referenc
 
 ## Building
 
-The pinned `Honua.Sdk.*` dependencies and the four public `Honua.Mobile.*`
-packages listed above restore from nuget.org, including when building the
+Released `Honua.Sdk.*` and `Honua.Mobile.*` packages restore from
+nuget.org, including when building the
 field collector template. Legacy private Mobile package IDs use
 `github-honua`. See the [package source mapping](NuGet.config).
 

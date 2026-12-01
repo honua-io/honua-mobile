@@ -1,0 +1,72 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using Honua.Mobile.Maui.Annotations;
+using Honua.Mobile.Maui.Maps.Bridge;
+
+namespace Honua.Mobile.Maui.Maps.Tests;
+
+public sealed class HonuaWebMapRendererTests
+{
+    [Fact]
+    public async Task ProjectionReplies_MatchConcurrentRequestsOutOfOrder_AndCancellationIgnoresLateReply()
+    {
+        await using var renderer = new TestRenderer();
+        var coordinate = new HonuaMapCoordinate(21.31, -157.85);
+        var point = new HonuaScreenPoint(180.5, 94.25);
+        var project = renderer.CoordinateToScreenAsync(coordinate);
+        var unproject = renderer.ScreenToCoordinateAsync(point);
+        var first = Assert.IsType<HonuaBridgeProjectMessage>(renderer.Commands[0]);
+        var second = Assert.IsType<HonuaBridgeUnprojectMessage>(renderer.Commands[1]);
+
+        renderer.ReceiveJson($$$"""{"v":1,"type":"rpcResponse","requestId":"{{{second.RequestId}}}","coordinate":{"latitude":21.31,"longitude":-157.85}}""");
+        Assert.False(project.IsCompleted);
+        Assert.Equal(coordinate, await unproject);
+        renderer.ReceiveJson($$$"""{"v":1,"type":"rpcResponse","requestId":"{{{first.RequestId}}}","screenPoint":{"x":180.5,"y":94.25}}""");
+        Assert.Equal(point, await project);
+
+        using var cts = new CancellationTokenSource();
+        var canceled = renderer.CoordinateToScreenAsync(coordinate, cts.Token);
+        var last = Assert.IsType<HonuaBridgeProjectMessage>(renderer.Commands[^1]);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+        renderer.ReceiveJson($$$"""{"v":1,"type":"rpcResponse","requestId":"{{{last.RequestId}}}","screenPoint":{"x":42,"y":99}}""");
+    }
+
+    [Fact]
+    public async Task TapUsesWgs84CoordinatesAndDips_AndReportsInvalidCoordinates()
+    {
+        await using var renderer = new TestRenderer();
+        HonuaMapTappedEventArgs? tap = null;
+        HonuaMapErrorEventArgs? error = null;
+        renderer.MapTapped += (_, args) => tap = args;
+        renderer.ErrorOccurred += (_, args) => error = args;
+        renderer.ReceiveJson("""{"v":1,"type":"mapTapped","coordinate":{"latitude":21.31,"longitude":-157.85},"screenPoint":{"x":12,"y":34}}""");
+        Assert.Equal(new HonuaMapCoordinate(21.31, -157.85), tap?.Coordinate);
+        Assert.Equal(new HonuaScreenPoint(12, 34), tap?.ScreenPoint);
+        renderer.ReceiveJson("""{"v":1,"type":"mapTapped","coordinate":{"latitude":99,"longitude":0},"screenPoint":{"x":0,"y":0}}""");
+        Assert.Equal(HonuaMapErrorCode.BridgeProtocolError, error?.Code);
+    }
+
+    private sealed class TestRenderer : HonuaWebMapRenderer
+    {
+        public List<HonuaBridgeHostMessage> Commands { get; } = [];
+        public void ReceiveJson(string json) => Receive(json);
+
+        public override Task InitializeAsync(HonuaMapRendererInitContext context, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        protected override Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct)
+        {
+            Commands.Add(message);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Lifetime.Cancel();
+            Lifetime.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

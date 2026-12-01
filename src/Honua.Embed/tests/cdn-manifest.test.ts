@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 describe('CDN manifest generation', () => {
-  it('writes deterministic metadata for top-level CDN JavaScript entries', async () => {
+  it('writes deterministic metadata for CDN entries and their map-host dependencies', async () => {
     const packageRoot = await createPackageFixture({
       'embed.js': 'export const entry = "embed";\n',
       'index.js': 'export const entry = "index";\n',
@@ -27,6 +27,9 @@ describe('CDN manifest generation', () => {
     await writeFile(join(packageRoot, 'dist', 'style.css'), 'body {}\n');
     await writeFile(join(packageRoot, 'dist', 'cesium', 'Worker.js'), 'ignored\n');
 
+    await mkdir(join(packageRoot, 'dist', 'map-host'));
+    await writeFile(join(packageRoot, 'dist', 'map-host', 'engine.js'), 'export {};');
+    await writeFile(join(packageRoot, 'dist', 'map-host', 'maplibre-gl-csp-worker.js'), 'self.onmessage = () => {};');
     const manifest = await createCdnManifest({
       packageRoot,
       baseUrl: 'https://cdn.example.test/honua/embed',
@@ -51,6 +54,8 @@ describe('CDN manifest generation', () => {
       'embed.js',
       'iframe.js',
       'index.js',
+      'map-host/engine.js',
+      'map-host/maplibre-gl-csp-worker.js',
       'shared-abc123.js',
       'snippets.js',
     ]);

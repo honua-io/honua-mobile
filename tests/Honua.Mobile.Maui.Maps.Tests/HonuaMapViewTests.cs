@@ -312,6 +312,43 @@ public sealed class HonuaMapViewTests
         ((IElementHandler)handler).DisconnectHandler();
     }
 
+    [Fact]
+    public async Task DelayedInitialization_CoalescesCameraChangesAndReplaysAfterLoss()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new FakeRendererFactory(gate.Task);
+        using var provider = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        var view = new HonuaMapView { Zoom = 3 };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = ConnectHandler(view, provider);
+        var first = Assert.Single(factory.CreatedRenderers);
+
+        await view.SetCameraAsync(new HonuaCameraUpdate { Zoom = 8 });
+        await view.SetCameraAsync(new HonuaCameraUpdate { Zoom = 12 });
+        Assert.Empty(first.CameraUpdates);
+        Assert.False(ready.Task.IsCompleted);
+        gate.SetResult();
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(12, Assert.Single(first.CameraUpdates).Zoom);
+
+        var latest = new HonuaCameraState { Center = new(21.31, -157.85), Zoom = 14 };
+        first.EmitCameraIdle(new HonuaCameraChangedEventArgs(latest, true));
+        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EmitError(new HonuaMapErrorEventArgs(HonuaMapErrorCode.RendererLost, "Graphics context lost"));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(first.IsDisposed);
+        Assert.Equal(2, factory.CreatedRenderers.Count);
+        var replacement = factory.CreatedRenderers[1];
+        Assert.Equal(latest, replacement.InitContext?.InitialCamera);
+        Assert.Equal(latest.Center, Assert.Single(replacement.CameraUpdates).Center);
+        ((IElementHandler)handler).DisconnectHandler();
+        Assert.True(replacement.IsDisposed);
+    }
+
     private static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
     {
         var handler = new HonuaMapViewHandler();

@@ -167,6 +167,20 @@ done
 
 cd "${repo_root}"
 
+# A Windows source build consumes the map-host output produced by the embed build.
+if [[ "${run_npm}" == "true" ]]; then
+  if [[ "${run_npm_ci}" == "true" ]]; then
+    step "Install embed dependencies"
+    run npm ci --prefix src/Honua.Embed
+  fi
+
+  step "Build embed package"
+  run npm run build --prefix src/Honua.Embed
+
+  step "Test embed package"
+  run npm test --prefix src/Honua.Embed
+fi
+
 if [[ "${run_dotnet}" == "true" ]]; then
   make_nuget_config
 
@@ -208,19 +222,6 @@ EOF
     run dotnet format src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj --no-restore --verify-no-changes --verbosity minimal
     run dotnet format src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj --no-restore --verify-no-changes --verbosity minimal
   fi
-fi
-
-if [[ "${run_npm}" == "true" ]]; then
-  if [[ "${run_npm_ci}" == "true" ]]; then
-    step "Install embed dependencies"
-    run npm ci --prefix src/Honua.Embed
-  fi
-
-  step "Build embed package"
-  run npm run build --prefix src/Honua.Embed
-
-  step "Test embed package"
-  run npm test --prefix src/Honua.Embed
 fi
 
 step "Local validation completed"

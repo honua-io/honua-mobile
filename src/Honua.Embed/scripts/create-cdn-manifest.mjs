@@ -45,7 +45,14 @@ export async function collectCdnFiles(distRoot, baseUrl = defaultBaseUrl) {
     throw new Error(`Missing required CDN entries in dist: ${missingEntries.join(', ')}`);
   }
 
-  return Promise.all(topLevelJsFiles.map(async (name) => {
+  const publishedFiles = [...topLevelJsFiles];
+  if (entries.some(entry => entry.isDirectory() && entry.name === 'map-host')) {
+    const hostFiles = await readdir(join(distRoot, 'map-host'), { withFileTypes: true });
+    publishedFiles.push(...hostFiles.filter(entry => entry.isFile()).map(entry => 'map-host/' + entry.name));
+    publishedFiles.sort(compareFileNames);
+  }
+
+  return Promise.all(publishedFiles.map(async (name) => {
     const path = join(distRoot, name);
     const [metadata, content] = await Promise.all([stat(path), readFile(path)]);
     const relativePath = relative(distRoot, path).split(sep).join('/');

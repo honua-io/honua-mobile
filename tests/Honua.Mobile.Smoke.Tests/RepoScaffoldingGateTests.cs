@@ -110,6 +110,8 @@ public sealed class RepoScaffoldingGateTests
         var root = FindRepositoryRoot();
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
 
+        Assert.Contains("scripts/run-windows-map-smoke.ps1", workflow);
+        Assert.Contains("npm run test:map-host:browser", workflow);
         Assert.Contains("MAUI Android Build & Trim Smoke", workflow);
         Assert.Contains("dotnet workload install maui-android", workflow);
         Assert.Contains("--framework net11.0-android", workflow);

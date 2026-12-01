@@ -1,0 +1,228 @@
+import { Marker, MercatorCoordinate, type Map as MapLibre, type StyleSpecification } from 'maplibre-gl';
+import { createMap, blankStyle, setGestures } from './map-engine';
+import { MapOverlays } from './map-overlays';
+import { coordinate, position, type Bounds, type HostMessage, type ScreenPoint } from './map-bridge-contract';
+
+const nativeOrigin = 'https://honua-local.invalid';
+
+export function resourceUrl(input: string, origin: string) {
+  if (input.startsWith('data:') || input.startsWith('blob:')) return input;
+  // The PMTiles protocol fetches byte ranges itself, bypassing MapLibre's transformRequest.
+  // Rewrite the archive address inside the protocol URL before handing it to the plugin.
+  const prefix = input.startsWith('pmtiles://') ? 'pmtiles://' : '';
+  const url = new URL(input.slice(prefix.length), origin);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Unsupported map resource URL');
+  if (url.origin === origin) return prefix + url.href;
+  if (url.origin === location.origin && !/^\/(offline|proxy)\//.test(url.pathname)) return prefix + url.href;
+  if (url.origin === location.origin) return prefix + origin + url.pathname + url.search;
+  return prefix + origin + '/proxy/server/_public/' + url.protocol.slice(0, -1) + '/' + url.host + url.pathname + url.search;
+}
+
+function readStyle(message: { styleUri?: string; styleJson?: string }, origin: string): string | StyleSpecification {
+  if (message.styleJson) return JSON.parse(message.styleJson);
+  if (message.styleUri) return resourceUrl(message.styleUri, origin);
+  return blankStyle();
+}
+
+function fitCoordinates(bounds: Bounds): [[number, number], [number, number]] {
+  const crs = (bounds.crs ?? 'EPSG:4326').toUpperCase();
+  if (['EPSG:4326', 'OGC:CRS84', 'CRS:84'].includes(crs)) return [[bounds.minX, bounds.minY], [bounds.maxX, bounds.maxY]];
+  if (['EPSG:3857', 'EPSG:102100'].includes(crs)) {
+    const circumference = 2 * Math.PI * 6378137;
+    const degrees = (x: number, y: number): [number, number] => new MercatorCoordinate(0.5 + x / circumference, 0.5 - y / circumference).toLngLat().toArray();
+    return [degrees(bounds.minX, bounds.minY), degrees(bounds.maxX, bounds.maxY)];
+  }
+  throw new Error('Unsupported fitBounds CRS ' + crs);
+}
+
+export class MapHostBridge {
+  private map?: MapLibre;
+  private overlays?: MapOverlays;
+  private userMarker?: Marker;
+  private origin = nativeOrigin;
+  private ready = false;
+  private loadingStyle = false;
+  private styleKey?: string;
+  private lastMove = -Infinity;
+
+  constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void) {}
+
+  private emit(type: string, payload: Record<string, unknown> = {}) {
+    this.post({ type, v: 1, ...payload });
+  }
+
+  receive(input: unknown) {
+    let message: HostMessage | undefined;
+    try {
+      const value = typeof input === 'string' ? JSON.parse(input) : input;
+      if (!value || typeof value !== 'object' || value.v !== 1 || typeof value.type !== 'string') throw new Error('Expected a v1 map bridge command');
+      message = value as HostMessage;
+      this.dispatch(message);
+    } catch (error) {
+      const diagnostic = error instanceof Error ? error.message : String(error);
+      if (message && 'requestId' in message) this.emit('rpcResponse', { requestId: message.requestId, success: false, errorMessage: diagnostic });
+      else this.emit('error', { code: message?.type === 'setStyle' ? 'StyleLoadFailed' : message?.type === 'init' ? 'InitializationFailed' : 'BridgeProtocolError',
+        message: diagnostic, isRecoverable: message?.type !== 'init' });
+    }
+  }
+
+  dispose() {
+    this.overlays?.dispose();
+    this.userMarker?.remove();
+    this.map?.remove();
+    this.map = undefined;
+    this.overlays = undefined;
+    this.userMarker = undefined;
+    this.ready = false;
+    this.loadingStyle = false;
+    this.styleKey = undefined;
+    this.lastMove = -Infinity;
+  }
+
+  private init(message: Extract<HostMessage, { type: 'init' }>) {
+    this.dispose();
+    this.origin = new URL(message.virtualResourceOrigin ?? nativeOrigin).origin;
+    const map = createMap({ container: this.container, style: readStyle(message, this.origin),
+      center: position(message.camera.center), zoom: message.camera.zoom, bearing: message.camera.bearing, pitch: message.camera.pitch,
+      minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
+      transformRequest: url => ({ url: resourceUrl(url, this.origin) }) });
+    this.map = map;
+    this.loadingStyle = true;
+    this.styleKey = JSON.stringify([message.styleJson, message.styleUri]);
+    this.overlays = new MapOverlays(map, this.origin);
+    map.on('error', event => {
+      if (this.loadingStyle) this.styleKey = undefined;
+      this.emit('error', { code: this.loadingStyle ? 'StyleLoadFailed' : 'ResourceLoadFailed', message: event.error.message, isRecoverable: true });
+    });
+    map.on('webglcontextlost', () => this.emit('rendererLost', { reason: 'webglcontextlost' }));
+    map.on('style.load', () => {
+      this.loadingStyle = false;
+      this.overlays?.styleLoaded();
+      if (!this.ready) {
+        this.ready = true;
+        this.emit('ready', { camera: this.camera(map) });
+        this.cameraEvent(map, 'cameraIdle', false);
+      }
+    });
+    map.on('move', event => {
+      const now = performance.now();
+      if (!this.ready || now - this.lastMove < 1000 / 30) return;
+      this.lastMove = now;
+      this.cameraEvent(map, 'cameraChanged', Boolean(event.originalEvent));
+    });
+    map.on('moveend', event => {
+      if (this.ready) this.cameraEvent(map, 'cameraIdle', Boolean(event.originalEvent));
+    });
+    map.on('resize', () => { if (this.ready && !map.isMoving()) this.cameraEvent(map, 'cameraIdle', false); });
+    map.on('click', event => {
+      const { x, y } = event.point;
+      const payload = { coordinate: coordinate(event.lngLat.wrap()), screenPoint: { x, y } };
+      const features = this.query(map, { x, y }, 0);
+      if (features.length) this.emit('featureTapped', { ...payload, features });
+      else this.emit('mapTapped', payload);
+    });
+    map.on('contextmenu', event => {
+      event.preventDefault();
+      this.emit('mapLongPressed', { coordinate: coordinate(event.lngLat.wrap()), screenPoint: { x: event.point.x, y: event.point.y } });
+    });
+  }
+
+  private camera(map: MapLibre) {
+    return { center: coordinate(map.getCenter().wrap()), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
+  }
+
+  private cameraEvent(map: MapLibre, type: string, isUserGesture: boolean) {
+    const camera = this.camera(map);
+    const bounds = map.getBounds();
+    const visibleBounds = { minX: bounds.getWest(), minY: bounds.getSouth(), maxX: bounds.getEast(), maxY: bounds.getNorth(), crs: 'EPSG:4326' };
+    this.emit(type, { camera, isUserGesture, viewportTransform: { ...camera, viewportWidthDips: this.container.clientWidth,
+      viewportHeightDips: this.container.clientHeight, visibleBounds } });
+  }
+
+  private query(map: MapLibre, point: ScreenPoint, radius: number, ids?: string[]) {
+    const { x, y } = point;
+    const layers = ids && this.overlays!.styleLayerIds(ids);
+    if (layers && layers.length === 0) return [];
+    const features = map.queryRenderedFeatures(radius > 0 ? [[x - radius, y - radius], [x + radius, y + radius]] : [x, y], layers ? { layers } : {});
+    return features.map(feature => this.overlays!.selection(feature));
+  }
+
+  private dispatch(message: HostMessage) {
+    if (message.type === 'init') { this.init(message); return; }
+    const map = this.map;
+    if (!map || !this.overlays) throw new Error('Map host needs initialization');
+    switch (message.type) {
+      case 'setStyle': {
+        const key = JSON.stringify([message.styleJson, message.styleUri]);
+        if (this.styleKey === key) return;
+        const style = readStyle(message, this.origin);
+        this.loadingStyle = true;
+        this.overlays.changingStyle();
+        this.styleKey = key;
+        try {
+          map.setStyle(style, { diff: false });
+        } catch (error) {
+          this.styleKey = undefined;
+          throw error;
+        }
+        return;
+      }
+      case 'setCamera': {
+        const options = { ...(message.center && { center: position(message.center) }),
+          ...(message.zoom != null && { zoom: message.zoom }), ...(message.pitch != null && { pitch: message.pitch }),
+          ...(message.bearing != null && { bearing: message.bearing }) };
+        if (message.animate) map.easeTo({ ...options, ...(message.durationMs != null && { duration: message.durationMs }) });
+        else map.jumpTo(options);
+        return;
+      }
+      case 'fitBounds':
+        map.fitBounds(fitCoordinates(message.bounds), { padding: { top: message.paddingTopDips, right: message.paddingRightDips,
+          bottom: message.paddingBottomDips, left: message.paddingLeftDips }, ...(message.maxZoom != null && { maxZoom: message.maxZoom }),
+          ...(message.durationMs != null && { duration: message.durationMs }), animate: message.animate ?? false });
+        return;
+      case 'setInteractionOptions':
+        if (message.minZoom > map.getMaxZoom()) map.setMaxZoom(message.maxZoom);
+        map.setMinZoom(message.minZoom);
+        map.setMaxZoom(message.maxZoom);
+        setGestures(map, message.isInteractive);
+        return;
+      case 'applyLayerDiff': this.overlays.applyLayers(message); return;
+      case 'applyAnnotationDiff': this.overlays.applyAnnotations(message); return;
+      case 'setFeatureLayerData':
+        if (message.virtualDataUri) this.overlays.featureData(message.layerId, resourceUrl(message.virtualDataUri, this.origin));
+        else if (message.inlineGeoJson) this.overlays.featureData(message.layerId, JSON.parse(message.inlineGeoJson));
+        else this.overlays.featureData(message.layerId, { type: 'FeatureCollection', features: [] });
+        return;
+      case 'setUserLocation': {
+        if (message.isVisible && message.coordinate) {
+          if (!this.userMarker) {
+            const element = document.createElement('div');
+            element.className = 'honua-user-location';
+            element.setAttribute('aria-label', 'User location');
+            this.userMarker = new Marker({ element });
+          }
+          this.userMarker.setLngLat(position(message.coordinate)).addTo(map);
+        } else {
+          this.userMarker?.remove();
+          this.userMarker = undefined;
+        }
+        if (message.coordinate && ['Follow', 'FollowWithHeading'].includes(message.trackingMode)) {
+          map.jumpTo({ center: position(message.coordinate), ...(message.trackingMode === 'FollowWithHeading' && message.headingDegrees != null && { bearing: message.headingDegrees }) });
+        }
+        return;
+      }
+      case 'queryRenderedFeatures':
+        this.emit('rpcResponse', { requestId: message.requestId, success: true, features: this.query(map, message.point, message.hitRadiusDips, message.layerIds) });
+        return;
+      case 'project': {
+        const { x, y } = map.project(position(message.coordinate));
+        this.emit('rpcResponse', { requestId: message.requestId, success: true, screenPoint: { x, y } });
+        return;
+      }
+      case 'unproject':
+        this.emit('rpcResponse', { requestId: message.requestId, success: true, coordinate: coordinate(map.unproject([message.point.x, message.point.y]).wrap()) });
+        return;
+      default: throw new Error('Unknown map bridge command');
+    }
+  }
+}

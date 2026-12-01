@@ -1,0 +1,140 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Map as MapLibre } from 'maplibre-gl';
+import { MapHostBridge, resourceUrl } from '../src/map-host-bridge';
+import { createMap } from '../src/map-engine';
+
+vi.mock('../src/map-engine', () => ({
+  createMap: vi.fn(),
+  blankStyle: () => ({ version: 8, sources: {}, layers: [] }),
+  setGestures: vi.fn(),
+}));
+
+const origin = 'https://honua-local.invalid';
+const camera = { center: { latitude: 21, longitude: -158 }, zoom: 4, bearing: 0, pitch: 0 };
+const style = { version: 8, sources: {}, layers: [] };
+const init = { v: 1, type: 'init', styleJson: JSON.stringify(style), camera, minZoom: 0, maxZoom: 22, isInteractive: true };
+const layer = { id: 'locations', kind: 'Feature', sourceId: 'observations', sourceProtocol: 'geojson', zIndex: 0, isVisible: true };
+
+function fakeMap() {
+  const callbacks = new Map<string, (event?: unknown) => void>();
+  const sources = new Map();
+  const layers = new Map();
+  const wrappedCenter = { wrap: () => ({ lat: 21, lng: -158 }) };
+  return {
+    on: (name: string, handler: () => void) => callbacks.set(name, handler),
+    emit: (name: string, event?: unknown) => callbacks.get(name)?.(event),
+    getCenter: () => wrappedCenter, getZoom: () => 4, getBearing: () => 0, getPitch: () => 0,
+    getBounds: () => ({ getWest: () => -160, getEast: () => -156, getNorth: () => 23, getSouth: () => 19 }),
+    project: vi.fn(() => ({ x: 140, y: 95 })), unproject: vi.fn(() => wrappedCenter),
+    queryRenderedFeatures: vi.fn(() => []),
+    setStyle: vi.fn(() => { sources.clear(); layers.clear(); }),
+    addSource: vi.fn((id, source) => sources.set(id, { ...source, setData: vi.fn() })),
+    getSource: (id: string) => sources.get(id), removeSource: (id: string) => sources.delete(id),
+    addLayer: (spec: { id: string }) => layers.set(spec.id, spec), getLayer: (id: string) => layers.get(id),
+    removeLayer: (id: string) => layers.delete(id), moveLayer: vi.fn(), remove: vi.fn(),
+  };
+}
+
+describe('native map host v1 bridge', () => {
+  let map: ReturnType<typeof fakeMap>;
+  let post: ReturnType<typeof vi.fn>;
+  let bridge: MapHostBridge;
+
+  beforeEach(() => {
+    map = fakeMap();
+    vi.mocked(createMap).mockReset().mockReturnValue(map as unknown as MapLibre);
+    post = vi.fn();
+    bridge = new MapHostBridge(document.createElement('div'), post);
+  });
+
+  it('negotiates readiness once after style load and ignores the native snapshot style replay', () => {
+    bridge.receive(JSON.stringify(init));
+    expect(post).not.toHaveBeenCalled();
+    expect(createMap).toHaveBeenCalledWith(expect.objectContaining({ style, center: [-158, 21], maxPitch: 85 }));
+    map.emit('style.load');
+    expect(post).toHaveBeenNthCalledWith(1, { type: 'ready', v: 1, camera });
+    expect(post).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'cameraIdle', camera, isUserGesture: false }));
+    bridge.receive({ v: 1, type: 'setStyle', styleJson: init.styleJson });
+    expect(map.setStyle).not.toHaveBeenCalled();
+    map.emit('webglcontextlost');
+    expect(post).toHaveBeenLastCalledWith({ type: 'rendererLost', v: 1, reason: 'webglcontextlost' });
+    bridge.dispose();
+    expect(map.remove).toHaveBeenCalledOnce();
+  });
+
+  it('allows retry of the same style after a failed load', () => {
+    bridge.receive(init);
+    map.emit('style.load');
+    const command = { v: 1, type: 'setStyle', styleUri: '/offline/styles/next' };
+    bridge.receive(command);
+    map.emit('error', { error: new Error('unavailable') });
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error', code: 'StyleLoadFailed', isRecoverable: true }));
+    bridge.receive(command);
+    expect(map.setStyle).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains feature and annotation data, order, and changes received during a style replacement', () => {
+    bridge.receive(init);
+    const data = { type: 'FeatureCollection', features: [] };
+    bridge.receive({ v: 1, type: 'applyLayerDiff', added: [layer], layerOrder: ['locations'] });
+    bridge.receive({ v: 1, type: 'setFeatureLayerData', layerId: layer.id, inlineGeoJson: JSON.stringify(data) });
+    bridge.receive({ v: 1, type: 'applyAnnotationDiff', added: [{ id: 'pin', annotationType: 'Point', coordinates: [camera.center] }] });
+    expect(map.addSource).not.toHaveBeenCalled();
+    map.emit('style.load');
+    expect(map.getSource('honua:source:locations').data).toEqual(data);
+    expect(map.getSource('honua:annotations').data.features[0].geometry).toEqual({ type: 'Point', coordinates: [-158, 21] });
+    bridge.receive({ v: 1, type: 'setStyle', styleUri: '/offline/styles/replacement' });
+    const virtualDataUri = origin + '/offline/features/observations';
+    bridge.receive({ v: 1, type: 'setFeatureLayerData', layerId: layer.id, virtualDataUri });
+    bridge.receive({ v: 1, type: 'applyAnnotationDiff', removedIds: ['pin'] });
+    map.emit('style.load');
+    expect(map.getSource('honua:source:locations').data).toBe(virtualDataUri);
+    expect(map.getSource('honua:annotations')).toBeUndefined();
+    expect(map.moveLayer).toHaveBeenCalledWith('honua:circle:locations', undefined);
+    expect(post.mock.calls.filter(([message]) => message.type === 'ready')).toHaveLength(1);
+    bridge.receive({ v: 1, type: 'applyLayerDiff', removedIds: [layer.id] });
+    expect(map.getLayer('honua:circle:locations')).toBeUndefined();
+    expect(map.getSource('honua:source:locations')).toBeUndefined();
+  });
+
+  it('maps logical feature IDs to rendered layers for spatial queries and correlates failed requests', () => {
+    bridge.receive(init);
+    map.emit('style.load');
+    bridge.receive({ v: 1, type: 'applyLayerDiff', added: [layer] });
+    const request = { v: 1, type: 'queryRenderedFeatures', requestId: 'q1', point: { x: 30, y: 20 }, hitRadiusDips: 5, layerIds: [layer.id] };
+    const geometry = { type: 'Point', coordinates: [-158, 21] };
+    map.queryRenderedFeatures.mockReturnValueOnce([{ id: 42, layer: { id: 'honua:circle:locations' }, geometry, properties: { observer: 'M' } }]);
+    bridge.receive(request);
+    expect(map.queryRenderedFeatures).toHaveBeenCalledWith([[25, 15], [35, 25]], { layers: ['honua:fill:locations', 'honua:line:locations', 'honua:circle:locations'] });
+    expect(post).toHaveBeenLastCalledWith({ v: 1, type: 'rpcResponse', requestId: 'q1', success: true, features: [
+      expect.objectContaining({ id: '42', layerId: 'locations', sourceId: 'observations', geometry }),
+    ] });
+    map.queryRenderedFeatures.mockImplementationOnce(() => { throw new Error('style unavailable'); });
+    bridge.receive(request);
+    expect(post).toHaveBeenLastCalledWith({ type: 'rpcResponse', v: 1, requestId: 'q1', success: false, errorMessage: 'style unavailable' });
+  });
+
+  it('projects in logical pixels, unprojects wrapped longitude, and rejects unknown commands and versions', () => {
+    bridge.receive(init);
+    bridge.receive({ v: 1, type: 'project', requestId: 'p', coordinate: camera.center });
+    expect(map.project).toHaveBeenCalledWith([-158, 21]);
+    expect(post).toHaveBeenLastCalledWith({ type: 'rpcResponse', v: 1, requestId: 'p', success: true, screenPoint: { x: 140, y: 95 } });
+    bridge.receive({ v: 1, type: 'unproject', requestId: 'u', point: { x: 140, y: 95 } });
+    expect(post).toHaveBeenLastCalledWith({ type: 'rpcResponse', v: 1, requestId: 'u', success: true, coordinate: camera.center });
+    for (const invalid of [{ v: 1, type: 'other' }, { ...init, v: 2 }]) {
+      bridge.receive(invalid);
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error', v: 1, code: 'BridgeProtocolError' }));
+    }
+  });
+
+  it('routes external resources through the native public-host allowlist and preserves offline resource paths', () => {
+    expect(resourceUrl('https://tiles.test:8443/assets/glyph.pbf?rev=3', origin)).toBe(origin + '/proxy/server/_public/https/tiles.test:8443/assets/glyph.pbf?rev=3');
+    expect(resourceUrl('/offline/tiles/map/0/0/0', origin)).toBe(origin + '/offline/tiles/map/0/0/0');
+    expect(resourceUrl('pmtiles://' + origin + '/offline/pmtiles/map', origin)).toBe('pmtiles://' + origin + '/offline/pmtiles/map');
+    const proxiedArchive = 'pmtiles://' + origin + '/proxy/server/_public/https/tiles.test/region.pmtiles';
+    expect(resourceUrl('pmtiles://https://tiles.test/region.pmtiles', origin)).toBe(proxiedArchive);
+    expect(resourceUrl(proxiedArchive + '/0/0/0', origin)).toBe(proxiedArchive + '/0/0/0');
+    expect(() => resourceUrl('pmtiles://https://name:secret@tiles.test/a', origin)).toThrow('Unsupported');
+    expect(() => resourceUrl('https://name:secret@tiles.test/a', origin)).toThrow('Unsupported');
+  });
+});

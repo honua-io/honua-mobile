@@ -444,11 +444,11 @@ public sealed class AuthTokenProviderMapProxyAuthorizer : IHonuaMapProxyAuthoriz
 public sealed class HonuaVirtualResourceRouterOptions
 {
     /// <summary>Default WebView origins allowed to access virtual resources cross-origin.</summary>
-    public static IReadOnlyList<string> DefaultAllowedOrigins { get; } =
+    public static IReadOnlyList<string> DefaultAllowedOrigins { get; } = Array.AsReadOnly<string>(
     [
         "https://app.honua.local",
         "honua-local://app",
-    ];
+    ]);
 
     /// <summary>Default maximum buffered proxy response payload size (16 MB).</summary>
     public const int DefaultMaxProxyResponseBytes = 16 * 1024 * 1024;

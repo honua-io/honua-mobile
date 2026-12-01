@@ -1,4 +1,7 @@
 ﻿using Honua.Mobile.Maui;
+#if WINDOWS
+using Honua.Mobile.Maui.Maps;
+#endif
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
@@ -22,6 +25,12 @@ public static class MauiProgram
                 fonts.AddFont("OpenSans-Semibold.ttf", "OpenSansSemibold");
             });
 
+#if WINDOWS
+        builder.UseHonuaMaps();
+#if HONUA_MAP_SMOKE
+        WindowsMapSmoke.ConfigureServices(builder.Services);
+#endif
+#endif
         var offlineDb = Path.Combine(FileSystem.Current.AppDataDirectory, "honua-sync-store.gpkg");
 
         builder.Services

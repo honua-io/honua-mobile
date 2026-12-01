@@ -1,3 +1,5 @@
+import mapCss from 'maplibre-gl/dist/maplibre-gl.css?inline';
+import type { mountEmbedMap } from './embed-map-renderer';
 import {
   createHonuaEmbedExtensionHost,
   type HonuaEmbedExtensionHost,
@@ -53,6 +55,7 @@ const ELEMENT_NAME = 'honua-map';
 
 const template = createHonuaTemplate(`
   <style>
+    ${mapCss}
     :host {
       --honua-map-background: #f4f7f9;
       --honua-map-foreground: #13212c;
@@ -96,39 +99,6 @@ const template = createHonuaTemplate(`
     .surface {
       position: absolute;
       inset: 0;
-      background-color: #dfe9ea;
-      background-image:
-        linear-gradient(rgba(31, 122, 140, 0.16) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(31, 122, 140, 0.16) 1px, transparent 1px),
-        radial-gradient(circle at 42% 48%, rgba(82, 145, 108, 0.24), transparent 28%),
-        radial-gradient(circle at 62% 36%, rgba(64, 129, 161, 0.18), transparent 24%);
-      background-size: 48px 48px, 48px 48px, 100% 100%, 100% 100%;
-    }
-
-    .surface[data-basemap="dark"] {
-      background-color: #14212b;
-      background-image:
-        linear-gradient(rgba(79, 180, 200, 0.2) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(79, 180, 200, 0.2) 1px, transparent 1px),
-        radial-gradient(circle at 40% 44%, rgba(76, 143, 113, 0.24), transparent 30%),
-        radial-gradient(circle at 66% 38%, rgba(81, 121, 176, 0.18), transparent 22%);
-    }
-
-    .surface[data-basemap="satellite"] {
-      background-color: #48644d;
-      background-image:
-        radial-gradient(circle at 24% 26%, rgba(96, 133, 75, 0.82), transparent 20%),
-        radial-gradient(circle at 72% 62%, rgba(52, 90, 105, 0.66), transparent 24%),
-        linear-gradient(145deg, rgba(25, 39, 28, 0.45), rgba(88, 116, 72, 0.3));
-    }
-
-    .surface[data-basemap="streets"] {
-      background-image:
-        linear-gradient(35deg, transparent 47%, rgba(255, 255, 255, 0.78) 48%, rgba(255, 255, 255, 0.78) 52%, transparent 53%),
-        linear-gradient(110deg, transparent 47%, rgba(255, 255, 255, 0.62) 48%, rgba(255, 255, 255, 0.62) 52%, transparent 53%),
-        linear-gradient(rgba(31, 122, 140, 0.12) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(31, 122, 140, 0.12) 1px, transparent 1px);
-      background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
     }
 
     .toolbar,
@@ -266,19 +236,6 @@ const template = createHonuaTemplate(`
       text-align: right;
     }
 
-    .marker {
-      position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 18px;
-      height: 18px;
-      transform: translate(-50%, -50%) rotate(45deg);
-      background: var(--honua-map-accent);
-      border: 2px solid var(--honua-map-surface);
-      border-radius: 50% 50% 50% 0;
-      box-shadow: 0 3px 10px rgba(19, 33, 44, 0.3);
-    }
-
     .popup {
       display: none;
       min-width: 160px;
@@ -307,7 +264,6 @@ const template = createHonuaTemplate(`
   </style>
   <section class="map" role="application" aria-label="Embedded map">
     <div class="surface"></div>
-    <div class="marker" aria-hidden="true"></div>
     <form class="toolbar" part="toolbar">
       <div class="search">
         <label class="sr-only" for="honua-map-search">Search</label>
@@ -353,6 +309,8 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
   readonly #root: ShadowRoot;
   readonly #extensionHost: HonuaEmbedExtensionHost<'map'>;
   #readyDispatched = false;
+  #generation = 0;
+  #renderer?: ReturnType<typeof mountEmbedMap>;
 
   constructor() {
     super();
@@ -376,6 +334,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
     this.#render();
     this.#bindEvents();
     this.#extensionHost.connect();
+    void this.#mountRenderer(++this.#generation);
 
     if (!this.#readyDispatched) {
       this.#readyDispatched = true;
@@ -389,9 +348,13 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
 
   disconnectedCallback(): void {
     this.#extensionHost.disconnect();
+    this.#generation++;
+    this.#renderer?.remove();
+    this.#renderer = undefined;
   }
 
-  attributeChangedCallback(): void {
+  attributeChangedCallback(name: string): void {
+    this.#renderer?.update(name, this.config);
     this.#render();
     this.dispatchEvent(new CustomEvent('honua-map-config-change', {
       bubbles: true,
@@ -406,7 +369,25 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
     this.setAttribute('zoom', String(clampZoom(zoom)));
   }
 
+  async #mountRenderer(generation: number): Promise<void> {
+    const reportError = (error: unknown) => this.dispatchEvent(new CustomEvent('honua-map-error', {
+      bubbles: true, composed: true, detail: { message: error instanceof Error ? error.message : String(error) },
+    }));
+    if (!globalThis.WebGL2RenderingContext) {
+      reportError(new Error('MapLibre requires WebGL 2.'));
+      return;
+    }
+    try {
+      const { mountEmbedMap } = await import('./embed-map-renderer');
+      if (generation !== this.#generation) return;
+      this.#renderer = mountEmbedMap(this.#query('.surface'), this.config, reportError);
+    } catch (error) {
+      if (generation === this.#generation) reportError(error);
+    }
+  }
+
   refresh(): void {
+    this.#renderer?.resize();
     this.#render();
   }
 
@@ -464,27 +445,28 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
       }
 
       if (target.dataset.action === 'zoom-in') {
-        this.setAttribute('zoom', String(clampZoom(this.config.zoom + 1)));
+        this.setAttribute('zoom', String(clampZoom((this.#renderer?.zoom() ?? this.config.zoom) + 1)));
       }
 
       if (target.dataset.action === 'zoom-out') {
-        this.setAttribute('zoom', String(clampZoom(this.config.zoom - 1)));
+        this.setAttribute('zoom', String(clampZoom((this.#renderer?.zoom() ?? this.config.zoom) - 1)));
       }
     };
 
     this.#query<HTMLElement>('.map').onkeydown = (event) => {
+      if (event.target instanceof HTMLCanvasElement) return;
       if (!this.config.interactive) {
         return;
       }
 
       if (event.key === '+' || event.key === '=') {
         event.preventDefault();
-        this.setAttribute('zoom', String(clampZoom(this.config.zoom + 1)));
+        this.setAttribute('zoom', String(clampZoom((this.#renderer?.zoom() ?? this.config.zoom) + 1)));
       }
 
       if (event.key === '-' || event.key === '_') {
         event.preventDefault();
-        this.setAttribute('zoom', String(clampZoom(this.config.zoom - 1)));
+        this.setAttribute('zoom', String(clampZoom((this.#renderer?.zoom() ?? this.config.zoom) - 1)));
       }
     };
   }

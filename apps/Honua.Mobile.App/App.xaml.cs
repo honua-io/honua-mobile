@@ -13,6 +13,18 @@ public partial class App : Application
     protected override Window CreateWindow(IActivationState? activationState)
     {
         // Resolve the page after the application resources used by its XAML are loaded.
-        return new Window(_services.GetRequiredService<MainPage>());
+#if HONUA_MAP_SMOKE
+        var mapPage = new MapPage();
+        WindowsMapSmoke.Observe(mapPage, _services);
+        return new Window(mapPage);
+#else
+        var mainPage = _services.GetRequiredService<MainPage>();
+#if WINDOWS
+        mainPage.Title = "Offline sync";
+        return new Window(new TabbedPage { Children = { mainPage, new MapPage() } });
+#else
+        return new Window(mainPage);
+#endif
+#endif
     }
 }

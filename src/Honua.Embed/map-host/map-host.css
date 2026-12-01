@@ -1,0 +1,3 @@
+html, body, #map { width: 100%; height: 100%; margin: 0; }
+.honua-user-location { width: 14px; height: 14px; border: 2px solid white; border-radius: 50%; background: #1671bb; }
+.honua-annotation-text { white-space: pre-wrap; }
