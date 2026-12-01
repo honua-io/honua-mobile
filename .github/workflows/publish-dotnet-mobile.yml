@@ -88,7 +88,7 @@ jobs:
         run: |
           npm ci
           npm run build:map-host
-          npm exec -- playwright install chromium
+          node ./node_modules/@playwright/test/cli.js install chromium
 
       - name: Verify neutral and Windows NuGet consumers and render the installed host
         run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" nupkgs
