@@ -61,21 +61,41 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
         {
             page.Loaded -= Run;
             var runId = Platform.CurrentActivity?.Intent?.GetStringExtra("honua-run-id") ?? "manual";
-            var stage = "load packaged map and worker";
+            var stage = "mount WebView at the initial one-DIP height";
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var ct = timeout.Token;
             try
             {
-                await ready.Task.WaitAsync(ct);
-                // Navigation and grid layout can mount a map before it gets its final visible bounds.
-                grid.RowDefinitions[0].Height = GridLength.Star;
-                while (map.Height <= 1 || Math.Abs(map.Height * 2 - grid.Height) > 2)
+                NativeWebView? web;
+                while ((web = (map.Handler?.PlatformView as FrameLayout)?.GetChildAt(0) as NativeWebView) is null ||
+                    web.Height <= 0 || map.Height <= 0 || grid.Height <= 2)
                 {
                     await Task.Delay(50, ct);
                 }
 
                 var frame = (FrameLayout)map.Handler!.PlatformView!;
-                var web = (NativeWebView)frame.GetChildAt(0)!;
+                stage = "construct the map canvas in the one-DIP row";
+                while (await EvaluateAsync(web, "Boolean(document.querySelector('canvas.maplibregl-canvas'))", ct) != "true")
+                {
+                    await Task.Delay(50, ct);
+                }
+
+                if (map.Height > 2)
+                {
+                    throw new InvalidOperationException($"Expected a one-DIP mount, got {map.Height}.");
+                }
+
+                // Navigation lays out Field's visible page independently of the first rendered frame.
+                stage = "expand map to the initial visible viewport";
+                var visibleHeight = Math.Floor(grid.Height / 2);
+                grid.RowDefinitions[0].Height = new GridLength(visibleHeight);
+                while (Math.Abs(map.Height - visibleHeight) > 2)
+                {
+                    await Task.Delay(50, ct);
+                }
+
+                stage = "wait for the packaged map to become ready";
+                await ready.Task.WaitAsync(ct);
                 stage = "initial projection and rendered GeoJSON";
                 await CheckSiteAsync(map, ct);
                 stage = "visible WebGL pixels after initial layout";
@@ -85,14 +105,15 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 var x = origin[0] + web.Width / 4;
                 await CheckPixelAsync(x, origin[1] + web.Height / 4, BasemapColor, ct);
                 stage = "WebView follows resized map bounds";
-                var originalHeight = map.Height;
                 // This point is halfway down the empty second row. A pre-resize frame is white here.
                 var expandedY = origin[1] + web.Height + web.Height / 2;
                 await CheckPixelAsync(x, expandedY, Android.Graphics.Color.White, ct);
+                grid.RowDefinitions[0].Height = GridLength.Star;
                 grid.RowDefinitions[1].Height = new GridLength(0);
-                while (map.Height < originalHeight * 1.75)
+                while (origin[1] + web.Height <= expandedY)
                 {
                     await Task.Delay(50, ct);
+                    web.GetLocationInWindow(origin);
                 }
 
                 await CheckSiteAsync(map, ct);
@@ -189,7 +210,25 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
             }
             catch (Exception error)
             {
-                Android.Util.Log.Error("HonuaMapSmoke", $"{runId} FAIL during {stage}. {lastError} {error}");
+                var web = (map.Handler?.PlatformView as FrameLayout)?.GetChildAt(0) as NativeWebView;
+                var document = "unavailable";
+                if (web is not null)
+                {
+                    try
+                    {
+                        using var diagnostic = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        document = await EvaluateAsync(web, """
+                            ({url: location.href, document: document.readyState, viewport: [innerWidth, innerHeight],
+                              canvas: document.querySelector('canvas')?.getBoundingClientRect(),
+                              resources: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)})
+                            """, diagnostic.Token);
+                    }
+                    catch (OperationCanceledException) { }
+                }
+
+                Android.Util.Log.Error("HonuaMapSmoke",
+                    $"{runId} FAIL during {stage}. {lastError} Grid {grid.Width}x{grid.Height}, map {map.Width}x{map.Height}, " +
+                    $"WebView {web?.Width}x{web?.Height}, document {document}. {error}");
             }
         }
     }
