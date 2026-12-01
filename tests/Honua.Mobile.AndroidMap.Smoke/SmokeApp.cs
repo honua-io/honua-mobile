@@ -37,16 +37,21 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
             Zoom = 12,
         };
         var ready = NewSignal();
+        var runCancellation = new CancellationTokenSource();
         string? lastError = null;
         map.MapReady += (_, _) => ready.TrySetResult();
-        map.MapError += (_, error) =>
+        map.MapError += OnMapError;
+
+        void OnMapError(object? sender, HonuaMapErrorEventArgs error)
         {
             lastError = $"{error.Code}: {error.Message}";
             if (!error.IsRecoverable)
             {
                 ready.TrySetException(new InvalidOperationException(lastError));
+                runCancellation.Cancel();
             }
-        };
+        }
+
         var grid = new Grid
         {
             BackgroundColor = Colors.White,
@@ -62,8 +67,8 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
             page.Loaded -= Run;
             var runId = Platform.CurrentActivity?.Intent?.GetStringExtra("honua-run-id") ?? "manual";
             var stage = "mount WebView at the initial one-DIP height";
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-            var ct = timeout.Token;
+            runCancellation.CancelAfter(TimeSpan.FromSeconds(120));
+            var ct = runCancellation.Token;
             try
             {
                 NativeWebView? web;
@@ -80,9 +85,12 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                     await Task.Delay(50, ct);
                 }
 
-                if (map.Height > 2)
+                var density = web.Resources!.DisplayMetrics!.Density;
+                if (Math.Abs(map.Height - 1) > 0.5 || frame.Height != web.Height ||
+                    frame.Height < Math.Floor(density) || frame.Height > Math.Ceiling(density))
                 {
-                    throw new InvalidOperationException($"Expected a one-DIP mount, got {map.Height}.");
+                    throw new InvalidOperationException(
+                        $"Expected a one-DIP canvas at density {density}, got map {map.Height} DIP, frame {frame.Height}px, WebView {web.Height}px.");
                 }
 
                 // Navigation lays out Field's visible page independently of the first rendered frame.
@@ -229,6 +237,11 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 Android.Util.Log.Error("HonuaMapSmoke",
                     $"{runId} FAIL during {stage}. {lastError} Grid {grid.Width}x{grid.Height}, map {map.Width}x{map.Height}, " +
                     $"WebView {web?.Width}x{web?.Height}, document {document}. {error}");
+            }
+            finally
+            {
+                map.MapError -= OnMapError;
+                runCancellation.Dispose();
             }
         }
     }
