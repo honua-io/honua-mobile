@@ -60,7 +60,8 @@ export class MapHostBridge {
   private styleKey?: string;
   private lastMove = -Infinity;
 
-  constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void) {}
+  constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void,
+    private readonly onMapCreated?: (map: MapLibre) => void) {}
 
   private emit(type: string, payload: Record<string, unknown> = {}) {
     this.post({ type, v: 1, ...payload });
@@ -102,6 +103,7 @@ export class MapHostBridge {
       minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
       transformRequest: url => ({ url: resourceUrl(url, this.origin) }) });
     this.map = map;
+    this.onMapCreated?.(map);
     this.overlays = new MapOverlays(map, this.origin);
     map.on('error', event => {
       if (this.loadingStyle) this.styleKey = undefined;

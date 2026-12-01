@@ -11,6 +11,7 @@ using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
 using NativeWebView = Android.Webkit.WebView;
+using PixelCopy = Android.Views.PixelCopy;
 
 namespace Honua.Mobile.AndroidMap.Smoke;
 
@@ -28,7 +29,8 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
         {
             StyleSource = HonuaMapStyleSource.FromJson("""
                 {"version":8,"sources":{"sites":{"type":"geojson","data":"https://honua-local.invalid/offline/features/dynamic/sites"}},
-                 "layers":[{"id":"survey","type":"circle","source":"sites","paint":{"circle-radius":8}}]}
+                 "layers":[{"id":"basemap","type":"background","paint":{"background-color":"#2566b8"}},
+                 {"id":"survey","type":"circle","source":"sites","paint":{"circle-radius":8}}]}
                 """),
             Center = Site,
             Zoom = 12,
@@ -44,7 +46,9 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 ready.TrySetException(new InvalidOperationException(lastError));
             }
         };
-        var page = new ContentPage { Content = map };
+        var grid = new Grid { RowDefinitions = { new RowDefinition(new GridLength(1)), new RowDefinition(GridLength.Star) } };
+        grid.Add(map);
+        var page = new ContentPage { Content = grid };
         page.Loaded += Run;
         return new Window(page);
 
@@ -58,19 +62,24 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
             try
             {
                 await ready.Task.WaitAsync(ct);
+                // Navigation and grid layout can mount a map before it gets its final visible bounds.
+                grid.RowDefinitions[0].Height = GridLength.Star;
                 var frame = (FrameLayout)map.Handler!.PlatformView!;
                 var web = (NativeWebView)frame.GetChildAt(0)!;
                 stage = "initial projection and rendered GeoJSON";
                 await CheckSiteAsync(map, ct);
+                stage = "visible WebGL pixels after initial layout";
+                await CheckMapPixelsAsync(web, ct);
                 stage = "WebView follows resized map bounds";
                 var originalHeight = map.Height;
-                page.Padding = new Thickness(0, 0, 0, 64);
+                page.Padding = new Thickness(0, 0, 0, 96);
                 while (map.Height > originalHeight - 32)
                 {
                     await Task.Delay(50, ct);
                 }
 
                 await CheckSiteAsync(map, ct);
+                await CheckMapPixelsAsync(web, ct);
                 stage = "background and UI camera command order";
                 // Keep the UI queue occupied until the older background send has been enqueued.
                 var controller = ((HonuaMapViewHandler)map.Handler!).ActiveController!;
@@ -227,6 +236,50 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
 
             await Task.Delay(100, ct);
         }
+    }
+
+    private static async Task CheckMapPixelsAsync(NativeWebView web, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(26))
+        {
+            throw new PlatformNotSupportedException("The visual smoke requires Android PixelCopy.");
+        }
+
+        var window = Platform.CurrentActivity!.Window!;
+        using var bitmap = Android.Graphics.Bitmap.CreateBitmap(1, 1, Android.Graphics.Bitmap.Config.Argb8888!)!;
+        using var queue = new Android.OS.Handler(Android.OS.Looper.MainLooper!);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var origin = new int[2];
+            web.GetLocationInWindow(origin);
+            // Probe the basemap away from the centered survey feature and map controls.
+            var x = origin[0] + web.Width / 4;
+            var y = origin[1] + web.Height / 4;
+            using var bounds = new Android.Graphics.Rect(x, y, x + 1, y + 1);
+            var sampled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var listener = new PixelResult(sampled);
+            PixelCopy.Request(window, bounds, bitmap, listener, queue);
+            var status = await sampled.Task;
+            var pixel = new Android.Graphics.Color(bitmap.GetPixel(0, 0));
+            if (status == 0 && Math.Abs(pixel.R - 37) <= 2 && Math.Abs(pixel.G - 102) <= 2 && Math.Abs(pixel.B - 184) <= 2)
+            {
+                return;
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new InvalidOperationException($"PixelCopy status {status}, expected blue basemap at ({x},{y}), sampled {pixel}.");
+            }
+
+            await Task.Delay(100, ct);
+        }
+    }
+
+    private sealed class PixelResult(TaskCompletionSource<int> result) : Java.Lang.Object, PixelCopy.IOnPixelCopyFinishedListener
+    {
+        public void OnPixelCopyFinished(int copyResult) => result.TrySetResult(copyResult);
     }
 
     private static Task<string> EvaluateAsync(NativeWebView web, string script, CancellationToken ct)
