@@ -11,8 +11,19 @@
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(TargetFramework)' != '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe' or '$(AndroidApplication)' == 'true')">
+    <_HonuaMapsPlatform>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</_HonuaMapsPlatform>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_HonuaMapsPlatform)' == 'android'">
+    <AndroidAsset Include="$(HonuaMapHostDirectory)/**/*" LogicalName="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(_HonuaMapsPlatform)' == 'ios' or '$(_HonuaMapsPlatform)' == 'maccatalyst'">
+    <BundleResource Include="$(HonuaMapHostDirectory)/**/*" LogicalName="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <Target Name="RequireHonuaMapHost" BeforeTargets="PrepareForBuild"
-          Condition="'$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+          Condition="'$(_HonuaMapsPlatform)' == 'android' or '$(_HonuaMapsPlatform)' == 'ios' or '$(_HonuaMapsPlatform)' == 'maccatalyst' or ('$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows')">
     <Error Condition="!Exists('$(HonuaMapHostDirectory)/map-host.html')"
            Text="Missing Honua map-host.html under $(HonuaMapHostDirectory). For a source checkout, run npm ci --prefix src/Honua.Embed and npm run build:map-host --prefix src/Honua.Embed." />
   </Target>

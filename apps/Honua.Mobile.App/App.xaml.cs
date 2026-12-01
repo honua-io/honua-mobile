@@ -15,7 +15,11 @@ public partial class App : Application
         // Resolve the page after the application resources used by its XAML are loaded.
 #if HONUA_MAP_SMOKE
         var mapPage = new MapPage();
+#if IOS
+        AppleMapSmoke.Observe(mapPage, _services);
+#else
         WindowsMapSmoke.Observe(mapPage, _services);
+#endif
         return new Window(mapPage);
 #else
         var mainPage = _services.GetRequiredService<MainPage>();

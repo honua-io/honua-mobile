@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 MAPS = "Honua.Mobile.Maui.Maps"
-MOBILE_DEPENDENCIES = ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", MAPS)
+MAP_DEPENDENCIES = ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", MAPS)
+CANDIDATES = (*MAP_DEPENDENCIES, "Honua.Mobile.Offline.Tasks")
 WINDOWS_TFM = "net11.0-windows10.0.19041.0"
 HOST = ROOT / "src" / "Honua.Embed" / "dist" / "map-host"
 
@@ -42,8 +44,9 @@ def asset_hashes(directory):
     }
 
 
-def check_consumer(tfm, version, config, scratch, package_dir):
+def check_consumer(tfm, version, config, scratch, package_dir, dll, bundle):
     windows = tfm == WINDOWS_TFM
+    native = not windows and tfm != "net11.0"
     consumer = scratch / tfm
     consumer.mkdir()
     project = consumer / "Consumer.csproj"
@@ -67,18 +70,25 @@ if (controller.Camera != HonuaCameraState.Default) throw new System.Exception("U
     env = dict(os.environ, NUGET_PACKAGES=str(scratch / "restored"))
     output = consumer / "output"
     options = cross_target(windows)
-    if options:
-        # MAUI's native PRI resources require the Windows SDK's MakePri.exe.
-        # Cross-build the consumer and deploy its content without expanding those resources.
-        options.append("-p:ExpandPriResources=false")
-    subprocess.run(
-        ["dotnet", "build", project, "-c", "Release", "-o", output, "--disable-build-servers",
-         f"-p:RestoreConfigFile={config}", *options],
-        cwd=ROOT, check=True, env=env,
-    )
+    if native:
+        subprocess.run(["dotnet", "restore", project, "--configfile", config], cwd=ROOT, check=True, env=env)
+        item = "AndroidAsset" if tfm.endswith("-android") else "BundleResource"
+        query = subprocess.check_output(["dotnet", "msbuild", project, "-nologo", f"-getItem:{item}"],
+                                        cwd=ROOT, env=env, text=True)
+        items = json.loads(query)["Items"][item]
+        deployed = {asset["LogicalName"].replace("\\", "/"): hashlib.sha256(Path(asset["FullPath"]).read_bytes()).hexdigest()
+                    for asset in items if asset.get("LogicalName", "").replace("\\", "/").startswith("HonuaMapAssets/")}
+        if deployed != {f"HonuaMapAssets/{path}": digest for path, digest in bundle.items()}:
+            raise ValueError(f"{tfm} did not deploy the candidate host assets as {item}")
+    else:
+        subprocess.run(
+            ["dotnet", "build", project, "-c", "Release", "-o", output, "--disable-build-servers",
+             f"-p:RestoreConfigFile={config}", *options],
+            cwd=ROOT, check=True, env=env,
+        )
     assets = json.loads((consumer / "obj" / "project.assets.json").read_text(encoding="utf-8-sig"))
     restored = next(iter(assets["targets"].values()))
-    for name in MOBILE_DEPENDENCIES:
+    for name in MAP_DEPENDENCIES:
         key = f"{name}/{version}"
         if key not in restored or assets["libraries"][key]["type"] != "package":
             raise ValueError(f"{tfm} did not restore {key} as a NuGet package")
@@ -87,12 +97,10 @@ if (controller.Camera != HonuaCameraState.Default) throw new System.Exception("U
         installed = Path(env["NUGET_PACKAGES"]) / relative / f"{name}.{version}.nupkg".lower()
         if installed.read_bytes() != (package_dir / f"{name}.{version}.nupkg").read_bytes():
             raise ValueError(f"{tfm} installed different bytes for {key}")
-    lib_tfm = "net11.0-windows10.0.19041" if windows else tfm
-    dll = f"lib/{lib_tfm}/{MAPS}.dll"
     maps = restored[f"{MAPS}/{version}"]
     if dll not in maps["compile"] or dll not in maps["runtime"]:
         raise ValueError(f"{tfm} did not select {dll}")
-    if not windows:
+    if tfm == "net11.0":
         subprocess.run(["dotnet", output / "Consumer.dll"], cwd=ROOT, check=True, env=env)
         if (output / "HonuaMapAssets").exists():
             raise ValueError("The headless consumer unexpectedly deployed browser assets")
@@ -101,7 +109,7 @@ if (controller.Camera != HonuaCameraState.Default) throw new System.Exception("U
 
 
 def cross_target(windows):
-    return ["-p:EnableWindowsTargeting=true"] if windows and os.name != "nt" else []
+    return ["-p:EnableWindowsTargeting=true", "-p:ExpandPriResources=false"] if windows and os.name != "nt" else []
 
 
 def check_package(version, output, scratch):
@@ -111,12 +119,12 @@ def check_package(version, output, scratch):
     nuget_config(config)
 
     # Pack the dependency graph at the version that NuGet encodes in the Maps nuspec.
-    for name in MOBILE_DEPENDENCIES:
+    for name in CANDIDATES:
         project = ROOT / "src" / name / f"{name}.csproj"
         subprocess.run(
             ["dotnet", "pack", project, "-c", "Release", "-o", package_dir,
              f"-p:RestoreConfigFile={config}", f"-p:PackageVersion={version}",
-             f"-p:Version={version}", "-p:TreatWarningsAsErrors=true", *cross_target(name == MAPS)],
+             f"-p:Version={version}", "-p:TreatWarningsAsErrors=true", *(["-p:HonuaMapsBuildAndroid=true", "-p:HonuaMapsBuildApple=true", *cross_target(True)] if name == MAPS else [])],
             cwd=ROOT, check=True,
         )
 
@@ -127,6 +135,19 @@ def check_package(version, output, scratch):
         assemblies = {name for name in archive.namelist() if name.startswith("lib/") and name.endswith(f"/{MAPS}.dll")}
         # NuGet canonicalizes the Windows platform version by omitting its trailing zero.
         expected = {f"lib/net11.0/{MAPS}.dll", f"lib/net11.0-windows10.0.19041/{MAPS}.dll"}
+        native_assemblies = {}
+        platforms = ("android", "ios", "maccatalyst")
+        for platform in platforms:
+            variants = [path for path in assemblies if re.fullmatch(rf"lib/net11\.0-{platform}[0-9.]+/{re.escape(MAPS)}\.dll", path)]
+            if len(variants) != 1:
+                raise ValueError(f"Expected one native {platform} assembly, got {variants}")
+            expected.update(variants)
+            native_assemblies[f"net11.0-{platform}"] = variants[0]
+        nuspec = ET.fromstring(archive.read(f"{MAPS}.nuspec"))
+        groups = {g.attrib.get("targetFramework", "").lower() for g in nuspec.findall(".//{*}dependencies/{*}group")}
+        for platform in platforms:
+            if not any(group.startswith(f"net11.0-{platform}") for group in groups):
+                raise ValueError(f"Missing dependency group for {platform}")
         if assemblies != expected:
             raise ValueError(f"Unexpected Maps assemblies: {sorted(assemblies)}")
         prefix = "HonuaMapAssets/"
@@ -138,8 +159,11 @@ def check_package(version, output, scratch):
         raise ValueError("The packaged map host differs from the slim embed build")
 
     nuget_config(config, package_dir)
-    check_consumer("net11.0", version, config, scratch, package_dir)
-    windows = check_consumer(WINDOWS_TFM, version, config, scratch, package_dir)
+    for tfm, dll in native_assemblies.items():
+        check_consumer(tfm, version, config, scratch, package_dir, dll, bundle)
+    check_consumer("net11.0", version, config, scratch, package_dir, f"lib/net11.0/{MAPS}.dll", bundle)
+    windows = check_consumer(WINDOWS_TFM, version, config, scratch, package_dir,
+                             f"lib/net11.0-windows10.0.19041/{MAPS}.dll", bundle)
     installed_host = windows / "HonuaMapAssets"
     if asset_hashes(installed_host) != bundle:
         raise ValueError("The installed Windows map host differs from the candidate package")
@@ -150,7 +174,8 @@ def check_package(version, output, scratch):
         env=dict(os.environ, HONUA_MAP_BROWSER_ASSET_DIR=str(installed_host)),
     )
     output.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(maps, output / maps.name)
+    for package in package_dir.glob("*.nupkg"):
+        shutil.copy2(package, output / package.name)
     print(f"Verified package: {output / maps.name}", flush=True)
 
 

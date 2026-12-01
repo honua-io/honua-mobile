@@ -36,7 +36,7 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 | **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
 | **Honua.Mobile.Offline** | Composable SQLCipher-capable SQLite offline stores (`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
 | **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
-| **Honua.Mobile.Maui.Maps** | MAUI map control with an offline MapLibre host and Windows WebView2 renderer | Planned for the next public Mobile release |
+| **Honua.Mobile.Maui.Maps** | MAUI map control with a bundled MapLibre host for Android, iOS, Mac Catalyst and Windows | Planned for the next public Mobile release |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
 | **@honua-io/embed** | Framework-agnostic `<honua-map>` and `<honua-scene>` web components (plus React/Vue/Angular wrappers) for ISV embeds | Public release target: [npmjs.com](https://www.npmjs.com/package/@honua-io/embed), from signed `mobile-embed-v*` tags |
 
@@ -192,21 +192,34 @@ application screens. Routing, geocoding, field form schemas, validation engines,
 other platform-neutral server APIs compose directly from `Honua.Sdk.*` packages using
 `HonuaAuthHttpMessageHandler`. See [runtime package scope](docs/guides/field-runtime-scope.md).
 
-### Windows map view
+### MAUI map view
 
 Reference `Honua.Mobile.Maui.Maps` and call `builder.UseHonuaMaps()` in
-`MauiProgram` with `using Honua.Mobile.Maui.Maps;`. The Windows handler uses
-the WebView2 Runtime and loads MapLibre and its worker from the app package.
-The reference app’s **Map** tab renders an offline GeoJSON survey site in
-Honolulu. Tap the site to see its name.
+`MauiProgram` with `using Honua.Mobile.Maui.Maps;`. Android uses the system
+WebView, iOS and Mac Catalyst use WKWebView, and Windows uses WebView2.
+The package supplies the MapLibre host, worker and stylesheets. The Windows
+reference app’s **Map** tab shows an offline GeoJSON survey in Honolulu.
 
-When building from a source checkout, generate the host assets before building
-the Windows app.
+Set `HonuaMapView.ShowUserLocation` to request location while the map is visible
+and the app is in the foreground. On Android declare
+`android.permission.ACCESS_COARSE_LOCATION` and, for precise fixes,
+`android.permission.ACCESS_FINE_LOCATION`. On Apple platforms provide
+`NSLocationWhenInUseUsageDescription` in the app’s Info.plist. Apps can
+register their own `IHonuaDeviceLocationPermissionService` and
+`IHonuaDeviceLocationProvider` through DI.
+
+For a source checkout, build the host before running a platform smoke test.
 
 ```bash
 npm ci --prefix src/Honua.Embed
 npm run build:map-host --prefix src/Honua.Embed
+scripts/run-android-map-smoke.sh  # connected Android device or emulator
+scripts/run-ios-map-smoke.sh      # macOS with Xcode 27 and an iPhone simulator
 ```
+
+Source project references require `-p:HonuaMapsBuildAndroid=true` or
+`-p:HonuaMapsBuildApple=true` for their native target. A NuGet reference
+selects the target and bundles the host assets automatically.
 
 ### 3D Scene Metadata
 
