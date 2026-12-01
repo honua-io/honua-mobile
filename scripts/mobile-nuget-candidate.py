@@ -2,7 +2,7 @@
 # Copyright (c) Honua. All rights reserved.
 # Licensed under the Apache License, Version 2.0.
 
-"""Validate the four Mobile NuGet projects and write a release candidate receipt."""
+"""Validate the Mobile NuGet projects and write a release candidate receipt."""
 
 import argparse
 import json
@@ -16,6 +16,7 @@ PACKAGE_IDS = (
     "Honua.Mobile.Sdk",
     "Honua.Mobile.Offline",
     "Honua.Mobile.Maui",
+    "Honua.Mobile.Maui.Maps",
     "Honua.Mobile.Offline.Tasks",
 )
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
@@ -68,7 +69,7 @@ def main() -> None:
             expected = {f"{package}.{args.version}.nupkg" for package in PACKAGE_IDS}
             actual = {path.name for path in args.packages.glob("*.nupkg") if path.is_file()}
             if actual != expected:
-                raise ValueError(f"Expected the four exact candidate packages, found {sorted(actual)}")
+                raise ValueError(f"Expected the exact candidate packages, found {sorted(actual)}")
         if args.require_unpublished:
             require_unpublished(args.version)
     except (OSError, ET.ParseError, ValueError) as error:

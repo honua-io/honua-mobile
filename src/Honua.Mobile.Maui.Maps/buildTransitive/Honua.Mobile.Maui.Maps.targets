@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <HonuaMapHostDirectory Condition="'$(HonuaMapHostDirectory)' == ''">$(MSBuildThisFileDirectory)../HonuaMapAssets</HonuaMapHostDirectory>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <Content Include="$(HonuaMapHostDirectory)/**/*" Pack="false"
+             Link="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="RequireHonuaMapHost" BeforeTargets="PrepareForBuild"
+          Condition="'$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <Error Condition="!Exists('$(HonuaMapHostDirectory)/map-host.html')"
+           Text="Missing Honua map-host.html under $(HonuaMapHostDirectory). For a source checkout, run npm ci --prefix src/Honua.Embed and npm run build:map-host --prefix src/Honua.Embed." />
+  </Target>
+</Project>

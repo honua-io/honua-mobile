@@ -32,7 +32,7 @@ ownership boundary.
 
 ## Setup
 
-The shared SDK and four public Mobile package IDs restore from nuget.org.
+The shared SDK and public Mobile package IDs restore from nuget.org.
 Consumers of legacy private Mobile package IDs need read access to the
 `github-honua` source listed in `NuGet.config`.
 

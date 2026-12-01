@@ -29,7 +29,7 @@ Options:
   -h, --help             Show this help.
 
 GitHub Packages:
-  The Honua.Sdk.* dependencies and the four public Honua.Mobile packages
+  The Honua.Sdk.* dependencies and the public Honua.Mobile packages
   restore from nuget.org. For legacy private Mobile package IDs, set
   HONUA_GITHUB_PACKAGES_USER and
   HONUA_GITHUB_PACKAGES_TOKEN with read:packages access.
@@ -109,6 +109,7 @@ make_nuget_config() {
       <package pattern="Honua.Mobile.Sdk" />
       <package pattern="Honua.Mobile.Offline" />
       <package pattern="Honua.Mobile.Maui" />
+      <package pattern="Honua.Mobile.Maui.Maps" />
       <package pattern="Honua.Mobile.Offline.Tasks" />
       <package pattern="*" />
     </packageSource>

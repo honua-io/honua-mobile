@@ -35,7 +35,75 @@ env:
   DOTNET_NOLOGO: true
 
 jobs:
+  version:
+    name: Resolve NuGet version
+    runs-on: ubuntu-latest
+    outputs:
+      package-version: ${{ steps.version.outputs.package_version }}
+    steps:
+      - name: Resolve package version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            package_version="${GITHUB_REF_NAME#mobile-dotnet-v}"
+          else
+            package_version="${REQUESTED_VERSION:-0.1.0-ci.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}}"
+          fi
+
+          if [[ ! "${package_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Package version must be a NuGet major.minor.patch version with an optional prerelease suffix."
+            exit 1
+          fi
+
+          echo "package_version=${package_version}" >> "${GITHUB_OUTPUT}"
+
+  maps:
+    name: Pack Maps on Windows
+    needs: version
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.x'
+
+      - name: Build the offline 2D map host
+        working-directory: src/Honua.Embed
+        run: |
+          npm ci
+          npm run build:map-host
+
+      - name: Pack Maps and verify a Windows NuGet consumer
+        run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" nupkgs
+
+      - name: Upload the checked Maps package
+        id: artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: maps-${{ github.run_id }}-${{ github.run_attempt }}
+          path: nupkgs/Honua.Mobile.Maui.Maps.*.nupkg
+          if-no-files-found: error
+
   package-smoke:
+    needs: [version, maps]
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package-version }}
     name: Package Smoke
     runs-on: ubuntu-latest
     permissions:
@@ -43,7 +111,7 @@ jobs:
       id-token: write
       attestations: write
     outputs:
-      package-version: ${{ steps.version.outputs.package_version }}
+      package-version: ${{ needs.version.outputs.package-version }}
       package-ids: ${{ steps.selection.outputs.package_ids }}
       tasks-sdk: ${{ steps.selection.outputs.tasks_sdk }}
       tag-object: ${{ steps.verify-tag.outputs.tag_object }}
@@ -150,27 +218,6 @@ jobs:
           echo "NUGET_HTTP_CACHE_PATH=${RUNNER_TEMP}/honua-mobile-public-nuget/http-cache" >> "${GITHUB_ENV}"
           echo "NUGET_PLUGINS_CACHE_PATH=${RUNNER_TEMP}/honua-mobile-public-nuget/plugin-cache" >> "${GITHUB_ENV}"
 
-      - name: Resolve package version
-        id: version
-        shell: bash
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
-            package_version="${GITHUB_REF_NAME#mobile-dotnet-v}"
-          else
-            package_version="${REQUESTED_VERSION:-0.1.0-ci.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}}"
-          fi
-
-          if [[ ! "${package_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::Package version must be a NuGet major.minor.patch version with an optional prerelease suffix."
-            exit 1
-          fi
-
-          echo "PACKAGE_VERSION=${package_version}" >> "${GITHUB_ENV}"
-          echo "package_version=${package_version}" >> "${GITHUB_OUTPUT}"
-
       - name: Select the packages for this release
         id: selection
         env:
@@ -186,7 +233,7 @@ jobs:
               pin = os.environ["DRY_RUN_TASKS_SDK"] or pin
           elif not pin:
               raise SystemExit("A public release requires the checked-in Honua.Sdk.Field pin")
-          ids = ["Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui"]
+          ids = ["Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", "Honua.Mobile.Maui.Maps"]
           if pin:
               if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", pin):
                   raise SystemExit("Expected an exact Honua.Sdk.Field version")
@@ -213,7 +260,7 @@ jobs:
             exit 1
           fi
 
-      - name: Require the four checked-in packages to match the release
+      - name: Require the checked-in packages to match the release
         if: ${{ github.event_name == 'push' || inputs.release_candidate }}
         run: python3 scripts/mobile-nuget-candidate.py "${PACKAGE_VERSION}" "$(git rev-parse HEAD)"
 
@@ -250,6 +297,7 @@ jobs:
             "tests/Honua.Mobile.Sdk.Tests/Honua.Mobile.Sdk.Tests.csproj"
             "tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj"
             "tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj"
+            "tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj"
             "tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj"
           )
 
@@ -287,6 +335,13 @@ jobs:
         env:
           TASKS_SDK: ${{ steps.selection.outputs.tasks_sdk }}
         run: scripts/check-offline-tasks-package.sh nupkgs "${PACKAGE_VERSION}" "${TASKS_SDK}" "${PUBLIC_NUGET_CONFIG}"
+
+      - name: Download the verified multi-target Maps package
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.maps.outputs.artifact-id }}
+          merge-multiple: true
+          path: nupkgs
 
       - name: Checksum the package set
         working-directory: nupkgs
@@ -420,7 +475,7 @@ jobs:
 
           popd >/dev/null
 
-      - name: Verify the exact four public package artifacts
+      - name: Verify the exact public package artifacts
         if: ${{ github.event_name == 'push' }}
         env:
           TASKS_SDK: ${{ steps.selection.outputs.tasks_sdk }}

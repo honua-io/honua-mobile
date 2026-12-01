@@ -3,7 +3,7 @@
 Honua Mobile has two independent, immutable public release lanes:
 
 - `mobile-dotnet-vX.Y.Z[-prerelease]` publishes `Honua.Mobile.Sdk`,
-  `Honua.Mobile.Offline`, `Honua.Mobile.Maui`, and
+  `Honua.Mobile.Offline`, `Honua.Mobile.Maui`, `Honua.Mobile.Maui.Maps`, and
   `Honua.Mobile.Offline.Tasks` to nuget.org.
 - `mobile-embed-vX.Y.Z[-prerelease]` publishes `@honua-io/embed` to npmjs.com.
 
@@ -24,7 +24,8 @@ outside GitHub:
    Trusted Publishing policy for repository owner `honua-io`, repository
    `honua-mobile`, workflow file `publish-dotnet-mobile.yml`, environment
    `public-nuget`. Grant the policy permission to publish new packages for the first
-   release of each ID, including `Honua.Mobile.Offline.Tasks`. The account must
+   release of each ID, including `Honua.Mobile.Offline.Tasks` and
+   `Honua.Mobile.Maui.Maps`. The account must
    control the selected IDs (reserve the `Honua.Mobile.*` prefix if desired).
 2. Create a protected GitHub environment named `public-nuget` in this
    repository and require the desired human reviewers. In its deployment rules,
@@ -54,7 +55,7 @@ package for that exact version must already be on nuget.org. The package-smoke
 job installs the locally packed mobile packages using only a local source and
 nuget.org, so a missing private-only dependency fails before publication.
 
-The four-package release uses the public Honua .NET SDK `5.3.0` train. The
+The mobile release uses the public Honua .NET SDK `5.3.0` train. The
 optional `Honua.Mobile.Offline.Tasks` adapter targets .NET 11 and uses the typed
 asset-request API in `Honua.Sdk.Field` `5.3.0`, pinned by
 `HonuaWorkTasksSdkVersion` in `Directory.Build.props`.
@@ -64,9 +65,15 @@ checked-in pin. The smoke job restores the adapter as the
 only Mobile reference in its test project, checks the installed package bytes
 and dependency versions, and exercises its offline queue and retry behavior.
 
+The Windows packaging job builds the 2D map host from the npm lockfile and packs
+the neutral .NET 11 and Windows assemblies in one `Honua.Mobile.Maui.Maps`
+package. It builds a standalone Windows NuGet consumer and compares the copied
+`HonuaMapAssets` files with the bundle. An app consuming the package needs no npm
+build step. The release job includes that verified package in its checksum set.
+
 ## Cut the .NET package set
 
-1. Set the same `<PackageVersion>` in all four package projects. Merge to
+1. Set the same `<PackageVersion>` in all five package projects. Merge to
    protected `trunk` and let required CI pass.
 2. Run the release candidate dry run on that commit. Use the checked-in version.
 
@@ -91,7 +98,7 @@ and dependency versions, and exercises its offline queue and retry behavior.
 4. Approve the `public-nuget` job after Package Smoke verifies the tag and its
    target against the pinned release policy. The workflow also accepts
    GitHub-verified OpenPGP or SSH signatures. The publish job checks that all
-   four package versions are absent before pushing any member of the set.
+   five package versions are absent before pushing any member of the set.
 5. Require the anonymous nuget.org restore and GitHub Release jobs to pass.
 
 NuGet package versions cannot be replaced. Any content correction requires a
