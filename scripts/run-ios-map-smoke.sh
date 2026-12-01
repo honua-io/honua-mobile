@@ -63,12 +63,10 @@ except BlockingIOError:
 ' "$udid"
 
 run_map_smoke() {
-  xcrun simctl boot "$udid" >/dev/null 2>&1 || true
-  xcrun simctl bootstatus "$udid" -b
   dotnet build "$app_dir/Honua.Mobile.App.csproj" -f net11.0-ios -c "$configuration" -r "$rid" \
     -p:HonuaMapsBuildApple=true -p:HonuaMapSmoke=true -p:ApplicationId="$bundle_id" -p:TreatWarningsAsErrors=true
   app="$app_dir/bin/$configuration/net11.0-ios/$rid/Honua.Mobile.App.app"
-  xcrun simctl install "$udid" "$app"
+  bash "$root/scripts/install-ios-simulator-app.sh" "$udid" "$app"
   container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
   result="$container/Documents/honua-ios-map-smoke.txt"
   rm -f "$result"

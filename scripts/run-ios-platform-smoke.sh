@@ -81,8 +81,6 @@ else:
 }
 
 simulator_udid="$(resolve_simulator_udid)"
-xcrun simctl boot "${simulator_udid}" >/dev/null 2>&1 || true
-xcrun simctl bootstatus "${simulator_udid}" -b
 
 dotnet build "${PROJECT_PATH}" \
   --configuration "${CONFIGURATION}" \
@@ -97,8 +95,7 @@ if [[ -z "${app_path}" ]]; then
   exit 1
 fi
 
-xcrun simctl uninstall "${simulator_udid}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
-xcrun simctl install "${simulator_udid}" "${app_path}"
+bash "${ROOT_DIR}/scripts/install-ios-simulator-app.sh" "${simulator_udid}" "${app_path}" "${BUNDLE_ID}"
 
 data_container="$(xcrun simctl get_app_container "${simulator_udid}" "${BUNDLE_ID}" data)"
 documents_dir="${data_container}/Documents"

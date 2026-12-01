@@ -11,6 +11,8 @@
     <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">10.0.17763.0</SupportedOSPlatformVersion>
     <!-- The Windows app resource indexer resolves referenced PRI files using the app's RID. -->
     <IsRidAgnostic Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">false</IsRidAgnostic>
+    <!-- The host assets are loose files. Maps has no indexed Windows resources to cross-pack. -->
+    <IncludeProjectPriFile Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0' and !$([MSBuild]::IsOSPlatform('Windows')) and '$(AppxGeneratePriEnabled)' == 'false'">false</IncludeProjectPriFile>
     <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../Honua.Embed/dist/map-host</HonuaMapHostDirectory>
     <!-- The bundled CSS belongs to MapLibre. Keep it in the NuGet asset set. -->
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
