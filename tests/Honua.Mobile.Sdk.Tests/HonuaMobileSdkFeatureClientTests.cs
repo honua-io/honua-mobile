@@ -368,17 +368,20 @@ public sealed class HonuaMobileSdkFeatureClientTests
         Assert.Equal(7, deleteResult.AttachmentId);
     }
 
-    [Fact]
-    public async Task ListAttachmentsAsync_OnFeatureNotFound_QueriesLayerOnceWithSameCredentials()
+    [Theory]
+    [InlineData("")]
+    [InlineData("/tenant/mobile")]
+    public async Task ListAttachmentsAsync_OnFeatureNotFound_QueriesLayerOnceWithSameCredentials(string basePath)
     {
         const string layerPath = "/rest/services/Utilities/Assets/FeatureServer/0";
         var requestedPaths = new List<string>();
+        var featurePath = basePath + layerPath + "/42/attachments";
         var handler = new StubHttpMessageHandler((request, _) =>
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal("Bearer attachment-session", request.Headers.Authorization?.ToString());
             requestedPaths.Add(request.RequestUri!.AbsolutePath);
-            if (request.RequestUri.AbsolutePath == layerPath + "/42/attachments")
+            if (request.RequestUri.AbsolutePath == featurePath)
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
@@ -405,10 +408,10 @@ public sealed class HonuaMobileSdkFeatureClientTests
             });
         });
 
-        IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler, bearerToken: "attachment-session");
+        IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler, bearerToken: "attachment-session", basePath: basePath);
         var listed = await attachments.ListAttachmentsAsync(AttachmentListRequest());
 
-        Assert.Equal([layerPath + "/42/attachments", layerPath + "/queryAttachments"], requestedPaths);
+        Assert.Equal([featurePath, layerPath + "/queryAttachments"], requestedPaths);
         var attachment = Assert.Single(listed);
         Assert.Equal(42, attachment.ParentObjectId);
         Assert.Equal(7, attachment.AttachmentId);
@@ -531,11 +534,12 @@ public sealed class HonuaMobileSdkFeatureClientTests
             }));
     }
 
-    private static HonuaMobileSdkFeatureClient CreateAdapter(HttpMessageHandler handler, string? bearerToken = null)
+    private static HonuaMobileSdkFeatureClient CreateAdapter(
+        HttpMessageHandler handler, string? bearerToken = null, string basePath = "")
     {
         var options = new HonuaMobileClientOptions
         {
-            BaseUri = new Uri("https://api.honua.test"),
+            BaseUri = new Uri("https://api.honua.test" + basePath),
             BearerToken = bearerToken,
             PreferGrpcForFeatureQueries = false,
             PreferGrpcForFeatureEdits = false,

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.OgcFeatures.Exceptions;
 
 namespace Honua.Mobile.Sdk;
 
@@ -126,13 +127,14 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items/{Uri.EscapeDataString(request.FeatureId)}";
-        return await SendJsonAsync(
-            HttpMethod.Patch,
-            path,
-            query: null,
-            CreateJsonContent(request.Patch, "application/merge-patch+json"),
-            ct).ConfigureAwait(false);
+        try
+        {
+            return await _ogcFeaturesClient.PatchItemDocumentAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HonuaOgcFeaturesException ex)
+        {
+            throw ToMobileApiException("OGC Features", ex);
+        }
     }
 
     /// <summary>

@@ -550,16 +550,21 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             });
             Assert.Equal(JsonValueKind.Object, replaced.RootElement.ValueKind);
 
+            var patchedNote = $"patched {Guid.NewGuid():N}";
             using var patched = await client.PatchOgcItemAsync(new OgcPatchItemRequest
             {
                 CollectionId = _server.Options.OgcCollectionId,
                 FeatureId = createdId,
                 Patch = JsonSerializer.SerializeToElement(new
                 {
-                    properties = new { notes = $"patched {Guid.NewGuid():N}" },
+                    properties = new { notes = patchedNote },
                 }, JsonOptions),
             });
             Assert.Equal(JsonValueKind.Object, patched.RootElement.ValueKind);
+            using var readbackClient = CreateHttpClient();
+            var itemPath = $"/ogc/features/collections/{Uri.EscapeDataString(_server.Options.OgcCollectionId)}/items/{Uri.EscapeDataString(createdId)}";
+            using var stored = JsonDocument.Parse(await readbackClient.GetStringAsync(itemPath));
+            Assert.Equal(patchedNote, stored.RootElement.GetProperty("properties").GetProperty("notes").GetString());
 
             var sdkEdit = await client.ApplyEditsAsync(new FeatureEditRequest
             {
