@@ -50,7 +50,9 @@ if [[ ! "$udid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]
   exit 1
 fi
 lock_id="$(printf '%s' "$udid" | tr '[:lower:]' '[:upper:]')"
-exec 9>>"${TMPDIR:-/tmp}/honua-map-smoke-$(id -u)-$lock_id.lock"
+lock_directory="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')/Library/Caches/io.honua.mobile.mapsmoke/locks"
+mkdir -p -m 700 "$lock_directory"
+exec 9>>"$lock_directory/$lock_id.lock"
 python3 -c '
 import fcntl, sys
 try:
