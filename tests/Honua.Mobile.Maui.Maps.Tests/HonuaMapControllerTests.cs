@@ -178,6 +178,46 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
+    public async Task FirstScene_RemovesStagedDataForChangedOrMissingQueriesBeforeAddingLayers()
+    {
+        using var controller = new HonuaMapController();
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+        var changed = CreateLayer("changed", zIndex: 1) with { Filter = "old" };
+        var matching = CreateLayer("matching", zIndex: 2);
+        var missing = CreateLayer("missing", zIndex: 3);
+        var result = new FeatureQueryResult
+        {
+            ProviderName = "fake",
+            Features = [new FeatureRecord { Id = "staged" }],
+            NumberReturned = 1,
+        };
+
+        foreach (var layer in new[] { changed, matching, missing })
+        {
+            await controller.RenderFeaturesAsync(layer, result);
+        }
+
+        Assert.Equal(3, renderer.FeatureLayerDataCalls.Count);
+        await controller.SetSceneAsync(new HonuaNativeMapScene
+        {
+            Layers = [changed with { Filter = "new" }, matching with { ZIndex = 3 }],
+        });
+
+        Assert.Collection(renderer.LayerDiffs,
+            clear =>
+            {
+                Assert.Equal(["changed", "missing"], clear.RemovedIds.Order(StringComparer.Ordinal));
+                Assert.Empty(clear.Added);
+                Assert.Empty(clear.Updated);
+            },
+            scene => Assert.Equal(["changed", "matching"], scene.Added.Select(layer => layer.Id)));
+        var nextRenderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(nextRenderer);
+        Assert.Equal("matching", Assert.Single(nextRenderer.FeatureLayerDataCalls).LayerId);
+    }
+
+    [Fact]
     public async Task ReplacingFeatureQuery_RefreshesLastViewportAndRejectsSupersededData()
     {
         static FeatureQueryResult Result(string id) => new()

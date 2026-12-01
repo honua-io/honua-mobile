@@ -73,6 +73,26 @@ public sealed class HonuaWebMapRendererTests
         Assert.Equal(1, readyCount);
     }
 
+    [Fact]
+    public async Task ControllerCanRetrySameStyleUriAfterInitialFailure()
+    {
+        await using var renderer = new TestRenderer();
+        using var controller = new HonuaMapController();
+        var uri = new Uri("https://honua-local.invalid/offline/styles/retry");
+        var style = HonuaMapStyleSource.FromUri(uri);
+        await controller.SetStyleAsync(style);
+        var initialized = renderer.InitializeAsync(new() { PlatformContainer = new object(), InitialStyle = style });
+        renderer.ReceiveJson("""{"v":1,"type":"error","code":"StyleLoadFailed","message":"503","isRecoverable":true}""");
+        await initialized.WaitAsync(TimeSpan.FromSeconds(2));
+        await controller.AttachRendererAsync(renderer);
+        Assert.Empty(renderer.Commands.OfType<HonuaBridgeSetStyleMessage>());
+
+        await controller.SetStyleAsync(HonuaMapStyleSource.FromUri(uri));
+
+        var retry = Assert.Single(renderer.Commands.OfType<HonuaBridgeSetStyleMessage>());
+        Assert.Equal(uri.AbsoluteUri, retry.StyleUri);
+    }
+
     private sealed class TestRenderer : HonuaWebMapRenderer
     {
         public List<HonuaBridgeHostMessage> Commands { get; } = [];

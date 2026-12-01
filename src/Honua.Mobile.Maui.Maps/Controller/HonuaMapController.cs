@@ -337,11 +337,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         IHonuaMapRenderer? renderer;
         lock (_stateGate)
         {
-            if (Equals(_style, style))
-            {
-                return;
-            }
-
+            // Only the renderer knows whether the previous request actually loaded the style.
             _style = style;
             renderer = _renderer;
         }
@@ -364,6 +360,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         IHonuaMapRenderer? renderer;
         HonuaMapLayerDiff layerDiff;
         HonuaAnnotationDiff annotationDiff;
+        Task clearStagedFeatureData = Task.CompletedTask;
         (FeatureBoundingBox Extent, string Crs)? refresh = null;
         CancellationTokenSource? superseded = null;
         CancellationToken refreshToken = default;
@@ -375,16 +372,22 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             layerDiff = ComputeAndCommitLayerDiffLocked(scene.Layers, out var queryChanged);
             if (!_hasScene)
             {
-                // The legacy adapter can publish feature data before its first scene.
-                foreach (var (id, payload) in _latestLayerPayloads.ToArray())
+                // The legacy adapter can publish feature data to the renderer before its first scene.
+                var staleIds = _latestLayerPayloads
+                    .Where(pair => !_layerStates.TryGetValue(pair.Key, out var layer) || !layer.HasSameFeatureQuery(pair.Value.Layer))
+                    .Select(pair => pair.Key)
+                    .ToArray();
+                foreach (var id in staleIds)
                 {
-                    if (!_layerStates.TryGetValue(id, out var layer) || !layer.HasSameFeatureQuery(payload.Layer))
-                    {
-                        InvalidateFeatureDataLocked(id);
-                    }
+                    InvalidateFeatureDataLocked(id);
                 }
 
                 _hasScene = true;
+                if (renderer is not null && staleIds.Length > 0)
+                {
+                    // Queue the removals before a concurrent publisher can send data for the new queries.
+                    clearStagedFeatureData = renderer.ApplyLayerDiffAsync(new HonuaMapLayerDiff { RemovedIds = staleIds }, ct);
+                }
             }
 
             if (queryChanged)
@@ -409,6 +412,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
         if (renderer is not null)
         {
+            await clearStagedFeatureData.ConfigureAwait(false);
             if (!layerDiff.IsEmpty)
             {
                 await renderer.ApplyLayerDiffAsync(layerDiff, ct).ConfigureAwait(false);

@@ -111,6 +111,20 @@ describe('native map host v1 bridge', () => {
     expect(map.getSource('honua:source:locations')).toBeUndefined();
   });
 
+  it('clears invalidated feature data staged before the first layer descriptor', () => {
+    bridge.receive(init);
+    map.emit('style.load');
+    const stagedUri = origin + '/offline/features/dynamic/staged?rev=1';
+    const matching = { ...layer, id: 'matching' };
+    for (const descriptor of [layer, matching]) {
+      bridge.receive({ v: 1, type: 'setFeatureLayerData', layerId: descriptor.id, virtualDataUri: stagedUri });
+    }
+    bridge.receive({ v: 1, type: 'applyLayerDiff', removedIds: [layer.id] });
+    bridge.receive({ v: 1, type: 'applyLayerDiff', added: [{ ...layer, filter: 'new' }, matching] });
+    expect(map.getSource('honua:source:locations').data).toEqual({ type: 'FeatureCollection', features: [] });
+    expect(map.getSource('honua:source:matching').data).toBe(stagedUri);
+  });
+
   it.each([
     { sourceId: 'new-source' }, { sourceLocator: 'new-collection' }, { sourceCrs: 'EPSG:3857' },
     { filter: 'open = true' }, { filterLanguage: 'Cql2Text' }, { outFields: ['name'] },
