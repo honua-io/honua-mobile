@@ -52,6 +52,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     private bool _isConnected;
     private bool _initialSnapshotApplied;
     private bool _readyPending;
+    private readonly Queue<HonuaMapErrorEventArgs> _pendingStyleErrors = new();
 
     /// <summary>Initializes a new <see cref="HonuaMapViewHandler"/> with default mappers.</summary>
     public HonuaMapViewHandler()
@@ -99,6 +100,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         _isConnected = false;
         _initialSnapshotApplied = false;
         _readyPending = false;
+        _pendingStyleErrors.Clear();
 
         var cts = _lifecycleCts;
         _lifecycleCts = null;
@@ -358,6 +360,15 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             }
 
             _initialSnapshotApplied = true;
+            while (_pendingStyleErrors.TryDequeue(out var error))
+            {
+                VirtualView?.NotifyMapError(error);
+                if (!ReferenceEquals(_renderer, renderer))
+                {
+                    return;
+                }
+            }
+
             if (_readyPending)
             {
                 _readyPending = false;
@@ -377,6 +388,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             _renderer = null;
             _initialSnapshotApplied = false;
             _readyPending = false;
+            _pendingStyleErrors.Clear();
             UnsubscribeRendererEvents(renderer);
             await CleanupDisconnectedResourcesAsync(_activeController, null, renderer);
             if (ct.IsCancellationRequested)
@@ -499,6 +511,14 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void OnRendererErrorOccurred(object? sender, HonuaMapErrorEventArgs e)
     {
+        // A retry from MapError must reach the renderer after the initial style snapshot has replayed.
+        if (e.Code == HonuaMapErrorCode.StyleLoadFailed && e.IsRecoverable &&
+            !_initialSnapshotApplied && ReferenceEquals(sender, _renderer))
+        {
+            _pendingStyleErrors.Enqueue(e);
+            return;
+        }
+
         if (e.Code == HonuaMapErrorCode.RendererLost && sender is IHonuaMapRenderer lost &&
             ReferenceEquals(lost, _renderer) && _lifecycleCts is not null)
         {
@@ -512,6 +532,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         _renderer = null;
         _initialSnapshotApplied = false;
         _readyPending = false;
+        _pendingStyleErrors.Clear();
         UnsubscribeRendererEvents(renderer);
         ObserveBackgroundTask(ReplaceRendererAsync(renderer, previousController, _lifecycleCts!.Token));
     }

@@ -2,7 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using Honua.Mobile.Maui.Annotations;
+using Honua.Mobile.Maui.Controls;
 using Honua.Mobile.Maui.Maps.Bridge;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Maui;
 
 namespace Honua.Mobile.Maui.Maps.Tests;
 
@@ -93,15 +96,57 @@ public sealed class HonuaWebMapRendererTests
         Assert.Equal(uri.AbsoluteUri, retry.StyleUri);
     }
 
-    private sealed class TestRenderer : HonuaWebMapRenderer
+    [Fact]
+    public async Task MapErrorCallbackCanRetryInitialStyleBeforeMapReady()
+    {
+        var mount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renderer = new TestRenderer(mount.Task);
+        using var services = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(renderer))
+            .BuildServiceProvider();
+        using var controller = new HonuaMapController();
+        var style = HonuaMapStyleSource.FromUri(new Uri("https://honua-local.invalid/offline/styles/retry"));
+        var view = new HonuaMapView { Controller = controller, StyleSource = style };
+        var retry = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapError += (_, error) =>
+        {
+            if (error.Code == HonuaMapErrorCode.StyleLoadFailed)
+            {
+                retry.TrySetResult(controller.SetStyleAsync(style));
+            }
+        };
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = HonuaMapViewTests.ConnectHandler(view, services);
+        try
+        {
+            renderer.ReceiveJson("""{"v":1,"type":"error","code":"StyleLoadFailed","message":"503","isRecoverable":true}""");
+            Assert.False(retry.Task.IsCompleted);
+            mount.SetResult();
+            await retry.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(5));
+
+            var command = Assert.Single(renderer.Commands.OfType<HonuaBridgeSetStyleMessage>());
+            Assert.Equal(style.StyleUri!.AbsoluteUri, command.StyleUri);
+            Assert.False(ready.Task.IsCompleted);
+            renderer.ReceiveJson("""{"v":1,"type":"ready"}""");
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            ((IElementHandler)handler).DisconnectHandler();
+        }
+    }
+
+    private sealed class TestRenderer(Task? mount = null) : HonuaWebMapRenderer, IHonuaMapRendererFactory
     {
         public List<HonuaBridgeHostMessage> Commands { get; } = [];
         public void ReceiveJson(string json) => Receive(json);
+        public IHonuaMapRenderer CreateRenderer(IServiceProvider? services) => this;
 
         public override Task InitializeAsync(HonuaMapRendererInitContext context, CancellationToken ct = default)
         {
             Commands.Add(CreateInit(context, "https://honua-local.invalid"));
-            return HostInitialized.Task.WaitAsync(ct);
+            return Task.WhenAll(HostInitialized.Task, mount ?? Task.CompletedTask).WaitAsync(ct);
         }
 
         protected override Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct)

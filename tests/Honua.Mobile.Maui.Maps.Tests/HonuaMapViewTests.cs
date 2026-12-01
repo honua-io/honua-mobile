@@ -388,7 +388,7 @@ public sealed class HonuaMapViewTests
         ((IElementHandler)handler).DisconnectHandler();
     }
 
-    private static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
+    internal static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
     {
         var handler = new HonuaMapViewHandler();
         handler.SetMauiContext(new TestMauiContext(services));
