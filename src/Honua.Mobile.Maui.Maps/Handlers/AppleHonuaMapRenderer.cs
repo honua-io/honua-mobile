@@ -17,6 +17,50 @@ internal sealed class AppleHonuaMapRenderer : HonuaWebMapRenderer
     internal const string Origin = Scheme + "://app";
     internal const string Document = Origin + "/map-host.html";
     private const string Channel = "honuaMap";
+    // An HTML navigation can finish even if its ES module is still loading or failed to execute.
+    // Install observers before parsing so a blocked import has a useful error by the time init runs.
+    private const string ObserveBootstrap = """
+        if (location.href === 'honua-local://app/map-host.html') {
+            let complete;
+            const result = new Promise(resolve => { complete = resolve; });
+            const loaded = () => finish(null);
+            const failed = event => {
+                if (event.target instanceof HTMLScriptElement)
+                    finish('Failed to load module ' + event.target.src);
+                else if (event instanceof ErrorEvent)
+                    finish(event.message + ' at ' + event.filename + ':' + event.lineno);
+            };
+            const blocked = event => {
+                if (event.effectiveDirective.startsWith('script-src'))
+                    finish('Content Security Policy ' + event.effectiveDirective + ' blocked ' + event.blockedURI);
+            };
+            const rejected = event => finish('Unhandled rejection: ' + String(event.reason));
+            const finish = error => {
+                removeEventListener('honua-map-receiver-ready', loaded);
+                removeEventListener('error', failed, true);
+                removeEventListener('securitypolicyviolation', blocked);
+                removeEventListener('unhandledrejection', rejected);
+                complete(error);
+            };
+            addEventListener('honua-map-receiver-ready', loaded, { once: true });
+            addEventListener('error', failed, true);
+            addEventListener('securitypolicyviolation', blocked);
+            addEventListener('unhandledrejection', rejected);
+            window.honuaMapWaitForReceiver = async () => {
+                const timer = setTimeout(() => finish('Map module did not register its receiver at ' + location.href), 30000);
+                try { return await result; } finally { clearTimeout(timer); }
+            };
+        }
+        """;
+    private const string DeliverMessage = "window.honuaMapReceive(JSON.parse(payload)); return true;";
+    private const string DeliverInit = """
+        if (typeof window.honuaMapReceive !== 'function') {
+            const failure = await window.honuaMapWaitForReceiver();
+            if (failure || typeof window.honuaMapReceive !== 'function')
+                throw new Error(failure || 'Map module reported readiness without a receiver.');
+        }
+        delete window.honuaMapWaitForReceiver;
+        """ + "\n" + DeliverMessage;
     private WKWebView? _web;
     private HostDelegate? _host;
     private AppleMapSchemeHandler? _scheme;
@@ -41,6 +85,8 @@ internal sealed class AppleHonuaMapRenderer : HonuaWebMapRenderer
             using var configuration = new WKWebViewConfiguration { WebsiteDataStore = WKWebsiteDataStore.NonPersistentDataStore };
             configuration.SetUrlSchemeHandler(_scheme, Scheme);
             configuration.UserContentController.AddScriptMessageHandler(_host, Channel);
+            using var script = new WKUserScript((NSString)ObserveBootstrap, WKUserScriptInjectionTime.AtDocumentStart, true);
+            configuration.UserContentController.AddUserScript(script);
             _web = new WKWebView(container.Bounds, configuration)
             {
                 AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight,
@@ -75,7 +121,7 @@ internal sealed class AppleHonuaMapRenderer : HonuaWebMapRenderer
                 using var name = new NSString("payload");
                 using var payload = new NSString(json);
                 using var arguments = new NSDictionary<NSString, NSObject>(name, payload);
-                web.CallAsyncJavaScript("window.honuaMapReceive(JSON.parse(payload)); return true;", arguments,
+                web.CallAsyncJavaScript(message is HonuaBridgeInitMessage ? DeliverInit : DeliverMessage, arguments,
                     null, WKContentWorld.Page, (_, error) =>
                     {
                         if (error is null)
@@ -147,7 +193,8 @@ internal sealed class AppleHonuaMapRenderer : HonuaWebMapRenderer
             }
             catch (Exception ex)
             {
-                owner.HostInitialized.TrySetException(ex);
+                var assets = await MainThread.InvokeOnMainThreadAsync(() => owner._scheme?.DescribeBootstrapResponses());
+                owner.HostInitialized.TrySetException(new InvalidOperationException($"WebKit map startup failed. Bundle responses: {assets}. {ex.Message}", ex));
             }
         }
 

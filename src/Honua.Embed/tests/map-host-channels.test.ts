@@ -42,6 +42,13 @@ describe('native host channels', () => {
     expect(bridge.dispose).toHaveBeenCalledOnce();
   });
 
+  it('signals WebKit after its receiver accepts messages', () => {
+    const { page, mount } = host('honua-local://app');
+    page.addEventListener('honua-map-receiver-ready', () => page.honuaMapReceive?.('init'));
+    mount();
+    expect(bridge.receive).toHaveBeenCalledWith('init');
+  });
+
   it('preserves native fetch options and only corrects the intercepted response length', async () => {
     const { page, mount } = host('https://app.honua.local');
     const fetch = page.fetch;

@@ -59,7 +59,10 @@ export function mountMapHost(host: MapWindow, container: HTMLElement) {
   const receive = (event: Event) => bridge.receive((event as MessageEvent).data);
   const target = windows ?? (native === android ? host : undefined);
   target?.addEventListener('message', receive);
-  if (!target) host.honuaMapReceive = message => bridge.receive(message);
+  if (!target) {
+    host.honuaMapReceive = message => bridge.receive(message);
+    host.dispatchEvent(new Event('honua-map-receiver-ready'));
+  }
   host.addEventListener('pagehide', () => {
     if (native && native === android) host.fetch = fetch;
     target?.removeEventListener('message', receive);

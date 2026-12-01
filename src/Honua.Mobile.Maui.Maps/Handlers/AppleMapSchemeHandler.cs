@@ -16,7 +16,10 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
     // WebKit delivers start and stop on the main thread. All task callbacks use the same queue:
     // calling even didFailWithError after WebKit has stopped a task raises an Objective-C exception.
     private readonly Dictionary<IntPtr, CancellationTokenSource> _active = [];
+    private readonly Dictionary<string, string> _bootstrapResponses = new(StringComparer.Ordinal);
     private bool _closed;
+
+    internal string DescribeBootstrapResponses() => _bootstrapResponses.Count == 0 ? "none" : string.Join(", ", _bootstrapResponses.Values);
 
     public void StartUrlSchemeTask(WKWebView webView, IWKUrlSchemeTask urlSchemeTask)
     {
@@ -94,6 +97,10 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
                 }
 
                 using var native = new NSHttpUrlResponse(url, response.StatusCode, "HTTP/1.1", fields);
+                if (GetAssetContentType(uri.AbsolutePath) is not null)
+                {
+                    _bootstrapResponses[uri.AbsolutePath] = $"{uri.AbsolutePath} {native.StatusCode} {native.MimeType ?? "(no MIME)"}";
+                }
                 task.DidReceiveResponse(native);
             }).ConfigureAwait(false);
 
@@ -159,13 +166,7 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
             return router?.HandleAsync(request, token) ?? Empty(404, "Not Found");
         }
 
-        var mime = uri.AbsolutePath switch
-        {
-            "/map-host.html" => "text/html; charset=utf-8",
-            "/map-host.css" or "/maplibre-gl.css" => "text/css; charset=utf-8",
-            "/engine.js" or "/map-host.js" or "/maplibre-gl-csp.js" or "/maplibre-gl-csp-worker.js" => "text/javascript; charset=utf-8",
-            _ => null,
-        };
+        var mime = GetAssetContentType(uri.AbsolutePath);
         if (mime is null)
         {
             return Empty(404, "Not Found");
@@ -192,6 +193,14 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
         }
         return Task.FromResult(new HonuaVirtualResponse(200, "OK", mime, headers, request.Method == "HEAD" ? null : file.OpenRead()));
     }
+
+    private static string? GetAssetContentType(string path) => path switch
+    {
+        "/map-host.html" => "text/html; charset=utf-8",
+        "/map-host.css" or "/maplibre-gl.css" => "text/css; charset=utf-8",
+        "/engine.js" or "/map-host.js" or "/maplibre-gl-csp.js" or "/maplibre-gl-csp-worker.js" => "text/javascript; charset=utf-8",
+        _ => null,
+    };
 
     private static Task<HonuaVirtualResponse> Empty(int status, string reason) =>
         Task.FromResult(new HonuaVirtualResponse(status, reason, null, new Dictionary<string, string>()));
