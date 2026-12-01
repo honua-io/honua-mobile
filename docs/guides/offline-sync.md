@@ -232,14 +232,14 @@ The loopback test runs by default against the in-process integration server. The
 | `HONUA_MOBILE_CLOUD_ACCEPTANCE` | Yes | Set to `1` or `true` to run cloud acceptance. Otherwise the cloud test emits skipped evidence and returns. |
 | `HONUA_MOBILE_CLOUD_BASE_URL` | Yes when enabled | Cloud Honua base URL. |
 | `HONUA_MOBILE_CLOUD_SERVICE_ID` | Yes when enabled | FeatureServer service id supplied by the honua-server#895 fixture. |
-| `HONUA_MOBILE_CLOUD_LAYER_IDS` | No | Comma-separated FeatureServer layer IDs. Defaults to `0`. |
+| `HONUA_MOBILE_CLOUD_LAYER_IDS` | Yes when enabled | Comma-separated FeatureServer layer IDs. Use `68910` for the seeded inspection layer. |
 | `HONUA_MOBILE_CLOUD_API_KEY` | No | API key sent as `X-API-Key`. |
 | `HONUA_MOBILE_CLOUD_BEARER_TOKEN` | No | Bearer token for authenticated staging fixtures. |
-| `HONUA_MOBILE_CLOUD_VERIFY_READBACK` | No | Defaults to `true`. Set to `0` only for fixture bring-up runs that cannot yet answer FeatureServer readback queries. |
-| `HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR` | No | Directory for evidence JSON artifacts. Defaults to a temp evidence directory for cloud runs. |
+| `HONUA_MOBILE_CLOUD_VERIFY_READBACK` | No | Defaults to `true`. Set to `0` for an upload-only diagnostic. Setup and cleanup still require queries. |
+| `HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR` | No | Directory for evidence JSON artifacts. Each run requires a new evidence filename. Defaults to a temp evidence directory for cloud runs. |
 | `HONUA_MOBILE_ACCEPTANCE_RUN_ID` | No | Stable run id used in artifact names and operation metadata. |
 | `HONUA_MOBILE_ACCEPTANCE_PACKAGE_ID` | No | Offline package id recorded in evidence. Defaults to `pkg_acceptance_field_workflow`. |
-| `HONUA_MOBILE_ACCEPTANCE_DATABASE_PATH` | No | GeoPackage path for the cloud acceptance run. |
+| `HONUA_MOBILE_ACCEPTANCE_DATABASE_PATH` | No | New GeoPackage path for the cloud acceptance run. The harness rejects an existing file. |
 
 Evidence artifacts are written as `<run-id>.evidence.json` and use schema
 `honua.mobile.disconnected-field-workflow.evidence.v1`:
@@ -272,7 +272,7 @@ Evidence artifacts are written as `<run-id>.evidence.json` and use schema
     "runTaggedFeatureCount": 2,
     "deleteTargetPresent": false,
     "localVerification": "downloaded features retained and sync queue drained",
-    "cloudVerification": "cloud readback found run-tagged create/update edits and confirmed deterministic delete target removal"
+    "cloudVerification": "cloud readback found run-tagged create/update edits and confirmed run-owned delete target removal"
   }
 }
 ```
@@ -283,14 +283,13 @@ phase error for TLS or certificate text before changing mobile sync code. A
 configured Honua base URL is presenting a certificate for a different host; keep
 that tracked as a cloud/server infrastructure issue.
 
-The cloud harness now expects the honua-server#895 fixture path to support
-server-side readback on the editable FeatureServer layer. Before reconnect it
-asserts that no records carry the current `HONUA_MOBILE_ACCEPTANCE_RUN_ID` and
-that the deterministic delete target, `objectid = 3`, exists. After reconnect it
-asserts that run-tagged create/update records are visible with
-`created-offline` and `inspection-complete` statuses and that `objectid = 3` is
-no longer returned. The loopback harness continues to verify request-level
-behavior locally for ordinary CI runs.
+The cloud harness prepares its own update and delete targets on the writable
+`mobile_offline_demo` inspection layer (68910). Before reconnect it checks that
+the delete target exists and that the result marker matches zero records.
+After reconnect it verifies both the `in_progress` create and the `resolved`
+update, verifies the deletion, and cleans up its run-owned rows. The
+`cloud-fixture-prepare` and `cloud-fixture-cleanup` evidence phases record the
+fixture lifecycle. The live-image suite exercises this flow against the vendored seed.
 
 ## Live Honua Image Server Interaction Tests
 
