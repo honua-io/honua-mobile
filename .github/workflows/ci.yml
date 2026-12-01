@@ -607,6 +607,7 @@ jobs:
           scripts/run-ios-platform-smoke.sh --verify-startup
 
       - name: Exercise the map in WKWebView
+        if: steps.ios_tools.outputs.actool_available == 'true'
         run: scripts/run-ios-map-smoke.sh
 
       - name: iOS trim and NativeAOT smoke
