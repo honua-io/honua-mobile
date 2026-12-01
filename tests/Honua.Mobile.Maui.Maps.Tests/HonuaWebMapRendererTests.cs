@@ -48,13 +48,41 @@ public sealed class HonuaWebMapRendererTests
         Assert.Equal(HonuaMapErrorCode.BridgeProtocolError, error?.Code);
     }
 
+    [Fact]
+    public async Task InitialStyleFailure_AllowsSnapshotAndReplacement_BeforeReady()
+    {
+        await using var renderer = new TestRenderer();
+        var style = HonuaMapStyleSource.FromUri(new Uri("https://honua-local.invalid/offline/styles/missing"));
+        var initialized = renderer.InitializeAsync(new() { PlatformContainer = new object(), InitialStyle = style });
+        var readyCount = 0;
+        HonuaMapErrorEventArgs? error = null;
+        renderer.Ready += (_, _) => readyCount++;
+        renderer.ErrorOccurred += (_, args) => error = args;
+        renderer.ReceiveJson("""{"v":1,"type":"error","code":"StyleLoadFailed","message":"404","isRecoverable":true}""");
+        await initialized.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(HonuaMapErrorCode.StyleLoadFailed, error?.Code);
+        Assert.Equal(0, readyCount);
+
+        await renderer.SetStyleAsync(style);
+        Assert.IsType<HonuaBridgeInitMessage>(Assert.Single(renderer.Commands));
+        var replacement = HonuaMapStyleSource.FromJson("""{"version":8,"sources":{},"layers":[]}""");
+        await renderer.SetStyleAsync(replacement);
+        Assert.Equal(replacement.StyleJson, Assert.IsType<HonuaBridgeSetStyleMessage>(renderer.Commands[1]).StyleJson);
+        renderer.ReceiveJson("""{"v":1,"type":"ready"}""");
+        renderer.ReceiveJson("""{"v":1,"type":"ready"}""");
+        Assert.Equal(1, readyCount);
+    }
+
     private sealed class TestRenderer : HonuaWebMapRenderer
     {
         public List<HonuaBridgeHostMessage> Commands { get; } = [];
         public void ReceiveJson(string json) => Receive(json);
 
         public override Task InitializeAsync(HonuaMapRendererInitContext context, CancellationToken ct = default)
-            => Task.CompletedTask;
+        {
+            Commands.Add(CreateInit(context, "https://honua-local.invalid"));
+            return HostInitialized.Task.WaitAsync(ct);
+        }
 
         protected override Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct)
         {

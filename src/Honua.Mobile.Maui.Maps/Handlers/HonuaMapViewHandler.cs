@@ -51,6 +51,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     private IHonuaMapRenderer? _renderer;
     private bool _isConnected;
     private bool _rendererInitialized;
+    private bool _initialSnapshotApplied;
     private bool _readyPending;
 
     /// <summary>Initializes a new <see cref="HonuaMapViewHandler"/> with default mappers.</summary>
@@ -98,6 +99,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     {
         _isConnected = false;
         _rendererInitialized = false;
+        _initialSnapshotApplied = false;
         _readyPending = false;
 
         var cts = _lifecycleCts;
@@ -365,7 +367,13 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
                 await _activeController.AttachRendererAsync(renderer, ct);
             }
 
-            if (ReferenceEquals(_renderer, renderer) && _readyPending)
+            if (!ReferenceEquals(_renderer, renderer))
+            {
+                return;
+            }
+
+            _initialSnapshotApplied = true;
+            if (_readyPending)
             {
                 _readyPending = false;
                 VirtualView?.NotifyMapReady();
@@ -383,6 +391,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
             _renderer = null;
             _rendererInitialized = false;
+            _initialSnapshotApplied = false;
             _readyPending = false;
             UnsubscribeRendererEvents(renderer);
             await CleanupDisconnectedResourcesAsync(_activeController, null, renderer);
@@ -479,7 +488,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void OnRendererReady(object? sender, EventArgs e)
     {
-        if (_rendererInitialized)
+        if (_initialSnapshotApplied)
         {
             VirtualView?.NotifyMapReady();
         }
@@ -511,6 +520,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         {
             _renderer = null;
             _rendererInitialized = false;
+            _initialSnapshotApplied = false;
             _readyPending = false;
             UnsubscribeRendererEvents(lost);
             ObserveBackgroundTask(RecoverRendererAsync(lost, _lifecycleCts.Token));

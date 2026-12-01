@@ -46,7 +46,7 @@
   <Import Project="buildTransitive/Honua.Mobile.Maui.Maps.targets" />
 
   <ItemGroup>
-    <None Update="buildTransitive/Honua.Mobile.Maui.Maps.targets" Pack="true" PackagePath="buildTransitive/" />
+    <None Include="buildTransitive/Honua.Mobile.Maui.Maps.targets" Pack="true" PackagePath="buildTransitive/" />
     <None Include="$(HonuaMapHostDirectory)/**/*" Pack="true" PackagePath="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

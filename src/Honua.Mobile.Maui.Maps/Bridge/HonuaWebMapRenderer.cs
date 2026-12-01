@@ -13,8 +13,11 @@ namespace Honua.Mobile.Maui.Maps.Bridge;
 internal abstract class HonuaWebMapRenderer : IHonuaMapRenderer
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<HonuaBridgeRpcResponseMessage>> _requests = new();
-    protected readonly TaskCompletionSource HostReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    protected readonly TaskCompletionSource HostInitialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
     protected readonly CancellationTokenSource Lifetime = new();
+
+    private HonuaMapStyleSource? _initialSnapshotStyle;
+    private bool _ready;
 
     public event EventHandler? Ready;
     public event EventHandler<HonuaCameraChangedEventArgs>? CameraChanged;
@@ -28,18 +31,22 @@ internal abstract class HonuaWebMapRenderer : IHonuaMapRenderer
     public abstract ValueTask DisposeAsync();
     protected abstract Task PostAsync(HonuaBridgeHostMessage message, CancellationToken ct);
 
-    protected static HonuaBridgeInitMessage CreateInit(HonuaMapRendererInitContext context, string origin) => new()
+    protected HonuaBridgeInitMessage CreateInit(HonuaMapRendererInitContext context, string origin)
     {
-        Camera = HonuaBridgeCameraState.FromCameraState(context.InitialCamera),
-        StyleJson = context.InitialStyle?.StyleJson,
-        StyleUri = context.InitialStyle?.StyleUri?.OriginalString,
-        VirtualResourceOrigin = origin,
-        IsInteractive = context.InteractionOptions.IsInteractive,
-        MinZoom = context.InteractionOptions.MinZoom,
-        MaxZoom = context.InteractionOptions.MaxZoom,
-        ShowUserLocation = context.ShowUserLocation,
-        TrackingMode = context.TrackingMode.ToString(),
-    };
+        _initialSnapshotStyle = context.InitialStyle;
+        return new HonuaBridgeInitMessage
+        {
+            Camera = HonuaBridgeCameraState.FromCameraState(context.InitialCamera),
+            StyleJson = context.InitialStyle?.StyleJson,
+            StyleUri = context.InitialStyle?.StyleUri?.OriginalString,
+            VirtualResourceOrigin = origin,
+            IsInteractive = context.InteractionOptions.IsInteractive,
+            MinZoom = context.InteractionOptions.MinZoom,
+            MaxZoom = context.InteractionOptions.MaxZoom,
+            ShowUserLocation = context.ShowUserLocation,
+            TrackingMode = context.TrackingMode.ToString(),
+        };
+    }
 
     protected void Receive(string json)
     {
@@ -65,8 +72,10 @@ internal abstract class HonuaWebMapRenderer : IHonuaMapRenderer
         switch (message)
         {
             case HonuaBridgeReadyMessage:
-                if (HostReady.TrySetResult())
+                HostInitialized.TrySetResult();
+                if (!_ready && HostInitialized.Task.IsCompletedSuccessfully)
                 {
+                    _ready = true;
                     Ready?.Invoke(this, EventArgs.Empty);
                 }
                 break;
@@ -90,7 +99,13 @@ internal abstract class HonuaWebMapRenderer : IHonuaMapRenderer
                 break;
             case HonuaBridgeErrorMessage m:
                 var code = Enum.TryParse<HonuaMapErrorCode>(m.Code, true, out var parsed) ? parsed : HonuaMapErrorCode.Unknown;
-                if (m.IsRecoverable || !HostReady.TrySetException(new HonuaMapInitializationException(code, m.Message)))
+                // A mounted host can accept a replacement style before it can draw a map.
+                if (m.IsRecoverable && code == HonuaMapErrorCode.StyleLoadFailed)
+                {
+                    HostInitialized.TrySetResult();
+                }
+
+                if (m.IsRecoverable || !HostInitialized.TrySetException(new HonuaMapInitializationException(code, m.Message)))
                 {
                     ReportError(code, m.Message, m.IsRecoverable);
                 }
@@ -107,8 +122,16 @@ internal abstract class HonuaWebMapRenderer : IHonuaMapRenderer
     private static HonuaRenderedFeature[] Features(IReadOnlyList<HonuaBridgeRenderedFeature>? features) =>
         features?.Select(f => f?.ToRenderedFeature() ?? throw new JsonException("Expected a rendered feature.")).ToArray() ?? [];
 
-    public Task SetStyleAsync(HonuaMapStyleSource style, CancellationToken ct = default) =>
-        PostAsync(new HonuaBridgeSetStyleMessage { StyleUri = style.StyleUri?.OriginalString, StyleJson = style.StyleJson }, ct);
+    public Task SetStyleAsync(HonuaMapStyleSource style, CancellationToken ct = default)
+    {
+        // AttachRendererAsync replays the controller snapshot, including the style sent with init.
+        if (Equals(Interlocked.Exchange(ref _initialSnapshotStyle, null), style))
+        {
+            return Task.CompletedTask;
+        }
+
+        return PostAsync(new HonuaBridgeSetStyleMessage { StyleUri = style.StyleUri?.OriginalString, StyleJson = style.StyleJson }, ct);
+    }
 
     public Task SetCameraAsync(HonuaCameraUpdate update, CancellationToken ct = default) =>
         PostAsync(new HonuaBridgeSetCameraMessage

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Honua.Mobile.Maui.Annotations;
@@ -12,6 +13,7 @@ using Honua.Mobile.Offline.Archives;
 using Honua.Mobile.Offline.MapAreas;
 using Honua.Mobile.Sdk;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Web.WebView2.Core;
 using NativeGrid = Microsoft.UI.Xaml.Controls.Grid;
 using NativeWebView = Microsoft.UI.Xaml.Controls.WebView2;
 
@@ -38,23 +40,46 @@ internal static class WindowsMapSmoke
         var resultFile = Environment.GetEnvironmentVariable("HONUA_MAP_SMOKE_RESULT")
             ?? throw new InvalidOperationException("HONUA_MAP_SMOKE_RESULT is required.");
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var initialStyleFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var surveyStyle = page.Map.StyleSource;
+        page.Map.StyleSource = HonuaMapStyleSource.FromUri(new Uri("https://honua-local.invalid/offline/styles/missing-initial"));
         string? lastError = null;
         page.Map.MapReady += (_, _) => ready.TrySetResult();
-        page.Map.MapError += (_, error) => lastError = error.Message;
+        page.Map.MapError += (_, error) =>
+        {
+            lastError = error.Message;
+            if (error.Code == HonuaMapErrorCode.StyleLoadFailed && error.IsRecoverable)
+            {
+                initialStyleFailed.TrySetResult();
+            }
+        };
         page.Loaded += RunOnce;
 
         async void RunOnce(object? sender, EventArgs args)
         {
             page.Loaded -= RunOnce;
             string result;
-            var stage = "initial map load";
+            var stage = "missing initial style";
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var ct = timeout.Token;
             try
             {
-                await ready.Task.WaitAsync(ct);
+                await initialStyleFailed.Task.WaitAsync(ct);
+                if (ready.Task.IsCompleted)
+                {
+                    throw new InvalidOperationException("MapReady fired before a style loaded.");
+                }
+
                 var grid = (NativeGrid)page.Map.Handler!.PlatformView!;
                 var webView = grid.Children.OfType<NativeWebView>().Single();
+
+                stage = "style replacement on the mounted WebView";
+                page.Map.StyleSource = surveyStyle;
+                await ready.Task.WaitAsync(ct);
+                if (!ReferenceEquals(webView, grid.Children.OfType<NativeWebView>().Single()))
+                {
+                    throw new InvalidOperationException("Replacing the failed style recreated the WebView.");
+                }
 
                 stage = "offline tiles, ranges, and authenticated proxy";
                 var fixture = Path.Combine(AppContext.BaseDirectory, "map-smoke-world.pmtiles");
@@ -65,7 +90,7 @@ internal static class WindowsMapSmoke
                 var registry = services.GetRequiredService<IHonuaLocalResourceRegistry>();
                 registry.RegisterSqliteTileStore("survey", store);
                 registry.Archives.RegisterArchive("world", fixture, HonuaOfflineArchiveKind.PmTiles);
-                await CheckVirtualResourcesAsync(webView, ct);
+                await CheckVirtualResourcesAsync(webView, bytes.Length, ct);
 
                 stage = "sample style and camera";
                 await page.Map.SetCameraAsync(new HonuaCameraUpdate { Center = Site, Zoom = 13 }, ct);
@@ -133,9 +158,93 @@ internal static class WindowsMapSmoke
         }
     }
 
-    private static async Task CheckVirtualResourcesAsync(NativeWebView webView, CancellationToken ct)
+    private static async Task CheckVirtualResourcesAsync(NativeWebView webView, int archiveLength, CancellationToken ct)
     {
         var core = webView.CoreWebView2;
+        var received = new HashSet<(string Path, string Method, int Status)>();
+        var checkedHeaders = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? archiveETag = null;
+        core.WebResourceResponseReceived += CheckHeaders;
+        try
+        {
+            await CheckResourceFetchAsync(core, ct);
+            await checkedHeaders.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            core.WebResourceResponseReceived -= CheckHeaders;
+        }
+
+        void CheckHeaders(CoreWebView2 sender, CoreWebView2WebResourceResponseReceivedEventArgs args)
+        {
+            try
+            {
+                var uri = new Uri(args.Request.Uri);
+                if (uri.Host != "honua-local.invalid" || args.Request.Method == "OPTIONS"
+                    || uri.AbsolutePath is not ("/offline/pmtiles/world" or "/proxy/server/tiles/test"))
+                {
+                    return;
+                }
+
+                var response = args.Response;
+                var key = (uri.AbsolutePath, args.Request.Method, response.StatusCode);
+                var headers = response.Headers;
+                RequireHeader("Access-Control-Allow-Origin", "https://app.honua.local");
+                RequireHeader("X-Content-Type-Options", "nosniff");
+                if (uri.AbsolutePath == "/offline/pmtiles/world")
+                {
+                    RequireHeader("Accept-Ranges", "bytes");
+                    archiveETag ??= headers.GetHeader("ETag");
+                    if (string.IsNullOrEmpty(archiveETag))
+                    {
+                        throw new InvalidOperationException("Missing native archive ETag.");
+                    }
+
+                    RequireHeader("ETag", archiveETag);
+                    switch (key)
+                    {
+                        case (_, "GET", 206):
+                            RequireHeader("Content-Range", $"bytes 1-6/{archiveLength}");
+                            RequireHeader("Content-Length", "6");
+                            break;
+                        case (_, "HEAD", 200):
+                            RequireHeader("Content-Length", archiveLength.ToString(CultureInfo.InvariantCulture));
+                            break;
+                        case (_, "GET", 304):
+                            break;
+                        default:
+                            throw new InvalidOperationException($"Unexpected native archive response {key}.");
+                    }
+                }
+                else if (key is not (_, "GET", 200) || headers.Contains("Authorization")
+                    || headers.Contains("Set-Cookie") || headers.Contains("X-API-Key"))
+                {
+                    throw new InvalidOperationException($"Invalid native proxy response {key}.");
+                }
+
+                received.Add(key);
+                if (received.Count == 4)
+                {
+                    checkedHeaders.TrySetResult();
+                }
+
+                void RequireHeader(string name, string expected)
+                {
+                    if (!headers.Contains(name) || headers.GetHeader(name) != expected)
+                    {
+                        throw new InvalidOperationException($"Expected {name}={expected} for native response {key}.");
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                checkedHeaders.TrySetException(error);
+            }
+        }
+    }
+
+    private static async Task CheckResourceFetchAsync(CoreWebView2 core, CancellationToken ct)
+    {
         await core.ExecuteScriptAsync("""
             (async () => {
                 const base = 'https://honua-local.invalid';
@@ -191,6 +300,8 @@ internal static class WindowsMapSmoke
 
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("authenticated") };
             response.Headers.TryAddWithoutValidation("Authorization", Credential);
+            response.Headers.TryAddWithoutValidation("Set-Cookie", "smoke=native-only");
+            response.Headers.TryAddWithoutValidation("X-API-Key", Credential);
             return Task.FromResult(response);
         }
     }

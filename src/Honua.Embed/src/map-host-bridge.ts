@@ -82,13 +82,11 @@ export class MapHostBridge {
   private init(message: Extract<HostMessage, { type: 'init' }>) {
     this.dispose();
     this.origin = new URL(message.virtualResourceOrigin ?? nativeOrigin).origin;
-    const map = createMap({ container: this.container, style: readStyle(message, this.origin),
+    const map = createMap({ container: this.container,
       center: position(message.camera.center), zoom: message.camera.zoom, bearing: message.camera.bearing, pitch: message.camera.pitch,
       minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
       transformRequest: url => ({ url: resourceUrl(url, this.origin) }) });
     this.map = map;
-    this.loadingStyle = true;
-    this.styleKey = JSON.stringify([message.styleJson, message.styleUri]);
     this.overlays = new MapOverlays(map, this.origin);
     map.on('error', event => {
       if (this.loadingStyle) this.styleKey = undefined;
@@ -125,6 +123,22 @@ export class MapHostBridge {
       event.preventDefault();
       this.emit('mapLongPressed', { coordinate: coordinate(event.lngLat.wrap()), screenPoint: { x: event.point.x, y: event.point.y } });
     });
+    this.setStyle(map, message);
+  }
+
+  private setStyle(map: MapLibre, message: { styleJson?: string; styleUri?: string }) {
+    const key = JSON.stringify([message.styleJson, message.styleUri]);
+    if (this.styleKey === key) return;
+    try {
+      const style = readStyle(message, this.origin);
+      this.loadingStyle = true;
+      this.overlays?.changingStyle();
+      this.styleKey = key;
+      map.setStyle(style, { diff: false });
+    } catch (error) {
+      this.styleKey = undefined;
+      this.emit('error', { code: 'StyleLoadFailed', message: error instanceof Error ? error.message : String(error), isRecoverable: true });
+    }
   }
 
   private camera(map: MapLibre) {
@@ -152,21 +166,7 @@ export class MapHostBridge {
     const map = this.map;
     if (!map || !this.overlays) throw new Error('Map host needs initialization');
     switch (message.type) {
-      case 'setStyle': {
-        const key = JSON.stringify([message.styleJson, message.styleUri]);
-        if (this.styleKey === key) return;
-        const style = readStyle(message, this.origin);
-        this.loadingStyle = true;
-        this.overlays.changingStyle();
-        this.styleKey = key;
-        try {
-          map.setStyle(style, { diff: false });
-        } catch (error) {
-          this.styleKey = undefined;
-          throw error;
-        }
-        return;
-      }
+      case 'setStyle': this.setStyle(map, message); return;
       case 'setCamera': {
         const options = { ...(message.center && { center: position(message.center) }),
           ...(message.zoom != null && { zoom: message.zoom }), ...(message.pitch != null && { pitch: message.pitch }),

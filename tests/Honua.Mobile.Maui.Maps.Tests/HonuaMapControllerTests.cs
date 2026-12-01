@@ -178,6 +178,52 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
+    public async Task ReplacingFeatureQuery_RefreshesLastViewportAndRejectsSupersededData()
+    {
+        static FeatureQueryResult Result(string id) => new()
+        {
+            ProviderName = "fake",
+            Features = [new FeatureRecord { Id = id }],
+            NumberReturned = 1,
+        };
+
+        var slowQuery = new TaskCompletionSource<FeatureQueryResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queryClient = new FakeFeatureQueryClient((request, _) =>
+            request.Filter == "old" ? slowQuery.Task : Task.FromResult(Result("replacement")));
+        using var controller = new HonuaMapController(queryClient, cameraIdleDebounceDelay: TimeSpan.Zero);
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        var layer = CreateLayer("sites", zIndex: 1) with { Filter = "old" };
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [layer] });
+        await controller.RenderFeaturesAsync(layer, Result("cached"));
+        var bounds = new FeatureBoundingBox { MinX = -158, MinY = 21, MaxX = -157, MaxY = 22 };
+        var pending = controller.RefreshVisibleFeatureLayersForViewportAsync(bounds);
+        Assert.Single(queryClient.Requests);
+
+        var replacement = layer with { Filter = "new", OutFields = ["name"] };
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [replacement] });
+        var latest = queryClient.Requests.Last();
+        Assert.Equal("new", latest.Filter);
+        Assert.Equal(["name"], latest.OutFields);
+        Assert.Equal(bounds, latest.Bbox);
+        slowQuery.SetResult(Result("superseded"));
+        await pending;
+        await controller.RenderFeaturesAsync(layer, Result("late-legacy"));
+        Assert.Equal(2, renderer.FeatureLayerDataCalls.Count);
+        Assert.Contains("replacement", renderer.FeatureLayerDataCalls.Last().InlineGeoJson);
+
+        var restarted = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(restarted);
+        Assert.Contains("replacement", Assert.Single(restarted.FeatureLayerDataCalls).InlineGeoJson);
+        await controller.DetachRendererAsync(restarted);
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [replacement with { OutFields = ["height"] }] });
+        var finalRenderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(finalRenderer);
+        Assert.Empty(finalRenderer.FeatureLayerDataCalls);
+    }
+
+    [Fact]
     public async Task CameraIdleFeatureQuerying_DebouncesCancelsPriorAndBoundsConcurrency()
     {
         var activeQueries = 0;

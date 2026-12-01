@@ -50,16 +50,30 @@ describe('native map host v1 bridge', () => {
   it('negotiates readiness once after style load and ignores the native snapshot style replay', () => {
     bridge.receive(JSON.stringify(init));
     expect(post).not.toHaveBeenCalled();
-    expect(createMap).toHaveBeenCalledWith(expect.objectContaining({ style, center: [-158, 21], maxPitch: 85 }));
+    expect(createMap).toHaveBeenCalledWith(expect.objectContaining({ center: [-158, 21], maxPitch: 85 }));
     map.emit('style.load');
     expect(post).toHaveBeenNthCalledWith(1, { type: 'ready', v: 1, camera });
     expect(post).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'cameraIdle', camera, isUserGesture: false }));
     bridge.receive({ v: 1, type: 'setStyle', styleJson: init.styleJson });
-    expect(map.setStyle).not.toHaveBeenCalled();
+    expect(map.setStyle).toHaveBeenCalledOnce();
+    expect(map.setStyle).toHaveBeenCalledWith(style, { diff: false });
     map.emit('webglcontextlost');
     expect(post).toHaveBeenLastCalledWith({ type: 'rendererLost', v: 1, reason: 'webglcontextlost' });
     bridge.dispose();
     expect(map.remove).toHaveBeenCalledOnce();
+  });
+
+  it.each(['missing resource', 'malformed JSON'])('recovers from a %s initial style on the same map', failure => {
+    bridge.receive({ ...init, styleUri: '/offline/styles/missing', styleJson: failure === 'malformed JSON' ? '{' : undefined });
+    if (failure === 'missing resource') map.emit('error', { error: new Error('404') });
+    expect(post.mock.calls.map(([message]) => message)).toEqual([
+      expect.objectContaining({ type: 'error', code: 'StyleLoadFailed', isRecoverable: true }),
+    ]);
+    bridge.receive({ v: 1, type: 'setStyle', styleJson: init.styleJson });
+    map.emit('style.load');
+    expect(map.setStyle).toHaveBeenLastCalledWith(style, { diff: false });
+    expect(createMap).toHaveBeenCalledOnce();
+    expect(post.mock.calls.filter(([message]) => message.type === 'ready')).toHaveLength(1);
   });
 
   it('allows retry of the same style after a failed load', () => {
@@ -70,7 +84,7 @@ describe('native map host v1 bridge', () => {
     map.emit('error', { error: new Error('unavailable') });
     expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error', code: 'StyleLoadFailed', isRecoverable: true }));
     bridge.receive(command);
-    expect(map.setStyle).toHaveBeenCalledTimes(2);
+    expect(map.setStyle).toHaveBeenCalledTimes(3);
   });
 
   it('retains feature and annotation data, order, and changes received during a style replacement', () => {
@@ -95,6 +109,24 @@ describe('native map host v1 bridge', () => {
     bridge.receive({ v: 1, type: 'applyLayerDiff', removedIds: [layer.id] });
     expect(map.getLayer('honua:circle:locations')).toBeUndefined();
     expect(map.getSource('honua:source:locations')).toBeUndefined();
+  });
+
+  it.each([
+    { sourceId: 'new-source' }, { sourceLocator: 'new-collection' }, { sourceCrs: 'EPSG:3857' },
+    { filter: 'open = true' }, { filterLanguage: 'Cql2Text' }, { outFields: ['name'] },
+  ])('discards stale feature data when a layer query changes: %o', change => {
+    bridge.receive(init);
+    const dataUri = origin + '/offline/features/dynamic/locations?rev=1';
+    bridge.receive({ v: 1, type: 'applyLayerDiff', added: [layer] });
+    bridge.receive({ v: 1, type: 'setFeatureLayerData', layerId: layer.id, virtualDataUri: dataUri });
+    map.emit('style.load');
+    bridge.receive({ v: 1, type: 'applyLayerDiff', updated: [{ ...layer, rendererHints: { opacity: 0.5 } }] });
+    expect(map.getSource('honua:source:locations').data).toBe(dataUri);
+
+    bridge.receive({ v: 1, type: 'setStyle', styleUri: '/offline/styles/changed' });
+    bridge.receive({ v: 1, type: 'applyLayerDiff', updated: [{ ...layer, ...change }] });
+    map.emit('style.load');
+    expect(map.getSource('honua:source:locations').data).toEqual({ type: 'FeatureCollection', features: [] });
   });
 
   it('maps logical feature IDs to rendered layers for spatial queries and correlates failed requests', () => {

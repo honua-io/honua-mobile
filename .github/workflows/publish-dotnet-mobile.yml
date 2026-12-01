@@ -88,8 +88,9 @@ jobs:
         run: |
           npm ci
           npm run build:map-host
+          npm exec -- playwright install chromium
 
-      - name: Pack Maps and verify a Windows NuGet consumer
+      - name: Verify neutral and Windows NuGet consumers and render the installed host
         run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" nupkgs
 
       - name: Upload the checked Maps package
@@ -381,17 +382,23 @@ jobs:
           EOF
 
           dotnet add package Microsoft.Extensions.DependencyInjection --version 10.0.7
-          dotnet add package Honua.Mobile.Maui --version "[${PACKAGE_VERSION}]"
-          # Maui must bring both lower-level packages at the candidate version.
+          dotnet add package Honua.Mobile.Maui.Maps --version "[${PACKAGE_VERSION}]"
+          # Verify the Maps artifact and all three dependencies in the assembled release set.
           python3 - "${PACKAGE_VERSION}" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
 
           assets = json.loads(Path("obj/project.assets.json").read_text())
-          for package in ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui"):
-              if f"{package}/{sys.argv[1]}" not in assets["libraries"]:
-                  raise SystemExit(f"{package} did not resolve at the exact candidate version")
+          version = sys.argv[1]
+          for package in ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", "Honua.Mobile.Maui.Maps"):
+              relative = assets["libraries"][f"{package}/{version}"]["path"]
+              filename = f"{package}.{version}.nupkg"
+              installed = Path(os.environ["NUGET_PACKAGES"]) / relative / filename.lower()
+              candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "nupkgs" / filename
+              if installed.read_bytes() != candidate.read_bytes():
+                  raise SystemExit(f"{package} differs from the assembled release artifact")
           PY
 
           cat > Program.cs <<'EOF'

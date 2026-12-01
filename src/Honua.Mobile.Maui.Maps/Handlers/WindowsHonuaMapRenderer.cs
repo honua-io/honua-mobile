@@ -81,7 +81,7 @@ internal sealed class WindowsHonuaMapRenderer : HonuaWebMapRenderer
         core.WebResourceRequested += OnWebResourceRequested;
         core.ProcessFailed += OnProcessFailed;
         core.Navigate(DocumentUri);
-        await HostReady.Task.WaitAsync(TimeSpan.FromSeconds(45), startup.Token);
+        await HostInitialized.Task.WaitAsync(TimeSpan.FromSeconds(45), startup.Token);
     }
 
     private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
@@ -106,12 +106,12 @@ internal sealed class WindowsHonuaMapRenderer : HonuaWebMapRenderer
             }
             else if (!args.IsSuccess)
             {
-                HostReady.TrySetException(new InvalidOperationException($"Map host navigation failed ({args.WebErrorStatus})."));
+                HostInitialized.TrySetException(new InvalidOperationException($"Map host navigation failed ({args.WebErrorStatus})."));
             }
         }
         catch (Exception ex)
         {
-            HostReady.TrySetException(ex);
+            HostInitialized.TrySetException(ex);
         }
     }
 

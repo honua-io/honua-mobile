@@ -1,9 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { once } from "node:events";
 
 const assets = new URL("../dist/", import.meta.url);
+const installedHost = process.env.HONUA_MAP_BROWSER_ASSET_DIR
+  ? pathToFileURL(resolve(process.env.HONUA_MAP_BROWSER_ASSET_DIR) + sep) : null;
 const archive = await readFile(new URL("../../../tests/fixtures/maps/world.pmtiles", import.meta.url));
 const origin = "https://honua-local.invalid";
 const coordinate = { latitude: 21.31, longitude: -157.86 };
@@ -13,8 +17,10 @@ let server;
 test.beforeAll(async () => {
   server = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://localhost").pathname;
-    const file = new URL("." + pathname, assets);
-    if (!file.href.startsWith(assets.href)) {
+    const useInstalledHost = installedHost && pathname.startsWith("/map-host/");
+    const root = useInstalledHost ? installedHost : assets;
+    const file = new URL(useInstalledHost ? pathname.slice("/map-host/".length) : "." + pathname, root);
+    if (!file.href.startsWith(root.href)) {
       response.writeHead(404).end();
       return;
     }
@@ -62,6 +68,12 @@ test("bundled host renders offline tiles, exchanges v1 messages and reports WebG
     ranges.push([start, end]);
     await route.fulfill({ status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${archive.length}` }, body: archive.subarray(start, end + 1) });
   });
+  const featureRoute = origin + "/offline/features/dynamic/locations";
+  await context.route(featureRoute + "?*", route => route.fulfill({
+    headers: { "Access-Control-Allow-Origin": host, "Cache-Control": "no-store" },
+    json: { type: "Feature", properties: { name: new URL(route.request().url()).searchParams.get("rev") },
+      geometry: { type: "Point", coordinates: [coordinate.longitude, coordinate.latitude] } },
+  }));
   const send = message => page.evaluate(data => window.chrome.webview.dispatchEvent(new MessageEvent("message", { data })), { v: 1, ...message });
   const next = async (type, requestId) => {
     const handle = await page.waitForFunction(([type, id]) => window.bridgeEvents.find(event =>
@@ -89,8 +101,9 @@ test("bundled host renders offline tiles, exchanges v1 messages and reports WebG
       { id: "sites", type: "circle", source: "survey", paint: { "circle-radius": 12 } },
     ],
   };
-  await send({ type: "init", virtualResourceOrigin: origin, camera: { center: coordinate, zoom: 1, bearing: 0, pitch: 0 },
+  const initialize = style => send({ type: "init", virtualResourceOrigin: origin, camera: { center: coordinate, zoom: 1, bearing: 0, pitch: 0 },
     isInteractive: true, minZoom: 0, maxZoom: 22, styleJson: JSON.stringify(style) });
+  await initialize(style);
   await next("ready");
   await expect(page.locator("canvas.maplibregl-canvas")).toBeVisible();
   const tileOffset = Number(archive.readBigUInt64LE(56));
@@ -108,11 +121,36 @@ test("bundled host renders offline tiles, exchanges v1 messages and reports WebG
   await page.mouse.click(screenPoint.x, screenPoint.y);
   const tapped = await next("featureTapped");
   expect(tapped.features[0].layerId).toBe("sites");
-  expect(violations).toEqual([]);
+  const layer = { id: "locations", kind: "Feature", sourceId: "observations", sourceProtocol: "geojson", isVisible: true, zIndex: 0 };
+  const replacement = { ...layer, filter: "active = true" };
+  const publish = rev => send({ type: "setFeatureLayerData", layerId: layer.id, virtualDataUri: featureRoute + "?rev=" + rev });
+  const visibleNames = async () => {
+    const result = await rpc("queryRenderedFeatures", { point: screenPoint, layerIds: [layer.id], hitRadiusDips: 4 });
+    return result.features.map(feature => feature.properties.name);
+  };
+  await send({ type: "applyLayerDiff", added: [layer] });
+  await publish("original");
+  await expect.poll(visibleNames).toEqual(["original"]);
+
+  const replacementStyle = { version: 8, sources: { probe: style.sources.survey }, layers: [{ id: "probe", type: "circle", source: "probe" }] };
+  await send({ type: "setStyle", styleJson: JSON.stringify(replacementStyle) });
+  await send({ type: "applyLayerDiff", updated: [replacement] });
+  // A rendered probe confirms the replacement style has loaded before testing the invalidated overlay.
+  await expect.poll(async () => (await rpc("queryRenderedFeatures", { point: screenPoint, layerIds: ["probe"], hitRadiusDips: 4 })).features.length).toBe(1);
+  await expect.poll(visibleNames).toEqual([]);
+  await publish("current");
+  await expect.poll(visibleNames).toEqual(["current"]);
   await page.locator("canvas.maplibregl-canvas").evaluate(canvas => {
     canvas.getContext("webgl2").getExtension("WEBGL_lose_context").loseContext();
   });
   expect((await next("rendererLost")).reason).toMatch(/context/i);
+  await page.reload();
+  await initialize(replacementStyle);
+  await next("ready");
+  await send({ type: "applyLayerDiff", added: [replacement] });
+  await publish("current");
+  await expect.poll(visibleNames).toEqual(["current"]);
+  expect(violations).toEqual([]);
 });
 
 test("public embed.js loads the 2D engine, worker and custom style on demand", async ({ page }) => {

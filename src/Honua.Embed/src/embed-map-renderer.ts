@@ -17,7 +17,7 @@ function styleFor(basemap: string): StyleSpecification | string {
 }
 
 export function mountEmbedMap(container: HTMLElement, config: HonuaMapConfig, reportError: (error: Error) => void) {
-  const map = createMap({ container, style: styleFor(config.basemap), zoom: config.zoom,
+  const map = createMap({ container, style: styleFor(config.basemap), zoom: config.zoom, maxZoom: 24,
     center: config.center ? [config.center.longitude, config.center.latitude] : [0, 0] });
   map.on('error', event => reportError(new Error(event.error.message)));
   setGestures(map, config.interactive);

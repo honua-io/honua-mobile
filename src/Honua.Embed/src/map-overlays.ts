@@ -12,6 +12,16 @@ function textHint(layer: LayerDescriptor, key: string) {
   return typeof value === 'string' && value ? value : undefined;
 }
 
+function sameFeatureQuery(a: LayerDescriptor, b: LayerDescriptor) {
+  const aFields = a.outFields ?? ['*'];
+  const bFields = b.outFields ?? ['*'];
+  return a.kind === b.kind && a.sourceId === b.sourceId && a.sourceProtocol === b.sourceProtocol
+    && a.sourceLocator === b.sourceLocator && a.sourceCrs?.toLowerCase() === b.sourceCrs?.toLowerCase()
+    && a.displayCrs?.toLowerCase() === b.displayCrs?.toLowerCase() && a.filter === b.filter
+    && a.filterLanguage === b.filterLanguage && aFields.length === bFields.length
+    && aFields.every((field, i) => field === bFields[i]);
+}
+
 export class MapOverlays {
   private readonly layers = new Map<string, LayerDescriptor>();
   private readonly data = new Map<string, GeoJSON | string>();
@@ -45,6 +55,8 @@ export class MapOverlays {
       this.data.delete(id);
     }
     for (const layer of [...diff.added ?? [], ...diff.updated ?? []]) {
+      const old = this.layers.get(layer.id);
+      if (old && !sameFeatureQuery(old, layer)) this.data.delete(layer.id);
       this.remove(layer.id);
       this.layers.set(layer.id, layer);
       if (this.loaded) this.draw(layer);

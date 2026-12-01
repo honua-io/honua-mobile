@@ -65,11 +65,25 @@ checked-in pin. The smoke job restores the adapter as the
 only Mobile reference in its test project, checks the installed package bytes
 and dependency versions, and exercises its offline queue and retry behavior.
 
-The Windows packaging job builds the 2D map host from the npm lockfile and packs
-the neutral .NET 11 and Windows assemblies in one `Honua.Mobile.Maui.Maps`
-package. It builds a standalone Windows NuGet consumer and compares the copied
-`HonuaMapAssets` files with the bundle. An app consuming the package needs no npm
-build step. The release job includes that verified package in its checksum set.
+The Windows packaging job builds the 2D map host from the embed npm lockfile
+and ships one `Honua.Mobile.Maui.Maps` NuGet package with the neutral .NET 11
+and Windows assemblies. When additional platform handlers ship, their native
+build jobs must supply their target assemblies for the same package.
+Applications get the prebuilt host through NuGet. The default 2D host includes
+MapLibre and PMTiles. CesiumJS is reserved for the opt-in
+`Honua.Mobile.Maui.Scenes` package.
+
+The job restores fresh neutral and Windows consumers, checks the installed
+candidate package bytes and runs the neutral controller. Chromium loads the
+Windows consumer's deployed `HonuaMapAssets` and renders offline tiles. The
+release job downloads that verified Maps package by workflow artifact ID and
+includes it in the checksum set.
+
+If [the embed ownership transfer](https://github.com/honua-io/honua-mobile/issues/425)
+moves `@honua-io/embed` out of this repository, change the Maps packaging job
+to unpack `dist/map-host/` from the published npm tarball at a pinned version
+and verify its npm integrity digest. Keep the same NuGet consumer checks when
+the source of the bundle changes.
 
 ## Cut the .NET package set
 

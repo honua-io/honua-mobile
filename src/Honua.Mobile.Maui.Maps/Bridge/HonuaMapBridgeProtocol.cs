@@ -165,6 +165,12 @@ public sealed record HonuaBridgeLayerDescriptor(
     string? Filter = null,
     IReadOnlyDictionary<string, JsonElement>? RendererHints = null)
 {
+    /// <summary>The language used to interpret the feature filter.</summary>
+    public string? FilterLanguage { get; init; }
+
+    /// <summary>Feature attributes requested by the source query.</summary>
+    public IReadOnlyList<string>? OutFields { get; init; }
+
     /// <summary>Creates from a <see cref="HonuaMapLayerState"/>.</summary>
     public static HonuaBridgeLayerDescriptor FromLayerState(HonuaMapLayerState layer) => new(
         layer.Id,
@@ -177,7 +183,11 @@ public sealed record HonuaBridgeLayerDescriptor(
         layer.IsVisible,
         layer.ZIndex,
         layer.Filter,
-        layer.RendererHints.Count > 0 ? layer.RendererHints : null);
+        layer.RendererHints.Count > 0 ? layer.RendererHints : null)
+    {
+        FilterLanguage = layer.FilterLanguage.ToString(),
+        OutFields = layer.OutFields,
+    };
 }
 
 /// <summary>AOT-safe annotation style DTO.</summary>

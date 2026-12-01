@@ -8,7 +8,8 @@ interface MapStyle { styleJson?: string; styleUri?: string }
 export interface Interaction { isInteractive: boolean; minZoom: number; maxZoom: number }
 export interface LayerDescriptor {
   id: string; kind: 'Feature' | 'VectorTile' | 'RasterTile'; sourceId: string;
-  sourceProtocol: string; isVisible: boolean; zIndex: number;
+  sourceProtocol: string; sourceLocator?: string; sourceCrs?: string; displayCrs?: string;
+  filter?: string; filterLanguage?: string; outFields?: string[]; isVisible: boolean; zIndex: number;
   rendererHints?: Record<string, unknown>;
 }
 export interface Annotation {

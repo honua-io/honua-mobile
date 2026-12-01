@@ -50,6 +50,7 @@
   "sideEffects": [
     "./dist/index.js",
     "./dist/embed.js",
+    "./dist/map-host/engine.js",
     "./src/index.ts"
   ],
   "scripts": {
