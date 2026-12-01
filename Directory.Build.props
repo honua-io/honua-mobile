@@ -1,15 +1,15 @@
 <Project>
   <PropertyGroup>
-    <!-- Released Honua .NET SDK train with net11.0 assets. -->
-    <HonuaSdkDotNetTrainVersion>6.2.0</HonuaSdkDotNetTrainVersion>
-    <HonuaSdkDotNetTrainTag>dotnet-sdk-v6.2.0</HonuaSdkDotNetTrainTag>
+    <!-- Private SDK candidate for persisted OGC patch acceptance. Populate release provenance when published. -->
+    <HonuaSdkDotNetTrainVersion>6.3.0-preview.665.2</HonuaSdkDotNetTrainVersion>
+    <HonuaSdkDotNetTrainTag></HonuaSdkDotNetTrainTag>
     <HonuaSdkDotNetTrainRepository>honua-io/honua-sdk-dotnet</HonuaSdkDotNetTrainRepository>
-    <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v6.2.0</HonuaSdkDotNetTrainReleaseUrl>
+    <HonuaSdkDotNetTrainReleaseUrl></HonuaSdkDotNetTrainReleaseUrl>
     <!-- Fill both provenance fields from the published tag before merging. -->
     <HonuaSdkDotNetTrainReleaseCommit></HonuaSdkDotNetTrainReleaseCommit>
     <HonuaSdkDotNetTrainReleasePublishedAt></HonuaSdkDotNetTrainReleasePublishedAt>
-    <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
-    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.2.0</HonuaWorkTasksSdkVersion>
+    <!-- Exact Honua.Sdk.Field version used by the assigned-work adapter. -->
+    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.3.0-preview.665.2</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--

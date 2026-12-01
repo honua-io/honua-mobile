@@ -238,6 +238,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             {
                 OfflineEditOperationKind.Add => OfflineOperationType.Add,
                 OfflineEditOperationKind.Update => OfflineOperationType.Update,
+                OfflineEditOperationKind.Patch => OfflineOperationType.Patch,
                 OfflineEditOperationKind.Delete => OfflineOperationType.Delete,
                 _ => throw new InvalidOperationException($"Unsupported SDK offline operation kind '{entry.OperationKind}'."),
             },
@@ -260,6 +261,20 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             throw new InvalidOperationException("Native edit journals require a gRPC service and layer.");
         }
 
+        var patch = entry.OperationKind == OfflineEditOperationKind.Patch ? entry.Patch : null;
+        if (entry.OperationKind == OfflineEditOperationKind.Patch &&
+            (!isOgc || patch is null || patch.Patch.ValueKind == JsonValueKind.Undefined ||
+             (string.IsNullOrWhiteSpace(patch.Id) && !patch.ObjectId.HasValue)))
+        {
+            throw new InvalidOperationException("An offline merge patch requires an OGC collection, a feature identifier and a document.");
+        }
+
+        var featureId = entry.Feature?.Id ?? entry.DeleteIds.FirstOrDefault();
+        if (patch is not null)
+        {
+            featureId = string.IsNullOrWhiteSpace(patch.Id) ? patch.ObjectId?.ToString(CultureInfo.InvariantCulture) : patch.Id;
+        }
+
         return new OfflineOperationPayload
         {
             PackageId = entry.PackageId,
@@ -269,8 +284,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             ServiceId = entry.Source.ServiceId,
             LayerId = entry.Source.LayerId,
             CollectionId = entry.Source.CollectionId,
-            FeatureId = entry.Feature?.Id ?? entry.DeleteIds.FirstOrDefault(),
-            Feature = entry.Feature is null
+            FeatureId = featureId,
+            Patch = patch?.Patch,
+            Feature = patch is not null || entry.Feature is null
                 ? null
                 : isOgc ? ToGeoJsonFeature(entry.Feature) : ToFeatureServerFeature(entry.Feature),
             DeleteObjectIds = entry.DeleteObjectIds,
@@ -289,6 +305,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             CollectionId = payload.CollectionId,
         };
 
+        var patch = ReadPatch(operation, payload);
         return new OfflineChangeJournalEntry
         {
             OperationId = operation.OperationId,
@@ -298,18 +315,53 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             OperationKind = operation.OperationType switch
             {
                 OfflineOperationType.Add => OfflineEditOperationKind.Add,
-                OfflineOperationType.Update => OfflineEditOperationKind.Update,
+                OfflineOperationType.Patch => OfflineEditOperationKind.Patch,
+                OfflineOperationType.Update => patch is null ? OfflineEditOperationKind.Update : OfflineEditOperationKind.Patch,
                 OfflineOperationType.Delete => OfflineEditOperationKind.Delete,
                 _ => throw new InvalidOperationException($"Unsupported mobile offline operation type '{operation.OperationType}'."),
             },
-            Feature = ToFeatureEditFeature(payload, operation.OperationType),
-            DeleteIds = payload.FeatureId is null ? [] : [payload.FeatureId],
+            Patch = patch,
+            Feature = patch is null ? ToFeatureEditFeature(payload, operation.OperationType) : null,
+            DeleteIds = patch is null && payload.FeatureId is not null ? [payload.FeatureId] : [],
             DeleteObjectIds = payload.DeleteObjectIds ?? ParseDeleteCsv(payload.DeletesCsv),
             BaseSyncToken = payload.BaseSyncToken,
             CreatedAtUtc = operation.CreatedAtUtc,
             AttemptCount = operation.AttemptCount,
             Metadata = payload.Metadata ?? new Dictionary<string, string>(),
         };
+    }
+
+    private static FeatureEditPatch? ReadPatch(OfflineEditOperation operation, OfflineOperationPayload payload)
+    {
+        if (operation.OperationType is not (OfflineOperationType.Patch or OfflineOperationType.Update))
+        {
+            return null;
+        }
+
+        JsonElement document;
+        if (payload.Patch is { } saved)
+        {
+            document = saved;
+        }
+        else if (operation.OperationType == OfflineOperationType.Patch)
+        {
+            // A JSON null is a valid merge document and deserializes as a nullable element.
+            using var raw = JsonDocument.Parse(operation.PayloadJson);
+            document = raw.RootElement.GetProperty("patch").Clone();
+        }
+        else
+        {
+            return null;
+        }
+
+        if ((!string.Equals(payload.Protocol, "ogcfeatures", StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(payload.Protocol, "ogc", StringComparison.OrdinalIgnoreCase)) ||
+            string.IsNullOrWhiteSpace(payload.CollectionId) || string.IsNullOrWhiteSpace(payload.FeatureId))
+        {
+            throw new InvalidOperationException("A queued merge patch requires an OGC collection and a feature identifier.");
+        }
+
+        return new FeatureEditPatch { Id = payload.FeatureId, Patch = document };
     }
 
     private static OfflineOperationPayload DeserializePayload(string payloadJson)

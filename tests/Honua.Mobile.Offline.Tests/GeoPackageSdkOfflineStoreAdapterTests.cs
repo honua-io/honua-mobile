@@ -15,6 +15,38 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
         _databasePath = Path.Combine(Path.GetTempPath(), $"honua-sdk-offline-{Guid.NewGuid():N}.gpkg");
     }
 
+    [Theory]
+    [InlineData("""{"properties":{"notes":null}}""")]
+    [InlineData("null")]
+    public async Task ChangeJournal_RestoresMergePatchAndIdentityAfterReopening(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
+        {
+            OperationId = "patch-1",
+            PackageId = "area-1",
+            SourceId = "parks",
+            Source = new FeatureSource { CollectionId = "parks" },
+            OperationKind = OfflineEditOperationKind.Patch,
+            Patch = new FeatureEditPatch { ObjectId = 42, Patch = document.RootElement },
+            BaseSyncToken = "server-token",
+            Metadata = new Dictionary<string, string> { ["formId"] = "inspection" },
+        });
+
+        var reopened = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        var entry = Assert.Single(await reopened.GetPendingAsync("area-1", 10));
+        Assert.Equal(OfflineEditOperationKind.Patch, entry.OperationKind);
+        Assert.Equal("patch-1", entry.OperationId);
+        Assert.Equal("parks", entry.Source.CollectionId);
+        Assert.Equal("server-token", entry.BaseSyncToken);
+        Assert.Equal("inspection", entry.Metadata["formId"]);
+        Assert.Equal("42", entry.Patch!.Id);
+        Assert.Equal(json, entry.Patch.Patch.GetRawText());
+        Assert.Null(entry.Feature);
+        Assert.Empty(entry.DeleteIds);
+    }
+
     [Fact]
     public async Task SaveFeaturesAsync_PersistsSdkFeatureRecordsInGeoPackageStore()
     {

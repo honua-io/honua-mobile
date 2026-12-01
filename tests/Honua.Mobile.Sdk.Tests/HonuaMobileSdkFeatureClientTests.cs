@@ -10,6 +10,19 @@ namespace Honua.Mobile.Sdk.Tests;
 public sealed class HonuaMobileSdkFeatureClientTests
 {
     [Fact]
+    public async Task ApplyEditsAsync_FeatureServerRejectsMixedPatchBeforeSendingOtherEdits()
+    {
+        var adapter = CreateAdapter(new StubHttpMessageHandler((_, _) => throw new InvalidOperationException("Unexpected request")));
+        Assert.True(adapter.EditCapabilities.SupportsPatches);
+        await Assert.ThrowsAsync<NotSupportedException>(() => adapter.ApplyEditsAsync(new FeatureEditRequest
+        {
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            DeleteObjectIds = [7],
+            Patches = [new FeatureEditPatch { Id = "42", Patch = JsonSerializer.SerializeToElement(new { }) }],
+        }));
+    }
+
+    [Fact]
     public async Task QueryAsync_FeatureServerRequest_UsesSdkFeatureContract()
     {
         Uri? capturedUri = null;
