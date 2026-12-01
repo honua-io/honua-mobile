@@ -52,6 +52,12 @@ internal static class WindowsMapSmoke
             {
                 initialStyleFailed.TrySetResult();
             }
+            else if (!error.IsRecoverable)
+            {
+                var failure = new InvalidOperationException($"{error.Code}: {error.Message}", error.Exception);
+                initialStyleFailed.TrySetException(failure);
+                ready.TrySetException(failure);
+            }
         };
         page.Loaded += RunOnce;
 

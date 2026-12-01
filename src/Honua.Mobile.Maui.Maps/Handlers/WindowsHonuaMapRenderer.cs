@@ -41,6 +41,12 @@ internal sealed class WindowsHonuaMapRenderer : HonuaWebMapRenderer
         var assets = Path.Combine(AppContext.BaseDirectory, "HonuaMapAssets");
         if (!File.Exists(Path.Combine(assets, "map-host.html")))
         {
+            // Windows App SDK places project-reference content under the library's resource name.
+            assets = Path.Combine(AppContext.BaseDirectory, "Honua.Mobile.Maui.Maps", "HonuaMapAssets");
+        }
+
+        if (!File.Exists(Path.Combine(assets, "map-host.html")))
+        {
             throw new FileNotFoundException("The packaged HonuaMapAssets/map-host.html is missing.");
         }
 

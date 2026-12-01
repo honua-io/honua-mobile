@@ -381,7 +381,6 @@ jobs:
           </configuration>
           EOF
 
-          dotnet add package Microsoft.Extensions.DependencyInjection --version 10.0.7
           dotnet add package Honua.Mobile.Maui.Maps --version "[${PACKAGE_VERSION}]"
           # Verify the Maps artifact and all three dependencies in the assembled release set.
           python3 - "${PACKAGE_VERSION}" <<'PY'
