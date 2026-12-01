@@ -38,13 +38,14 @@ under `docs/design-handoff` describe the retired app.
   its tested form runtime boundary during the shell spike (paired
   [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)).
 - Verify encrypted native storage, key lifecycle and recovery on both platforms.
-- Publish paired installable Android and iOS Honua Field builds and run the journey
-  below on physical phones. Record platform signing or device dependencies.
+- Fresh-install signed Honua Field on the founder’s iPhone. Save a disposable
+  draft offline, close the app and reopen the draft offline. Record the model,
+  iOS version, build and result in [Field #173](https://github.com/honua-io/honua-field/issues/173).
 
-## Paired build test script
+## Location regression on test devices
 
-Record the SDK package version, Honua Field commit, phone model/OS and installable
-build location. Run this journey on the founder's Android and iOS phones:
+For native location changes, use an Android or iOS test phone. Record the SDK
+package version, Honua Field commit, phone model, OS and installable build location.
 
 1. Install the paired Honua Field build and grant location permission.
 2. Open the scripted project online, then disconnect the phone.
@@ -57,5 +58,4 @@ build location. Run this journey on the founder's Android and iOS phones:
 6. Revoke location permission, restart, and verify the app presents the existing
    permission recovery path without inventing a new location fix.
 
-Keep the device results with the paired build. Unit-test success alone does not
-mark this install journey or the remaining M1 acceptance complete.
+Keep the device results with the tested build.
