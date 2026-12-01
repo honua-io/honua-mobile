@@ -14,7 +14,7 @@ configuration="${CONFIGURATION:-Debug}"
 # Use a dedicated bundle ID and only remove a simulator we created ourselves.
 udid="${IOS_SIMULATOR_UDID:-}"
 if [[ -z "$udid" ]]; then
-  read -r runtime device_type < <(xcrun simctl list -j devices available | python3 -c '
+  read -r mode runtime device < <(xcrun simctl list -j devices available | python3 -c '
 import json,re,sys
 choices = []
 for runtime, devices in json.load(sys.stdin)["devices"].items():
@@ -22,14 +22,21 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
     if m:
         version = tuple(map(int, m[1].split("-")))
         if version[0] >= 27:
-            choices += [(version, runtime, d["deviceTypeIdentifier"]) for d in devices if d["name"].startswith("iPhone")]
+            choices += [(version, runtime, d) for d in devices if d["name"].startswith("iPhone")]
 if not choices:
     sys.exit("An iOS 27 or newer iPhone simulator runtime is required.")
-_, runtime, device = max(choices)
-print(runtime, device)
+_, runtime, device = max(choices, key=lambda entry: (entry[0], entry[2]["state"] == "Booted"))
+if device["state"] == "Booted":
+    print("reuse", runtime, device["udid"])
+else:
+    print("create", runtime, device["deviceTypeIdentifier"])
 ')
-  udid="$(xcrun simctl create "Honua Map Smoke $$" "$device_type" "$runtime")"
-  trap 'xcrun simctl delete "$udid" >/dev/null' EXIT
+  if [[ "$mode" == reuse ]]; then
+    udid="$device"
+  else
+    udid="$(xcrun simctl create "Honua Map Smoke $$" "$device" "$runtime")"
+    trap 'xcrun simctl delete "$udid" >/dev/null' EXIT
+  fi
 fi
 
 xcrun simctl boot "$udid" >/dev/null 2>&1 || true
