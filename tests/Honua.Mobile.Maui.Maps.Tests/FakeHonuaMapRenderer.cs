@@ -22,6 +22,10 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
 
     public List<HonuaMapLayerDiff> LayerDiffs { get; } = [];
 
+    public Task InteractionOptionsCompletion { get; init; } = Task.CompletedTask;
+
+    public Task LayerDiffCompletion { get; set; } = Task.CompletedTask;
+
     public List<HonuaAnnotationDiff> AnnotationDiffs { get; } = [];
 
     public List<(HonuaDeviceLocation? Location, bool IsVisible, HonuaUserLocationTrackingMode Mode)> UserLocationCalls { get; } = [];
@@ -37,6 +41,8 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public HonuaScreenPoint? NextCoordinateToScreenResult { get; set; }
 
     public bool IsDisposed { get; private set; }
+
+    public Task Initialization { get; init; } = Task.CompletedTask;
 
     public bool EmitReadyOnInitialize { get; set; } = true;
 
@@ -54,15 +60,14 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
 
     public event EventHandler<HonuaMapErrorEventArgs>? ErrorOccurred;
 
-    public Task InitializeAsync(HonuaMapRendererInitContext context, CancellationToken ct = default)
+    public async Task InitializeAsync(HonuaMapRendererInitContext context, CancellationToken ct = default)
     {
         InitContext = context;
+        await Initialization.WaitAsync(ct);
         if (EmitReadyOnInitialize)
         {
             Ready?.Invoke(this, EventArgs.Empty);
         }
-
-        return Task.CompletedTask;
     }
 
     public Task SetStyleAsync(HonuaMapStyleSource style, CancellationToken ct = default)
@@ -86,7 +91,7 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public Task ApplyLayerDiffAsync(HonuaMapLayerDiff diff, CancellationToken ct = default)
     {
         LayerDiffs.Add(diff);
-        return Task.CompletedTask;
+        return LayerDiffCompletion;
     }
 
     public Task ApplyAnnotationDiffAsync(HonuaAnnotationDiff diff, CancellationToken ct = default)
@@ -108,7 +113,7 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public Task SetInteractionOptionsAsync(HonuaMapInteractionOptions options, CancellationToken ct = default)
     {
         InteractionOptionsCalls.Add(options);
-        return Task.CompletedTask;
+        return InteractionOptionsCompletion;
     }
 
     public Task SetFeatureLayerDataAsync(
@@ -159,13 +164,13 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public void EmitError(HonuaMapErrorEventArgs args) => ErrorOccurred?.Invoke(this, args);
 }
 
-internal sealed class FakeRendererFactory : IHonuaMapRendererFactory
+internal sealed class FakeRendererFactory(Task? initialization = null) : IHonuaMapRendererFactory
 {
     public List<FakeHonuaMapRenderer> CreatedRenderers { get; } = [];
 
     public IHonuaMapRenderer CreateRenderer(IServiceProvider? services)
     {
-        var renderer = new FakeHonuaMapRenderer();
+        var renderer = new FakeHonuaMapRenderer { Initialization = initialization ?? Task.CompletedTask };
         CreatedRenderers.Add(renderer);
         return renderer;
     }

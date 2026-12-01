@@ -10,6 +10,6 @@
     "compilationMode": "partial",
     "strictTemplates": true
   },
-  "files": ["src/angular.ts"],
+  "files": ["src/angular.ts", "src/vite-env.d.ts"],
   "include": []
 }

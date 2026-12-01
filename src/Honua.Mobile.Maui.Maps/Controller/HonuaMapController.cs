@@ -34,14 +34,16 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     private readonly TimeSpan _cameraIdleDebounceDelay;
     private readonly SemaphoreSlim _queryConcurrencyGate;
 
-    private readonly Dictionary<string, HonuaMapLayerState> _pushedLayers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HonuaMapLayerState> _layerStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HonuaAnnotationState> _pushedAnnotations = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (Uri? VirtualUri, string? InlineGeoJson)> _latestLayerPayloads = new(StringComparer.Ordinal);
-    private List<string> _pushedLayerOrder = [];
+    private readonly Dictionary<string, (HonuaMapLayerState Layer, Uri? VirtualUri, string? InlineGeoJson)> _latestLayerPayloads = new(StringComparer.Ordinal);
+    private List<string> _layerOrder = [];
 
     private IHonuaMapRenderer? _renderer;
     private CancellationTokenSource? _cameraIdleQueryCts;
     private long _dynamicPayloadRevision;
+    private (FeatureBoundingBox Extent, string Crs)? _lastQueryViewport;
+    private bool _hasScene;
     private bool _disposed;
 
     private HonuaMapStyleSource? _style;
@@ -215,10 +217,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         HonuaDeviceLocation? userLocation;
         bool showUserLocation;
         HonuaUserLocationTrackingMode trackingMode;
-        HonuaMapLayerDiff fullLayerDiff;
-        HonuaAnnotationDiff fullAnnotationDiff;
-        List<(string LayerId, Uri? VirtualUri, string? InlineGeoJson)> cachedPayloads;
-
         lock (_stateGate)
         {
             previousRenderer = _renderer;
@@ -228,9 +226,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             }
 
             _renderer = renderer;
-            _pushedLayers.Clear();
             _pushedAnnotations.Clear();
-            _pushedLayerOrder = [];
 
             style = _style;
             camera = _camera;
@@ -238,12 +234,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             userLocation = _userLocation;
             showUserLocation = _showUserLocation;
             trackingMode = _trackingMode;
-
-            fullLayerDiff = ComputeAndCommitLayerDiffLocked(_scene.Layers);
-            fullAnnotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
-            cachedPayloads = _latestLayerPayloads
-                .Select(kvp => (kvp.Key, kvp.Value.VirtualUri, kvp.Value.InlineGeoJson))
-                .ToList();
         }
 
         if (previousRenderer is not null)
@@ -263,19 +253,47 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
         await renderer.SetCameraAsync(HonuaCameraUpdate.FromState(camera), ct).ConfigureAwait(false);
 
-        if (!fullLayerDiff.IsEmpty)
+        List<(string LayerId, Uri? VirtualUri, string? InlineGeoJson)> cachedPayloads;
+        Task layers;
+        Task annotations;
+        lock (_stateGate)
         {
-            await renderer.ApplyLayerDiffAsync(fullLayerDiff, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_renderer, renderer))
+            {
+                return;
+            }
+
+            var fullLayerDiff = new HonuaMapLayerDiff
+            {
+                Added = _layerOrder.Select(id => _layerStates[id]).ToArray(),
+                LayerOrder = _layerOrder,
+                HasOrderChanged = _layerOrder.Count > 0,
+            };
+            var fullAnnotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
+            cachedPayloads = _latestLayerPayloads
+                .Select(kvp => (kvp.Key, kvp.Value.VirtualUri, kvp.Value.InlineGeoJson))
+                .ToList();
+            layers = fullLayerDiff.IsEmpty ? Task.CompletedTask : renderer.ApplyLayerDiffAsync(fullLayerDiff, ct);
+            annotations = fullAnnotationDiff.IsEmpty ? Task.CompletedTask : renderer.ApplyAnnotationDiffAsync(fullAnnotationDiff, ct);
         }
+
+        await Task.WhenAll(layers, annotations).ConfigureAwait(false);
 
         foreach (var (layerId, virtualUri, inlineGeoJson) in cachedPayloads)
         {
-            await renderer.SetFeatureLayerDataAsync(layerId, virtualUri, inlineGeoJson, ct).ConfigureAwait(false);
-        }
+            Task dispatch;
+            lock (_stateGate)
+            {
+                if (!_latestLayerPayloads.TryGetValue(layerId, out var current) ||
+                    (current.VirtualUri, current.InlineGeoJson) != (virtualUri, inlineGeoJson) || !ReferenceEquals(renderer, _renderer))
+                {
+                    continue;
+                }
 
-        if (!fullAnnotationDiff.IsEmpty)
-        {
-            await renderer.ApplyAnnotationDiffAsync(fullAnnotationDiff, ct).ConfigureAwait(false);
+                dispatch = renderer.SetFeatureLayerDataAsync(layerId, virtualUri, inlineGeoJson, ct);
+            }
+
+            await dispatch.ConfigureAwait(false);
         }
 
         await renderer.SetUserLocationAsync(userLocation, showUserLocation, trackingMode, ct).ConfigureAwait(false);
@@ -302,9 +320,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
             detached = _renderer;
             _renderer = null;
-            _pushedLayers.Clear();
             _pushedAnnotations.Clear();
-            _pushedLayerOrder = [];
         }
 
         UnsubscribeRenderer(detached);
@@ -322,11 +338,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         IHonuaMapRenderer? renderer;
         lock (_stateGate)
         {
-            if (Equals(_style, style))
-            {
-                return;
-            }
-
+            // Only the renderer knows whether the previous request actually loaded the style.
             _style = style;
             renderer = _renderer;
         }
@@ -346,50 +358,72 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         ThrowIfDisposed();
         scene.Validate();
 
-        IHonuaMapRenderer? renderer;
-        HonuaMapLayerDiff layerDiff;
-        HonuaAnnotationDiff annotationDiff;
-        List<string> removedLayerIds;
+        Task layerDispatch = Task.CompletedTask;
+        Task annotationDispatch = Task.CompletedTask;
+        (FeatureBoundingBox Extent, string Crs)? refresh = null;
+        CancellationTokenSource? superseded = null;
+        CancellationToken refreshToken = default;
 
         lock (_stateGate)
         {
             _scene = scene;
-            renderer = _renderer;
-            layerDiff = renderer is not null
-                ? ComputeAndCommitLayerDiffLocked(scene.Layers)
-                : HonuaMapLayerDiff.Empty;
-
-            removedLayerIds = layerDiff.RemovedIds.ToList();
-            foreach (var removedId in removedLayerIds)
+            var renderer = _renderer;
+            var layerDiff = ComputeAndCommitLayerDiffLocked(scene.Layers, out var queryChanged);
+            if (!_hasScene)
             {
-                _latestLayerPayloads.Remove(removedId);
+                // The legacy adapter can publish feature data to the renderer before its first scene.
+                var staleIds = _latestLayerPayloads
+                    .Where(pair => !_layerStates.TryGetValue(pair.Key, out var layer) || !layer.HasSameFeatureQuery(pair.Value.Layer))
+                    .Select(pair => pair.Key)
+                    .ToArray();
+                foreach (var id in staleIds)
+                {
+                    InvalidateFeatureDataLocked(id);
+                }
+
+                _hasScene = true;
+                if (staleIds.Length > 0)
+                {
+                    // The first diff clears staged data and installs the authoritative layers in one message.
+                    layerDiff = layerDiff with { RemovedIds = staleIds };
+                }
+            }
+
+            if (queryChanged)
+            {
+                superseded = _cameraIdleQueryCts;
+                _cameraIdleQueryCts = null;
+                if (renderer is not null && _lastQueryViewport.HasValue)
+                {
+                    refresh = _lastQueryViewport;
+                    _cameraIdleQueryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    refreshToken = _cameraIdleQueryCts.Token;
+                }
             }
 
             ReplaceAnnotationsLocked(scene.Annotations);
-            annotationDiff = renderer is not null
-                ? ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations)
-                : HonuaAnnotationDiff.Empty;
-        }
-
-        if (_resourceRegistry is not null)
-        {
-            foreach (var removedId in removedLayerIds)
+            if (renderer is not null)
             {
-                _resourceRegistry.RemoveDynamicGeoJsonLayer(removedId);
+                // Issue scene changes in commit order, including when another scene arrives mid-dispatch.
+                if (!layerDiff.IsEmpty)
+                {
+                    layerDispatch = renderer.ApplyLayerDiffAsync(layerDiff, ct);
+                }
+
+                var annotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
+                if (!annotationDiff.IsEmpty)
+                {
+                    annotationDispatch = renderer.ApplyAnnotationDiffAsync(annotationDiff, ct);
+                }
             }
         }
 
-        if (renderer is not null)
-        {
-            if (!layerDiff.IsEmpty)
-            {
-                await renderer.ApplyLayerDiffAsync(layerDiff, ct).ConfigureAwait(false);
-            }
+        CancelAndDisposeCts(superseded);
+        await Task.WhenAll(layerDispatch, annotationDispatch).ConfigureAwait(false);
 
-            if (!annotationDiff.IsEmpty)
-            {
-                await renderer.ApplyAnnotationDiffAsync(annotationDiff, ct).ConfigureAwait(false);
-            }
+        if (refresh is { } viewport)
+        {
+            await ExecuteDebouncedFeatureQueriesAsync(viewport.Extent, viewport.Crs, refreshToken).ConfigureAwait(false);
         }
     }
 
@@ -640,7 +674,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             ? features.Extent.Crs
             : layer.Projection.SourceCrs;
         var geoJson = SerializeFeatureQueryResultToGeoJson(features, sourceCrs);
-        await PublishLayerGeoJsonAsync(layer.Id, geoJson, ct).ConfigureAwait(false);
+        await PublishLayerGeoJsonAsync(layer, geoJson, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -686,17 +720,18 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             return Task.CompletedTask;
         }
 
-        CancellationTokenSource linkedCts;
+        CancellationToken token;
         CancellationTokenSource? previousCts;
         lock (_stateGate)
         {
+            _lastQueryViewport = (visibleExtent, displayCrs ?? HonuaNativeMapProjection.Wgs84);
             previousCts = _cameraIdleQueryCts;
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _cameraIdleQueryCts = linkedCts;
+            _cameraIdleQueryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            token = _cameraIdleQueryCts.Token;
         }
 
         CancelAndDisposeCts(previousCts);
-        return ExecuteDebouncedFeatureQueriesAsync(visibleExtent, displayCrs ?? HonuaNativeMapProjection.Wgs84, linkedCts);
+        return ExecuteDebouncedFeatureQueriesAsync(visibleExtent, displayCrs ?? HonuaNativeMapProjection.Wgs84, token);
     }
 
     /// <inheritdoc />
@@ -801,9 +836,8 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     private async Task ExecuteDebouncedFeatureQueriesAsync(
         FeatureBoundingBox visibleExtent,
         string displayCrs,
-        CancellationTokenSource cts)
+        CancellationToken token)
     {
-        var token = cts.Token;
         try
         {
             if (_cameraIdleDebounceDelay > TimeSpan.Zero)
@@ -862,7 +896,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 ? result.Extent.Crs
                 : (!string.IsNullOrWhiteSpace(request.OutputCrs) ? request.OutputCrs : layer.Projection.SourceCrs);
             var geoJson = SerializeFeatureQueryResultToGeoJson(result, sourceCrs);
-            await PublishLayerGeoJsonAsync(layer.Id, geoJson, ct).ConfigureAwait(false);
+            await PublishLayerGeoJsonAsync(layer, geoJson, ct, viewportQuery: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -891,38 +925,46 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         }
     }
 
-    private async Task PublishLayerGeoJsonAsync(string layerId, string geoJson, CancellationToken ct)
+    private Task PublishLayerGeoJsonAsync(HonuaNativeMapLayer layer, string geoJson, CancellationToken ct, bool viewportQuery = false)
     {
-        Uri? virtualUri = null;
-        string? inlineGeoJson = null;
-
-        if (_resourceRegistry is not null)
-        {
-            _resourceRegistry.SetDynamicGeoJsonLayer(layerId, Encoding.UTF8.GetBytes(geoJson));
-            var revision = Interlocked.Increment(ref _dynamicPayloadRevision);
-            var escapedLayerId = Uri.EscapeDataString(layerId);
-            virtualUri = new Uri(VirtualResourceOrigin, $"offline/features/dynamic/{escapedLayerId}?rev={revision}");
-        }
-        else
-        {
-            inlineGeoJson = geoJson;
-        }
-
-        IHonuaMapRenderer? renderer;
         lock (_stateGate)
         {
-            _latestLayerPayloads[layerId] = (virtualUri, inlineGeoJson);
-            renderer = _renderer;
-        }
+            ct.ThrowIfCancellationRequested();
+            var snapshot = NormalizeLayer(layer);
+            if (_disposed || (viewportQuery && _cameraIdleQueryCts?.Token != ct)
+                || (_hasScene && (!_layerStates.TryGetValue(layer.Id, out var current)
+                    || !current.HasSameFeatureQuery(snapshot))))
+            {
+                return Task.CompletedTask;
+            }
 
-        if (renderer is not null)
-        {
-            await renderer.SetFeatureLayerDataAsync(layerId, virtualUri, inlineGeoJson, ct).ConfigureAwait(false);
+            Uri? virtualUri = null;
+            string? inlineGeoJson = null;
+            if (_resourceRegistry is not null)
+            {
+                _resourceRegistry.SetDynamicGeoJsonLayer(layer.Id, Encoding.UTF8.GetBytes(geoJson));
+                var escapedLayerId = Uri.EscapeDataString(layer.Id);
+                virtualUri = new Uri(VirtualResourceOrigin, $"offline/features/dynamic/{escapedLayerId}?rev={++_dynamicPayloadRevision}");
+            }
+            else
+            {
+                inlineGeoJson = geoJson;
+            }
+
+            _latestLayerPayloads[layer.Id] = (snapshot, virtualUri, inlineGeoJson);
+            return _renderer?.SetFeatureLayerDataAsync(layer.Id, virtualUri, inlineGeoJson, ct) ?? Task.CompletedTask;
         }
     }
 
-    private HonuaMapLayerDiff ComputeAndCommitLayerDiffLocked(IReadOnlyList<HonuaNativeMapLayer> layers)
+    private void InvalidateFeatureDataLocked(string layerId)
     {
+        _latestLayerPayloads.Remove(layerId);
+        _resourceRegistry?.RemoveDynamicGeoJsonLayer(layerId);
+    }
+
+    private HonuaMapLayerDiff ComputeAndCommitLayerDiffLocked(IReadOnlyList<HonuaNativeMapLayer> layers, out bool queryChanged)
+    {
+        queryChanged = false;
         var orderedLayers = layers
             .OrderBy(static layer => layer.ZIndex)
             .Select(NormalizeLayer)
@@ -938,34 +980,46 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             nextIds.Add(layer.Id);
             nextOrder.Add(layer.Id);
 
-            if (!_pushedLayers.TryGetValue(layer.Id, out var existing))
+            if (!_layerStates.TryGetValue(layer.Id, out var existing))
             {
                 added.Add(layer);
+                queryChanged |= layer.Kind == HonuaNativeMapLayerKind.Feature && layer.IsVisible;
             }
             else if (!existing.SemanticEquals(layer))
             {
                 updated.Add(layer);
+                if (!existing.HasSameFeatureQuery(layer))
+                {
+                    InvalidateFeatureDataLocked(layer.Id);
+                    queryChanged |= existing.Kind == HonuaNativeMapLayerKind.Feature || layer.Kind == HonuaNativeMapLayerKind.Feature;
+                }
+                else if (layer.Kind == HonuaNativeMapLayerKind.Feature && existing.IsVisible != layer.IsVisible)
+                {
+                    queryChanged = true;
+                }
             }
         }
 
         var removedIds = new List<string>();
-        foreach (var existingId in _pushedLayers.Keys)
+        foreach (var existingId in _layerStates.Keys)
         {
             if (!nextIds.Contains(existingId))
             {
                 removedIds.Add(existingId);
+                InvalidateFeatureDataLocked(existingId);
+                queryChanged |= _layerStates[existingId].Kind == HonuaNativeMapLayerKind.Feature;
             }
         }
 
-        var orderChanged = !_pushedLayerOrder.SequenceEqual(nextOrder, StringComparer.Ordinal);
+        var orderChanged = !_layerOrder.SequenceEqual(nextOrder, StringComparer.Ordinal);
 
-        _pushedLayers.Clear();
+        _layerStates.Clear();
         foreach (var layer in orderedLayers)
         {
-            _pushedLayers[layer.Id] = layer;
+            _layerStates[layer.Id] = layer;
         }
 
-        _pushedLayerOrder = nextOrder;
+        _layerOrder = nextOrder;
 
         if (added.Count == 0 && updated.Count == 0 && removedIds.Count == 0 && !orderChanged)
         {
@@ -1083,6 +1137,8 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         IsVisible = layer.IsVisible,
         ZIndex = layer.ZIndex,
         Filter = layer.Filter,
+        FilterLanguage = layer.FilterLanguage,
+        OutFields = layer.OutFields.ToArray(),
         RendererHints = HonuaJsonValueNormalizer.NormalizeDictionary(layer.RendererHints),
     };
 

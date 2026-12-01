@@ -29,7 +29,7 @@ Options:
   -h, --help             Show this help.
 
 GitHub Packages:
-  The Honua.Sdk.* dependencies and the four public Honua.Mobile packages
+  The Honua.Sdk.* dependencies and the public Honua.Mobile packages
   restore from nuget.org. For legacy private Mobile package IDs, set
   HONUA_GITHUB_PACKAGES_USER and
   HONUA_GITHUB_PACKAGES_TOKEN with read:packages access.
@@ -109,6 +109,7 @@ make_nuget_config() {
       <package pattern="Honua.Mobile.Sdk" />
       <package pattern="Honua.Mobile.Offline" />
       <package pattern="Honua.Mobile.Maui" />
+      <package pattern="Honua.Mobile.Maui.Maps" />
       <package pattern="Honua.Mobile.Offline.Tasks" />
       <package pattern="*" />
     </packageSource>
@@ -167,6 +168,20 @@ done
 
 cd "${repo_root}"
 
+# A Windows source build consumes the map-host output produced by the embed build.
+if [[ "${run_npm}" == "true" ]]; then
+  if [[ "${run_npm_ci}" == "true" ]]; then
+    step "Install embed dependencies"
+    run npm ci --prefix src/Honua.Embed
+  fi
+
+  step "Build embed package"
+  run npm run build --prefix src/Honua.Embed
+
+  step "Test embed package"
+  run npm test --prefix src/Honua.Embed
+fi
+
 if [[ "${run_dotnet}" == "true" ]]; then
   make_nuget_config
 
@@ -208,19 +223,6 @@ EOF
     run dotnet format src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj --no-restore --verify-no-changes --verbosity minimal
     run dotnet format src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj --no-restore --verify-no-changes --verbosity minimal
   fi
-fi
-
-if [[ "${run_npm}" == "true" ]]; then
-  if [[ "${run_npm_ci}" == "true" ]]; then
-    step "Install embed dependencies"
-    run npm ci --prefix src/Honua.Embed
-  fi
-
-  step "Build embed package"
-  run npm run build --prefix src/Honua.Embed
-
-  step "Test embed package"
-  run npm test --prefix src/Honua.Embed
 fi
 
 step "Local validation completed"

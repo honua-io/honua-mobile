@@ -7,7 +7,14 @@ using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Sdk.Abstractions.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Handlers;
+
+#if WINDOWS
+using MapPlatformView = Microsoft.UI.Xaml.Controls.Grid;
+#else
+using MapPlatformView = System.Object;
+#endif
 
 namespace Honua.Mobile.Maui.Maps;
 
@@ -16,7 +23,7 @@ namespace Honua.Mobile.Maui.Maps;
 /// Owns a lightweight container view (<see cref="object"/> on headless <c>net11.0</c>) into which
 /// an <see cref="IHonuaMapRenderer"/> mounts its concrete surface, keeping the renderer swappable.
 /// </summary>
-public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
+public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatformView>
 {
     /// <summary>Property mapper synchronizing <see cref="IHonuaMapView"/> bindable properties with the active controller/renderer.</summary>
     public static IPropertyMapper<IHonuaMapView, HonuaMapViewHandler> Mapper =
@@ -44,6 +51,11 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
     private HonuaMapController? _activeController;
     private IHonuaMapRenderer? _renderer;
     private bool _isConnected;
+    private IDispatcher? _dispatcher;
+    private readonly object _startupGate = new();
+    private bool _initialSnapshotApplied;
+    private bool _readyPending;
+    private readonly Queue<HonuaMapErrorEventArgs> _pendingStyleErrors = new();
 
     /// <summary>Initializes a new <see cref="HonuaMapViewHandler"/> with default mappers.</summary>
     public HonuaMapViewHandler()
@@ -66,30 +78,32 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
     public IHonuaMapRenderer? Renderer => _renderer;
 
     /// <inheritdoc />
-    protected override object CreatePlatformView() => new();
+    protected override MapPlatformView CreatePlatformView() => new();
 
     /// <inheritdoc />
-    protected override void ConnectHandler(object platformView)
+    protected override void ConnectHandler(MapPlatformView platformView)
     {
         base.ConnectHandler(platformView);
         _isConnected = true;
+        _dispatcher = MauiContext?.Services.GetService<IDispatcher>();
         _lifecycleCts = new CancellationTokenSource();
 
-        var services = MauiContext?.Services;
-        var factory = services?.GetService<IHonuaMapRendererFactory>() ?? DefaultHonuaMapRendererFactory.Instance;
-        _renderer = factory.CreateRenderer(services);
-        SubscribeRendererEvents(_renderer);
-
         AttachController(VirtualView?.Controller);
+        var context = BuildInitContext(platformView, MauiContext?.Services);
+        if (_activeController is not null && VirtualView is not null)
+        {
+            SyncViewPropertiesIntoController(_activeController, ReferenceEquals(_activeController, _ownedController), VirtualView, context);
+        }
 
-        var initContext = BuildInitContext(platformView, services);
-        ObserveBackgroundTask(InitializeRendererAndSyncAsync(_renderer, initContext, _lifecycleCts.Token));
+        StartRenderer(context, _lifecycleCts.Token);
     }
 
     /// <inheritdoc />
-    protected override void DisconnectHandler(object platformView)
+    protected override void DisconnectHandler(MapPlatformView platformView)
     {
         _isConnected = false;
+        var renderer = _renderer;
+        ClearRenderer(renderer);
 
         var cts = _lifecycleCts;
         _lifecycleCts = null;
@@ -108,8 +122,6 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
             }
         }
 
-        var renderer = _renderer;
-        _renderer = null;
         if (renderer is not null)
         {
             UnsubscribeRendererEvents(renderer);
@@ -136,11 +148,20 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
             return;
         }
 
+        var previous = handler._activeController;
         handler.AttachController(view.Controller);
-        if (handler._renderer is not null && handler._activeController is not null)
+        if (handler._activeController is not { } current || ReferenceEquals(previous, current))
         {
-            var token = handler._lifecycleCts?.Token ?? CancellationToken.None;
-            handler.ObserveBackgroundTask(handler._activeController.AttachRendererAsync(handler._renderer, token));
+            return;
+        }
+
+        var context = handler.BuildInitContext(handler.PlatformView, handler.MauiContext?.Services);
+        SyncViewPropertiesIntoController(current, ReferenceEquals(current, handler._ownedController), view, context);
+        if (handler._renderer is { } renderer)
+        {
+            // A new controller owns its entire scene. A fresh renderer also drops feature data
+            // and overlays that only existed in the previous controller's snapshot.
+            handler.ReplaceRenderer(renderer, previous);
         }
     }
 
@@ -243,19 +264,8 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
 
     private void AttachController(HonuaMapController? externalController)
     {
-        var previous = _activeController;
         if (externalController is not null)
         {
-            if (ReferenceEquals(previous, externalController))
-            {
-                return;
-            }
-
-            if (previous is not null)
-            {
-                ObserveBackgroundTask(previous.DetachRendererAsync(_renderer));
-            }
-
             if (_ownedController is not null && !ReferenceEquals(_ownedController, externalController))
             {
                 _ownedController.Dispose();
@@ -266,20 +276,10 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
             return;
         }
 
-        if (_ownedController is null)
-        {
-            var services = MauiContext?.Services;
-            _ownedController = new HonuaMapController(
-                featureQueryClient: services?.GetService<IHonuaFeatureQueryClient>(),
-                resourceRegistry: services?.GetService<IHonuaLocalResourceRegistry>());
-        }
-
-        if (previous is not null && !ReferenceEquals(previous, _ownedController))
-        {
-            ObserveBackgroundTask(previous.DetachRendererAsync(_renderer));
-        }
-
-        _activeController = _ownedController;
+        var services = MauiContext?.Services;
+        _activeController = _ownedController ??= new HonuaMapController(
+            featureQueryClient: services?.GetService<IHonuaFeatureQueryClient>(),
+            resourceRegistry: services?.GetService<IHonuaLocalResourceRegistry>());
     }
 
     private HonuaMapRendererInitContext BuildInitContext(object platformView, IServiceProvider? services)
@@ -316,6 +316,30 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
         };
     }
 
+    private void StartRenderer(HonuaMapRendererInitContext context, CancellationToken ct)
+    {
+        var factory = context.Services?.GetService<IHonuaMapRendererFactory>() ?? DefaultHonuaMapRendererFactory.Instance;
+        var renderer = factory.CreateRenderer(context.Services);
+        lock (_startupGate)
+        {
+            _renderer = renderer;
+        }
+        SubscribeRendererEvents(renderer);
+        if (_activeController is { } controller)
+        {
+            context = context with
+            {
+                InitialStyle = controller.Style,
+                InitialCamera = controller.Camera,
+                InteractionOptions = controller.InteractionOptions,
+                ShowUserLocation = controller.ShowUserLocation,
+                TrackingMode = controller.UserLocationTrackingMode,
+            };
+        }
+
+        ObserveBackgroundTask(InitializeRendererAndSyncAsync(renderer, context, ct));
+    }
+
     private async Task InitializeRendererAndSyncAsync(
         IHonuaMapRenderer renderer,
         HonuaMapRendererInitContext initContext,
@@ -323,7 +347,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
     {
         try
         {
-            await renderer.InitializeAsync(initContext, ct).ConfigureAwait(false);
+            await renderer.InitializeAsync(initContext, ct);
 
             if (ct.IsCancellationRequested || !ReferenceEquals(_renderer, renderer))
             {
@@ -332,28 +356,94 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
 
             if (_activeController is not null)
             {
-                if (VirtualView is not null)
-                {
-                    SyncViewPropertiesIntoController(
-                        _activeController,
-                        isOwnedController: ReferenceEquals(_activeController, _ownedController),
-                        VirtualView,
-                        initContext);
-                }
-
-                await _activeController.AttachRendererAsync(renderer, ct).ConfigureAwait(false);
+                await _activeController.AttachRendererAsync(renderer, ct);
             }
+
+            DispatchRendererNotification(() => CompleteSnapshot(renderer));
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception ex)
         {
+            if (!ClearRenderer(renderer))
+            {
+                return;
+            }
+            UnsubscribeRendererEvents(renderer);
+            await CleanupDisconnectedResourcesAsync(_activeController, null, renderer);
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            var code = ex is HonuaMapInitializationException initializationError
+                ? initializationError.Code
+                : HonuaMapErrorCode.InitializationFailed;
             VirtualView?.NotifyMapError(new HonuaMapErrorEventArgs(
-                HonuaMapErrorCode.InitializationFailed,
+                code,
                 ex.Message,
                 ex,
                 isRecoverable: false));
+        }
+    }
+
+    private void DispatchRendererNotification(Action notification)
+    {
+        if (_dispatcher is { IsDispatchRequired: true } dispatcher)
+        {
+            dispatcher.Dispatch(notification);
+        }
+        else
+        {
+            notification();
+        }
+    }
+
+    private void CompleteSnapshot(IHonuaMapRenderer renderer)
+    {
+        bool notifyReady;
+        while (true)
+        {
+            HonuaMapErrorEventArgs? error;
+            lock (_startupGate)
+            {
+                if (!ReferenceEquals(renderer, _renderer))
+                {
+                    return;
+                }
+
+                if (!_pendingStyleErrors.TryDequeue(out error))
+                {
+                    _initialSnapshotApplied = true;
+                    notifyReady = _readyPending;
+                    _readyPending = false;
+                    break;
+                }
+            }
+            VirtualView?.NotifyMapError(error);
+        }
+
+        if (notifyReady)
+        {
+            VirtualView?.NotifyMapReady();
+        }
+    }
+
+    private bool ClearRenderer(IHonuaMapRenderer? renderer)
+    {
+        lock (_startupGate)
+        {
+            if (!ReferenceEquals(_renderer, renderer))
+            {
+                return false;
+            }
+
+            _renderer = null;
+            _initialSnapshotApplied = false;
+            _readyPending = false;
+            _pendingStyleErrors.Clear();
+            return true;
         }
     }
 
@@ -385,7 +475,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
     {
         try
         {
-            if (controller is not null)
+            if (controller is not null && renderer is not null)
             {
                 await controller.DetachRendererAsync(renderer).ConfigureAwait(false);
             }
@@ -432,8 +522,22 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
         renderer.ErrorOccurred -= OnRendererErrorOccurred;
     }
 
-    private void OnRendererReady(object? sender, EventArgs e)
-        => VirtualView?.NotifyMapReady();
+    private void OnRendererReady(object? sender, EventArgs e) => DispatchRendererNotification(() =>
+    {
+        lock (_startupGate)
+        {
+            if (!ReferenceEquals(sender, _renderer))
+            {
+                return;
+            }
+            if (!_initialSnapshotApplied)
+            {
+                _readyPending = true;
+                return;
+            }
+        }
+        VirtualView?.NotifyMapReady();
+    });
 
     private void OnRendererCameraChanged(object? sender, HonuaCameraChangedEventArgs e)
         => VirtualView?.ApplyCameraFromRenderer(e, isIdle: false);
@@ -450,8 +554,60 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
     private void OnRendererMapLongPressed(object? sender, HonuaMapTappedEventArgs e)
         => VirtualView?.NotifyMapLongPressed(e);
 
-    private void OnRendererErrorOccurred(object? sender, HonuaMapErrorEventArgs e)
-        => VirtualView?.NotifyMapError(e);
+    private void OnRendererErrorOccurred(object? sender, HonuaMapErrorEventArgs e) => DispatchRendererNotification(() =>
+    {
+        lock (_startupGate)
+        {
+            if (!ReferenceEquals(sender, _renderer))
+            {
+                return;
+            }
+
+            // A retry from MapError must reach the renderer after the initial style snapshot has replayed.
+            if (!_initialSnapshotApplied && e.Code == HonuaMapErrorCode.StyleLoadFailed && e.IsRecoverable)
+            {
+                _pendingStyleErrors.Enqueue(e);
+                return;
+            }
+        }
+
+        if (e.Code == HonuaMapErrorCode.RendererLost && sender is IHonuaMapRenderer lost && _lifecycleCts is not null)
+        {
+            ReplaceRenderer(lost, _activeController);
+        }
+        VirtualView?.NotifyMapError(e);
+    });
+
+    private void ReplaceRenderer(IHonuaMapRenderer renderer, HonuaMapController? previousController)
+    {
+        if (!ClearRenderer(renderer))
+        {
+            return;
+        }
+        UnsubscribeRendererEvents(renderer);
+        ObserveBackgroundTask(ReplaceRendererAsync(renderer, previousController, _lifecycleCts!.Token));
+    }
+
+    private async Task ReplaceRendererAsync(IHonuaMapRenderer renderer, HonuaMapController? previousController, CancellationToken ct)
+    {
+        if (previousController is not null)
+        {
+            await previousController.DetachRendererAsync(renderer);
+        }
+        // WebView2 requires the callback that reported a renderer loss to return before it is closed.
+        await Task.Yield();
+        try
+        {
+            await renderer.DisposeAsync();
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                StartRenderer(BuildInitContext(PlatformView, MauiContext?.Services), ct);
+            }
+        }
+    }
 
     private static HonuaMapStyleSource? ResolveEffectiveStyle(IHonuaMapView view)
     {
@@ -463,34 +619,27 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, object>
         return view.StyleUri is not null ? HonuaMapStyleSource.FromUri(view.StyleUri) : null;
     }
 
-    private void ObserveBackgroundTask(Task task)
+    private async void ObserveBackgroundTask(Task task)
     {
-        if (task.IsCompletedSuccessfully)
+        try
         {
-            return;
+            await task;
         }
-
-        _ = task.ContinueWith(
-            static (completed, state) =>
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (_isConnected)
             {
-                if (completed.IsFaulted && state is HonuaMapViewHandler handler && completed.Exception is not null)
-                {
-                    var inner = completed.Exception.Flatten().InnerException ?? completed.Exception;
-                    handler.VirtualView?.NotifyMapError(new HonuaMapErrorEventArgs(
-                        HonuaMapErrorCode.Unknown,
-                        inner.Message,
-                        inner));
-                }
-            },
-            this,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+                VirtualView?.NotifyMapError(new HonuaMapErrorEventArgs(HonuaMapErrorCode.Unknown, ex.Message, ex));
+            }
+        }
     }
 }
 
 /// <summary>
-/// Default headless renderer factory used on <c>net11.0</c> when no platform renderer factory is registered.
+/// Creates the Windows WebView2 renderer or the headless renderer on the platform-neutral target.
 /// </summary>
 public sealed class DefaultHonuaMapRendererFactory : IHonuaMapRendererFactory
 {
@@ -499,7 +648,11 @@ public sealed class DefaultHonuaMapRendererFactory : IHonuaMapRendererFactory
 
     /// <inheritdoc />
     public IHonuaMapRenderer CreateRenderer(IServiceProvider? services)
+#if WINDOWS
+        => new WindowsHonuaMapRenderer();
+#else
         => new HeadlessHonuaMapRenderer();
+#endif
 }
 
 /// <summary>
@@ -657,4 +810,10 @@ public sealed class HeadlessHonuaMapRenderer : IHonuaMapRenderer
         CameraIdle = null;
         return ValueTask.CompletedTask;
     }
+}
+
+internal sealed class HonuaMapInitializationException(HonuaMapErrorCode code, string message, Exception? cause = null)
+    : InvalidOperationException(message, cause)
+{
+    public HonuaMapErrorCode Code { get; } = code;
 }

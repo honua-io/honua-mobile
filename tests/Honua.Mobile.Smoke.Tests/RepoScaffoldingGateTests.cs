@@ -23,7 +23,7 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("verify-remote honua-mobile", workflow);
         Assert.Contains("--target \"${TAG_TARGET}\"", workflow);
         Assert.Contains("Release tag changed after signature verification.", workflow);
-        Assert.Contains("Require the four checked-in packages to match the release", workflow);
+        Assert.Contains("Require the checked-in packages to match the release", workflow);
         Assert.Contains("Block manual publishing outside signed releases", workflow);
         Assert.Contains("github.event.inputs.dry_run != 'true'", workflow);
         Assert.Contains("Mobile .NET packages publish only from signed mobile-dotnet-v* release tags", workflow);
@@ -37,6 +37,8 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("Create anonymous public NuGet configuration", workflow);
         Assert.Contains("Verify anonymous nuget.org restore", workflow);
         Assert.Contains("Attest NuGet package provenance", workflow);
+        Assert.Contains("scripts/check-maps-package.py", workflow);
+        Assert.Contains("Honua.Mobile.Maui.Maps", workflow);
         Assert.DoesNotContain("github-honua", workflow);
         Assert.DoesNotContain("packages: read", workflow);
         Assert.DoesNotContain("dotnet nuget push nupkgs/*.nupkg", workflow);
@@ -109,6 +111,10 @@ public sealed class RepoScaffoldingGateTests
     {
         var root = FindRepositoryRoot();
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
+
+        Assert.Contains("scripts/check-maps-package.py", workflow);
+        Assert.Contains("scripts/run-windows-map-smoke.ps1", workflow);
+        Assert.Contains("npm run test:map-host:browser", workflow);
 
         Assert.Contains("MAUI Android Build & Trim Smoke", workflow);
         Assert.Contains("dotnet workload install maui-android", workflow);
@@ -183,7 +189,7 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("Apache License", license);
         Assert.Contains("Version 2.0, January 2004", license);
 
-        foreach (var projectPath in MobilePackageProjects)
+        foreach (var projectPath in MobilePackageProjects.Append("src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj"))
         {
             var document = XDocument.Load(Path.Combine(root, projectPath));
 

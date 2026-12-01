@@ -553,6 +553,12 @@ public sealed record HonuaMapLayerState
     /// <summary>Optional filter expression.</summary>
     public string? Filter { get; init; }
 
+    /// <summary>Language used for the feature filter.</summary>
+    public FeatureFilterLanguage FilterLanguage { get; init; }
+
+    /// <summary>Fields requested for each feature.</summary>
+    public IReadOnlyList<string> OutFields { get; init; } = new[] { "*" };
+
     /// <summary>Normalized AOT-safe renderer hints (zero <see cref="object"/> values).</summary>
     public IReadOnlyDictionary<string, JsonElement> RendererHints { get; init; } =
         new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -570,18 +576,19 @@ public sealed record HonuaMapLayerState
             return true;
         }
 
-        return string.Equals(Id, other.Id, StringComparison.Ordinal)
-            && Kind == other.Kind
-            && string.Equals(SourceId, other.SourceId, StringComparison.Ordinal)
-            && string.Equals(SourceProtocol, other.SourceProtocol, StringComparison.Ordinal)
-            && string.Equals(SourceLocator, other.SourceLocator, StringComparison.Ordinal)
-            && string.Equals(SourceCrs, other.SourceCrs, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(DisplayCrs, other.DisplayCrs, StringComparison.OrdinalIgnoreCase)
+        return HasSameFeatureQuery(other)
             && IsVisible == other.IsVisible
             && ZIndex == other.ZIndex
-            && string.Equals(Filter, other.Filter, StringComparison.Ordinal)
             && HonuaJsonElementComparer.DictionariesEqual(RendererHints, other.RendererHints);
     }
+
+    internal bool HasSameFeatureQuery(HonuaMapLayerState other) =>
+        Id == other.Id && Kind == other.Kind && SourceId == other.SourceId
+        && SourceProtocol == other.SourceProtocol && SourceLocator == other.SourceLocator
+        && string.Equals(SourceCrs, other.SourceCrs, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(DisplayCrs, other.DisplayCrs, StringComparison.OrdinalIgnoreCase)
+        && Filter == other.Filter && FilterLanguage == other.FilterLanguage
+        && OutFields.SequenceEqual(other.OutFields, StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -598,7 +605,7 @@ public sealed record HonuaMapLayerDiff
     /// <summary>Existing layers whose properties or hints changed.</summary>
     public IReadOnlyList<HonuaMapLayerState> Updated { get; init; } = [];
 
-    /// <summary>Identifiers of layers removed since the previous renderer snapshot.</summary>
+    /// <summary>Identifiers to clear before applying additions and updates. An ID can be removed and re-added to discard staged data.</summary>
     public IReadOnlyList<string> RemovedIds { get; init; } = [];
 
     /// <summary>Authoritative z-ordered list of active layer identifiers.</summary>

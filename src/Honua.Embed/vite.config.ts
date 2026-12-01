@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   build: {
     lib: {
       entry: {
@@ -15,8 +16,9 @@ export default defineConfig({
       fileName: (_format, entryName) => `${entryName}.js`,
     },
     rollupOptions: {
-      external: ['react', 'vue'],
+      external: ['react', 'vue', 'maplibre-gl'],
       output: {
+        paths: { 'maplibre-gl': './map-host/engine.js' },
         assetFileNames: '[name][extname]',
         chunkFileNames: '[name]-[hash].js',
         entryFileNames: '[name].js',

@@ -33,7 +33,10 @@ npm install @honua-io/embed
 </honua-map>
 ```
 
-For production display, pair MapLibre GL JS with the deck.gl adapter:
+The component renders a MapLibre GL JS map. Choose `streets`, `dark`,
+`satellite`, or an HTTPS style URL with the `basemap` attribute. For feature
+query results supplied by your application, pair MapLibre with the deck.gl
+adapter.
 
 ```js
 import maplibregl from 'maplibre-gl';
@@ -59,6 +62,16 @@ bounds changes, `setFeatureQueryResults(...)` for query batches,
 `appendFeatureQueryResult(...)` for paged query results from the same source,
 `getFeatureCollection(...)` for cached GeoJSON, and `removeLayer(...)` or
 `clearFeatureLayers()` when a host screen changes active sources.
+
+## Native map host
+
+`npm run build:map-host` builds the self-contained WebView2 host in
+`dist/map-host/`. The full npm build includes it in the package. Copy the
+directory together so `map-host.html` can load the local MapLibre module,
+worker, stylesheets, and PMTiles support. Honua.Mobile.Maui.Maps sends a v1
+`init` command after navigation and receives `ready` when the style loads.
+Offline tiles, PMTiles archives, feature data, and allowed server requests
+use the native virtual resource router.
 
 ## Scene Use
 
@@ -264,9 +277,9 @@ npm run cdn:manifest
 ```
 
 The manifest records the package name/version, default CDN URLs, and each
-top-level JavaScript entry's byte size, SHA-256 hash, and SHA-384 SRI value. It
+published file's byte size, SHA-256 hash, and SHA-384 SRI value. It
 includes core entries such as `embed.js`, `index.js`, `iframe.js`, and
-`snippets.js`, plus React/Vue wrapper entries and top-level Vite chunks. It does
+`snippets.js`, plus React/Vue wrapper entries and top-level Vite chunks, alongside the files in `map-host/`. It does
 not enumerate the copied Cesium asset tree. Use the manifest entry for the
 hosted script when emitting CDN snippets. The publish workflow also uploads the
 built `dist/` directory as a CDN artifact for operators that promote static

@@ -12,7 +12,7 @@ namespace Honua.Mobile.Maui.Maps.Bridge;
 /// <summary>
 /// Coordinate DTO serialized across the C# &lt;-&gt; JS bridge in WGS84 degrees.
 /// </summary>
-public sealed record HonuaBridgeCoordinate(double Latitude, double Longitude)
+public sealed record HonuaBridgeCoordinate([property: JsonRequired] double Latitude, [property: JsonRequired] double Longitude)
 {
     /// <summary>Converts to a <see cref="HonuaMapCoordinate"/>.</summary>
     public HonuaMapCoordinate ToMapCoordinate() => new(Latitude, Longitude);
@@ -23,7 +23,7 @@ public sealed record HonuaBridgeCoordinate(double Latitude, double Longitude)
 }
 
 /// <summary>Screen point DTO in logical DIPs.</summary>
-public sealed record HonuaBridgeScreenPoint(double X, double Y)
+public sealed record HonuaBridgeScreenPoint([property: JsonRequired] double X, [property: JsonRequired] double Y)
 {
     /// <summary>Converts to a <see cref="HonuaScreenPoint"/>.</summary>
     public HonuaScreenPoint ToScreenPoint() => new(X, Y);
@@ -53,7 +53,7 @@ public sealed record HonuaBridgeBounds(double MinX, double MinY, double MaxX, do
 
 /// <summary>Camera state DTO serialized across the bridge.</summary>
 public sealed record HonuaBridgeCameraState(
-    HonuaBridgeCoordinate Center,
+    [property: JsonRequired] HonuaBridgeCoordinate Center,
     double Zoom,
     double Bearing = 0d,
     double Pitch = 0d)
@@ -74,7 +74,7 @@ public sealed record HonuaBridgeCameraState(
 
 /// <summary>Viewport transform snapshot DTO emitted with camera events.</summary>
 public sealed record HonuaBridgeViewportTransform(
-    HonuaBridgeCoordinate Center,
+    [property: JsonRequired] HonuaBridgeCoordinate Center,
     double Zoom,
     double Bearing,
     double Pitch,
@@ -107,7 +107,7 @@ public sealed record HonuaBridgeViewportTransform(
 
 /// <summary>AOT-safe rendered feature DTO carrying strictly <see cref="JsonElement"/> property bags.</summary>
 public sealed record HonuaBridgeRenderedFeature(
-    string LayerId,
+    [property: JsonRequired] string LayerId,
     string? Id = null,
     string? SourceId = null,
     string? SourceLayer = null,
@@ -165,6 +165,12 @@ public sealed record HonuaBridgeLayerDescriptor(
     string? Filter = null,
     IReadOnlyDictionary<string, JsonElement>? RendererHints = null)
 {
+    /// <summary>The language used to interpret the feature filter.</summary>
+    public string? FilterLanguage { get; init; }
+
+    /// <summary>Feature attributes requested by the source query.</summary>
+    public IReadOnlyList<string>? OutFields { get; init; }
+
     /// <summary>Creates from a <see cref="HonuaMapLayerState"/>.</summary>
     public static HonuaBridgeLayerDescriptor FromLayerState(HonuaMapLayerState layer) => new(
         layer.Id,
@@ -177,7 +183,11 @@ public sealed record HonuaBridgeLayerDescriptor(
         layer.IsVisible,
         layer.ZIndex,
         layer.Filter,
-        layer.RendererHints.Count > 0 ? layer.RendererHints : null);
+        layer.RendererHints.Count > 0 ? layer.RendererHints : null)
+    {
+        FilterLanguage = layer.FilterLanguage.ToString(),
+        OutFields = layer.OutFields,
+    };
 }
 
 /// <summary>AOT-safe annotation style DTO.</summary>
@@ -457,6 +467,7 @@ public sealed record HonuaBridgeSetFeatureLayerDataMessage : HonuaBridgeHostMess
 public abstract record HonuaBridgeClientMessage
 {
     /// <summary>Protocol schema version.</summary>
+    [JsonRequired]
     public int V { get; init; } = 1;
 }
 
@@ -574,7 +585,9 @@ public sealed record HonuaBridgeRendererLostMessage : HonuaBridgeClientMessage
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    PropertyNameCaseInsensitive = true)]
+    PropertyNameCaseInsensitive = true,
+    AllowOutOfOrderMetadataProperties = true,
+    RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(HonuaBridgeHostMessage))]
 [JsonSerializable(typeof(HonuaBridgeInitMessage))]
 [JsonSerializable(typeof(HonuaBridgeSetStyleMessage))]

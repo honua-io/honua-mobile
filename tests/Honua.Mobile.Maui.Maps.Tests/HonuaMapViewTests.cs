@@ -1,7 +1,9 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Windows.Input;
 using Honua.Mobile.Maui.Annotations;
 using Honua.Mobile.Maui.Controls;
@@ -12,6 +14,7 @@ using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
+using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Hosting;
 
 namespace Honua.Mobile.Maui.Maps.Tests;
@@ -312,13 +315,198 @@ public sealed class HonuaMapViewTests
         ((IElementHandler)handler).DisconnectHandler();
     }
 
-    private static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
+    [Fact]
+    public async Task DelayedInitialization_CoalescesCameraChangesAndReplaysAfterLoss()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new FakeRendererFactory(gate.Task);
+        using var provider = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        var view = new HonuaMapView { Zoom = 3 };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = ConnectHandler(view, provider);
+        var first = Assert.Single(factory.CreatedRenderers);
+
+        await view.SetCameraAsync(new HonuaCameraUpdate { Zoom = 8 });
+        await view.SetCameraAsync(new HonuaCameraUpdate { Zoom = 12 });
+        Assert.Empty(first.CameraUpdates);
+        Assert.False(ready.Task.IsCompleted);
+        gate.SetResult();
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(12, Assert.Single(first.CameraUpdates).Zoom);
+
+        var latest = new HonuaCameraState { Center = new(21.31, -157.85), Zoom = 14 };
+        first.EmitCameraIdle(new HonuaCameraChangedEventArgs(latest, true));
+        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EmitError(new HonuaMapErrorEventArgs(HonuaMapErrorCode.RendererLost, "Graphics context lost"));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(first.IsDisposed);
+        Assert.Equal(2, factory.CreatedRenderers.Count);
+        var replacement = factory.CreatedRenderers[1];
+        Assert.Equal(latest, replacement.InitContext?.InitialCamera);
+        Assert.Equal(latest.Center, Assert.Single(replacement.CameraUpdates).Center);
+        ((IElementHandler)handler).DisconnectHandler();
+        Assert.True(replacement.IsDisposed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackgroundStyleErrorCrossingSnapshotIsDeliveredOnceOnViewDispatcher(bool errorFirst)
+    {
+        var mount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new FakeRendererFactory(mount.Task);
+        var dispatcher = new QueuedDispatcher();
+        using var services = new ServiceCollection()
+            .AddSingleton<IDispatcher>(dispatcher)
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        var view = new HonuaMapView();
+        var reported = new List<HonuaMapErrorEventArgs>();
+        view.MapError += (_, error) =>
+        {
+            Assert.False(dispatcher.IsDispatchRequired);
+            reported.Add(error);
+        };
+        var handler = ConnectHandler(view, services);
+        try
+        {
+            var renderer = Assert.Single(factory.CreatedRenderers);
+            renderer.EmitReadyOnInitialize = false;
+            var error = new HonuaMapErrorEventArgs(HonuaMapErrorCode.StyleLoadFailed, "503", isRecoverable: true);
+            if (errorFirst)
+            {
+                await Task.Run(() => renderer.EmitError(error));
+                await dispatcher.RunNextAsync();
+                Assert.Empty(reported);
+            }
+
+            mount.SetResult();
+            await dispatcher.RunNextAsync();
+            if (!errorFirst)
+            {
+                await Task.Run(() => renderer.EmitError(error));
+                Assert.Empty(reported);
+                await dispatcher.RunNextAsync();
+            }
+
+            Assert.Same(error, Assert.Single(reported));
+        }
+        finally
+        {
+            ((IElementHandler)handler).DisconnectHandler();
+        }
+    }
+
+    [Fact]
+    public async Task HeadlessRendererDeliversConcurrentErrorsAcrossSnapshot()
+    {
+        var mount = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new FakeRendererFactory(mount.Task);
+        using var services = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        var view = new HonuaMapView();
+        var reported = new ConcurrentQueue<string>();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapError += (_, error) => reported.Enqueue(error.Message);
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = ConnectHandler(view, services);
+        try
+        {
+            var renderer = Assert.Single(factory.CreatedRenderers);
+            var errors = Enumerable.Range(0, 128).Select(index =>
+                new HonuaMapErrorEventArgs(HonuaMapErrorCode.StyleLoadFailed, $"style {index}", isRecoverable: true)).ToArray();
+            await Task.WhenAll(errors.Take(64).Select(error => Task.Run(() => renderer.EmitError(error))));
+            Assert.Empty(reported);
+            var remaining = errors.Skip(64).Select(error => Task.Run(() => renderer.EmitError(error))).ToArray();
+            mount.SetResult();
+            await Task.WhenAll(remaining);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(errors.Select(error => error.Message).Order(), reported.Order());
+        }
+        finally
+        {
+            ((IElementHandler)handler).DisconnectHandler();
+        }
+    }
+
+    [Fact]
+    public async Task ChangingController_DiscardsPreviousRendererStateAndReplaysNewController()
+    {
+        var factory = new FakeRendererFactory();
+        using var provider = new ServiceCollection()
+            .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(factory))
+            .BuildServiceProvider();
+        using var firstController = new HonuaMapController();
+        firstController.Annotations.DrawPoint(new HonuaMapCoordinate(21.3, -157.8), id: "first-pin");
+        using var secondController = new HonuaMapController();
+        var style = HonuaMapStyleSource.FromJson("""{"version":8,"sources":{},"layers":[]}""");
+        var view = new HonuaMapView { Controller = firstController, StyleSource = style };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.MapReady += (_, _) => ready.TrySetResult();
+        var handler = ConnectHandler(view, provider);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = Assert.Single(factory.CreatedRenderers);
+        Assert.Equal("first-pin", Assert.Single(Assert.Single(first.AnnotationDiffs).Added).Id);
+
+        ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.Controller = secondController;
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(firstController.IsRendererAttached);
+        Assert.True(first.IsDisposed);
+        Assert.True(secondController.IsRendererAttached);
+        var second = Assert.IsType<FakeHonuaMapRenderer>(handler.Renderer);
+        Assert.Same(style, second.InitContext?.InitialStyle);
+        Assert.Empty(second.AnnotationDiffs);
+        Assert.Empty(second.FeatureLayerDataCalls);
+        firstController.Annotations.DrawPoint(new HonuaMapCoordinate(21.4, -157.9), id: "detached-pin");
+        await firstController.SyncAnnotationsAsync();
+        Assert.Empty(second.AnnotationDiffs);
+        HonuaMapViewHandler.MapController(handler, view);
+        Assert.Same(second, handler.Renderer);
+        Assert.Equal(2, factory.CreatedRenderers.Count);
+        ((IElementHandler)handler).DisconnectHandler();
+    }
+
+    internal static HonuaMapViewHandler ConnectHandler(HonuaMapView view, IServiceProvider services)
     {
         var handler = new HonuaMapViewHandler();
         handler.SetMauiContext(new TestMauiContext(services));
         handler.SetVirtualView(view);
         view.Handler = handler;
         return handler;
+    }
+
+    private sealed class QueuedDispatcher : IDispatcher
+    {
+        private readonly Channel<Action> _actions = Channel.CreateUnbounded<Action>();
+        private int _dispatchingThread;
+
+        public bool IsDispatchRequired => Environment.CurrentManagedThreadId != Volatile.Read(ref _dispatchingThread);
+
+        public bool Dispatch(Action action) => _actions.Writer.TryWrite(action);
+        public bool DispatchDelayed(TimeSpan delay, Action action) => throw new NotSupportedException();
+        public IDispatcherTimer CreateTimer() => throw new NotSupportedException();
+
+        public async Task RunNextAsync()
+        {
+            var next = await _actions.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Volatile.Write(ref _dispatchingThread, Environment.CurrentManagedThreadId);
+            try
+            {
+                next();
+            }
+            finally
+            {
+                Volatile.Write(ref _dispatchingThread, 0);
+            }
+        }
     }
 
     private sealed class RecordingCommand : ICommand

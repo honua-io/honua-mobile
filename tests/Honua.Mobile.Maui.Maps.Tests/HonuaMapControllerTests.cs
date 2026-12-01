@@ -115,6 +115,23 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
+    public async Task AttachRenderer_ReplaysTheCurrentSceneAfterPendingSetup()
+    {
+        using var controller = new HonuaMapController();
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("previous", zIndex: 1)] });
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renderer = new FakeHonuaMapRenderer { InteractionOptionsCompletion = pending.Task };
+        var attach = controller.AttachRendererAsync(renderer);
+
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("current", zIndex: 1)] });
+        pending.SetResult();
+        await attach;
+
+        Assert.Equal(["current"], renderer.LayerDiffs[^1].Added.Select(layer => layer.Id));
+        Assert.DoesNotContain(renderer.LayerDiffs.SelectMany(diff => diff.Added), layer => layer.Id == "previous");
+    }
+
+    [Fact]
     public async Task LegacyNativeMapDisplayController_WorksSeamlesslyThroughIHonuaNativeMapAdapter()
     {
         using var archiveStore = new FileSystemOfflineArchiveStore();
@@ -175,6 +192,96 @@ public sealed class HonuaMapControllerTests
         using var doc = await JsonDocument.ParseAsync(response.Content);
         Assert.Equal("FeatureCollection", doc.RootElement.GetProperty("type").GetString());
         Assert.Equal("Pike Place", doc.RootElement.GetProperty("features")[0].GetProperty("properties").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task FirstScene_ReconcilesStagedDataBeforeANewerSceneRemovesALayer()
+    {
+        using var controller = new HonuaMapController();
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+        var changed = CreateLayer("changed", zIndex: 1) with { Filter = "old" };
+        var matching = CreateLayer("matching", zIndex: 2);
+        var missing = CreateLayer("missing", zIndex: 3);
+        var result = new FeatureQueryResult
+        {
+            ProviderName = "fake",
+            Features = [new FeatureRecord { Id = "staged" }],
+            NumberReturned = 1,
+        };
+
+        foreach (var layer in new[] { changed, matching, missing })
+        {
+            await controller.RenderFeaturesAsync(layer, result);
+        }
+
+        Assert.Equal(3, renderer.FeatureLayerDataCalls.Count);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        renderer.LayerDiffCompletion = pending.Task;
+        var firstScene = controller.SetSceneAsync(new HonuaNativeMapScene
+        {
+            Layers = [changed with { Filter = "new" }, matching with { ZIndex = 3 }],
+        });
+
+        var first = Assert.Single(renderer.LayerDiffs);
+        Assert.Equal(["changed", "missing"], first.RemovedIds.Order(StringComparer.Ordinal));
+        Assert.Equal(["changed", "matching"], first.Added.Select(layer => layer.Id));
+        var secondScene = controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [matching] });
+        pending.SetResult();
+        await Task.WhenAll(firstScene, secondScene);
+
+        Assert.Equal(2, renderer.LayerDiffs.Count);
+        Assert.Equal(["changed"], renderer.LayerDiffs[1].RemovedIds);
+        Assert.Empty(renderer.LayerDiffs[1].Added);
+        var nextRenderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(nextRenderer);
+        Assert.Equal("matching", Assert.Single(nextRenderer.FeatureLayerDataCalls).LayerId);
+    }
+
+    [Fact]
+    public async Task ReplacingFeatureQuery_RefreshesLastViewportAndRejectsSupersededData()
+    {
+        static FeatureQueryResult Result(string id) => new()
+        {
+            ProviderName = "fake",
+            Features = [new FeatureRecord { Id = id }],
+            NumberReturned = 1,
+        };
+
+        var slowQuery = new TaskCompletionSource<FeatureQueryResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queryClient = new FakeFeatureQueryClient((request, _) =>
+            request.Filter == "old" ? slowQuery.Task : Task.FromResult(Result("replacement")));
+        using var controller = new HonuaMapController(queryClient, cameraIdleDebounceDelay: TimeSpan.Zero);
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        var layer = CreateLayer("sites", zIndex: 1) with { Filter = "old" };
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [layer] });
+        await controller.RenderFeaturesAsync(layer, Result("cached"));
+        var bounds = new FeatureBoundingBox { MinX = -158, MinY = 21, MaxX = -157, MaxY = 22 };
+        var pending = controller.RefreshVisibleFeatureLayersForViewportAsync(bounds);
+        Assert.Single(queryClient.Requests);
+
+        var replacement = layer with { Filter = "new", OutFields = ["name"] };
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [replacement] });
+        var latest = queryClient.Requests.Last();
+        Assert.Equal("new", latest.Filter);
+        Assert.Equal(["name"], latest.OutFields);
+        Assert.Equal(bounds, latest.Bbox);
+        slowQuery.SetResult(Result("superseded"));
+        await pending;
+        await controller.RenderFeaturesAsync(layer, Result("late-legacy"));
+        Assert.Equal(2, renderer.FeatureLayerDataCalls.Count);
+        Assert.Contains("replacement", renderer.FeatureLayerDataCalls.Last().InlineGeoJson);
+
+        var restarted = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(restarted);
+        Assert.Contains("replacement", Assert.Single(restarted.FeatureLayerDataCalls).InlineGeoJson);
+        await controller.DetachRendererAsync(restarted);
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [replacement with { OutFields = ["height"] }] });
+        var finalRenderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(finalRenderer);
+        Assert.Empty(finalRenderer.FeatureLayerDataCalls);
     }
 
     [Fact]
