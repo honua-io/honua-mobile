@@ -4,9 +4,11 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
-    <Content Include="$(HonuaMapHostDirectory)/**/*" Pack="false"
-             Link="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- WebView2 opens these files from disk. WinUI indexes Content in the library PRI,
+         which would make NuGet consumers look for another copy beside the assembly. -->
+    <None Include="$(HonuaMapHostDirectory)/**/*" Pack="false"
+          Link="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="RequireHonuaMapHost" BeforeTargets="PrepareForBuild"
