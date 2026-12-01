@@ -2,8 +2,8 @@
 # Exercise the adapter through the NuGet graph consumed by Field.
 set -euo pipefail
 
-if [[ $# != 4 ]]; then
-    echo "Usage: $0 <mobile-package-dir> <mobile-version> <field-sdk-version> <nuget-config>" >&2
+if [[ $# != 4 && ! ( $# == 5 && ${5:-} == --verify-only ) ]]; then
+    echo "Usage: $0 <mobile-package-dir> <mobile-version> <field-sdk-version> <nuget-config> [--verify-only]" >&2
     exit 2
 fi
 package_dir=$(realpath -e "$1")
@@ -17,10 +17,12 @@ cd "$scratch"
 cat > global.json <<'JSON'
 {"sdk":{"version":"11.0.100","rollForward":"latestFeature"}}
 JSON
-dotnet pack "$repo/src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj" \
-    --configuration Release --output "$package_dir" \
-    -p:RestoreConfigFile="$config" -p:HonuaWorkTasksSdkVersion="$field_version" \
-    -p:PackageVersion="$mobile_version" -p:Version="$mobile_version" -p:TreatWarningsAsErrors=true
+if [[ ${5:-} != --verify-only ]]; then
+    dotnet pack "$repo/src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj" \
+        --configuration Release --output "$package_dir" \
+        -p:RestoreConfigFile="$config" -p:HonuaWorkTasksSdkVersion="$field_version" \
+        -p:PackageVersion="$mobile_version" -p:Version="$mobile_version" -p:TreatWarningsAsErrors=true
+fi
 
 cp "$config" NuGet.config
 dotnet nuget add source "$package_dir" --name local-mobile --configfile NuGet.config
