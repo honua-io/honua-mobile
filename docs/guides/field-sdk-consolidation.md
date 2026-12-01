@@ -38,8 +38,9 @@ under `docs/design-handoff` describe the retired app.
   its tested form runtime boundary during the shell spike (paired
   [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)).
 - Verify encrypted native storage, key lifecycle and recovery on both platforms.
-- Fresh-install signed Honua Field on the founder’s iPhone. Save a disposable
-  draft offline, close the app and reopen the draft offline. Record the model,
+- Fresh-install signed Honua Field on the founder’s iPhone. Download a published
+  offline-enabled form, disconnect, save a disposable draft and reopen it
+  after restarting Field. Record the model,
   iOS version, build and result in [Field #173](https://github.com/honua-io/honua-field/issues/173).
 
 ## Location regression on test devices
