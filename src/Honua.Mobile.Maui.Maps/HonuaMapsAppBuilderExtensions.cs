@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
 using Honua.Mobile.Offline.GeoPackage;
@@ -130,6 +131,15 @@ public static class HonuaMapsAppBuilderExtensions
             services.TryAddSingleton<IHonuaMapRendererFactory>(DefaultHonuaMapRendererFactory.Instance);
         }
 
+#if ANDROID || IOS || MACCATALYST
+        services.TryAddSingleton<IHonuaDeviceLocationProvider>(_ => new MapDeviceLocation());
+        services.TryAddSingleton<IHonuaDeviceLocationPermissionService>(_ => new MapDeviceLocation());
+        services.TryAddSingleton(sp => new HonuaDeviceLocationCoordinator(
+            sp.GetRequiredService<IHonuaDeviceLocationPermissionService>(),
+            sp.GetRequiredService<IHonuaDeviceLocationProvider>(),
+            sp.GetService<IHonuaBackgroundLocationProvider>(),
+            sp.GetService<IHonuaGeofenceMonitor>()));
+#endif
         services.TryAddSingleton<IHonuaOfflineArchiveStore>(_ => new FileSystemOfflineArchiveStore());
         services.TryAddSingleton<IHonuaLocalResourceRegistry>(sp =>
             new HonuaLocalResourceRegistry(

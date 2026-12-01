@@ -62,9 +62,9 @@ jobs:
           echo "package_version=${package_version}" >> "${GITHUB_OUTPUT}"
 
   maps:
-    name: Pack Maps on Windows
+    name: Pack all Maps platforms
     needs: version
-    runs-on: windows-latest
+    runs-on: xcode-27
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     env:
@@ -83,6 +83,19 @@ jobs:
         with:
           node-version: '24.x'
 
+      - name: Select Xcode and install the MAUI workloads
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          dotnet workload install maui --version 11.0.100.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'microsoft'
+          java-version: '21'
+
+      - name: Install Android reference SDK for the Maps package
+        run: dotnet build apps/Honua.Mobile.App/Honua.Mobile.App.csproj -f net11.0-android -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
+
       - name: Build the offline 2D map host
         working-directory: src/Honua.Embed
         run: |
@@ -90,19 +103,44 @@ jobs:
           npm run build:map-host
           node ./node_modules/@playwright/test/cli.js install chromium
 
-      - name: Verify neutral and Windows NuGet consumers and render the installed host
-        run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" nupkgs
+      - name: Verify all five NuGet target selections and render the installed host
+        run: python3 scripts/check-maps-package.py "$PACKAGE_VERSION" nupkgs
 
-      - name: Upload the checked Maps package
+      - name: Upload the checked Maps package and its candidate dependencies
         id: artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: maps-${{ github.run_id }}-${{ github.run_attempt }}
-          path: nupkgs/Honua.Mobile.Maui.Maps.*.nupkg
+          path: nupkgs/*.nupkg
           if-no-files-found: error
 
-  package-smoke:
+  maps-windows-package:
+    name: Install Maps NuGet candidate on Windows
+    runs-on: windows-latest
     needs: [version, maps]
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.maps.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/checked-maps
+
+      - name: Build a fresh consumer with Windows SDK resource processing
+        run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" "$env:RUNNER_TEMP/checked-maps" --verify-windows
+
+  package-smoke:
+    needs: [version, maps, maps-windows-package]
     env:
       PACKAGE_VERSION: ${{ needs.version.outputs.package-version }}
     name: Package Smoke
@@ -342,7 +380,10 @@ jobs:
         with:
           artifact-ids: ${{ needs.maps.outputs.artifact-id }}
           merge-multiple: true
-          path: nupkgs
+          path: ${{ runner.temp }}/checked-maps
+
+      - name: Add the checked Maps package to the release set
+        run: cp "${RUNNER_TEMP}/checked-maps/Honua.Mobile.Maui.Maps.${PACKAGE_VERSION}.nupkg" nupkgs/
 
       - name: Checksum the package set
         working-directory: nupkgs

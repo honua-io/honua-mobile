@@ -83,9 +83,13 @@ jobs:
           SRC_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|\.github/workflows/|tests/Honua\.Mobile\.PlatformSmoke/)')
           CORE_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|tests/|\.github/workflows/|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config|package(-lock)?\.json)')
           TEST_CHANGED=$(match_changed '^tests/')
-          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-(android|ios)-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
+          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-(android|ios)-platform-smoke|(install|launch)-ios-simulator-app|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
           WINDOWS_CHANGED=${PLATFORM_CHANGED:-$(match_changed '^(src/Honua\.(Embed|Mobile\.(Sdk|Offline))/|tests/Honua\.Mobile\.WindowsMap\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-windows-map-smoke\.ps1)|\.github/workflows/publish-dotnet-mobile\.yml)')}
+          MAPS_CHANGED=$(match_changed '^(src/Honua\.(Embed|Mobile\.(Maui\.Maps|Offline|Sdk))/|tests/Honua\.Mobile\.(AndroidMap|AppleMap)\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-(android|ios)-map-smoke\.sh)|\.github/workflows/publish-dotnet-mobile\.yml)')
+          PLATFORM_CHANGED=${PLATFORM_CHANGED:-$MAPS_CHANGED}
           ANDROID_SMOKE_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-android-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
+
+          ANDROID_SMOKE_CHANGED=${ANDROID_SMOKE_CHANGED:-$MAPS_CHANGED}
 
           if [ "$FULL_MOBILE_REQUESTED" = "true" ]; then
             SRC_CHANGED="${SRC_CHANGED:-__full_mobile_ci__}"
@@ -369,6 +373,16 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: dotnet nuget update source github-honua --username "${{ github.actor }}" --password "${{ secrets.GITHUB_TOKEN }}" --store-password-in-clear-text
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.x'
+
+      - name: Build the bundled map host
+        working-directory: src/Honua.Embed
+        run: |
+          npm ci
+          npm run build:map-host
+
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -487,6 +501,7 @@ jobs:
           script: |
             adb shell getprop ro.build.version.sdk
             scripts/check-android-packaged-sqlite.sh apps/Honua.Mobile.App/bin/Release/net11.0-android/android-x64/publish/io.honua.mobile.app-Signed.apk && scripts/run-android-platform-smoke.sh
+            scripts/run-android-map-smoke.sh
 
   maui-ios:
     name: MAUI iOS Build & AOT Smoke
@@ -517,6 +532,16 @@ jobs:
 
       - name: Install MAUI workload
         run: dotnet workload install maui --version 11.0.100.1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.x'
+
+      - name: Build the bundled map host
+        working-directory: src/Honua.Embed
+        run: |
+          npm ci
+          npm run build:map-host
 
       - name: Verify iOS 27+ simulator runtime
         run: xcrun simctl list runtimes | grep -E "iOS (2[7-9]|[3-9][0-9])"
@@ -581,6 +606,10 @@ jobs:
         run: |
           scripts/run-ios-platform-smoke.sh --verify-startup
 
+      - name: Exercise the map in WKWebView
+        if: steps.ios_tools.outputs.actool_available == 'true'
+        run: scripts/run-ios-map-smoke.sh
+
       - name: iOS trim and NativeAOT smoke
         if: steps.ios_tools.outputs.actool_available == 'true'
         run: |
@@ -590,6 +619,8 @@ jobs:
             --configuration Release \
             --framework net11.0-ios \
             /p:RuntimeIdentifier=ios-arm64 \
+            /p:HonuaMapsBuildApple=true \
+            /p:HonuaMapSmoke=true \
             /p:PublishTrimmed=true \
             /p:TrimMode=full \
             /p:PublishAot=true \
@@ -598,6 +629,49 @@ jobs:
             /p:ArchiveOnBuild=false \
             /p:TreatWarningsAsErrors=true \
             /p:WarningsNotAsErrors=IL2104%3BIL3053
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'microsoft'
+          java-version: '21'
+
+      - name: Install Android reference SDK for the Maps package
+        run: dotnet build apps/Honua.Mobile.App/Honua.Mobile.App.csproj -f net11.0-android -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
+
+      - name: Pack the five-target Maps candidate and verify installed consumers
+        run: |
+          (cd src/Honua.Embed && node ./node_modules/@playwright/test/cli.js install chromium)
+          python3 scripts/check-maps-package.py 0.1.0-alpha.3 "$RUNNER_TEMP/checked-maps"
+          git rev-parse HEAD > "$RUNNER_TEMP/checked-maps/mobile-build-sha.txt"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mobile-mapview-candidate
+          path: |
+            ${{ runner.temp }}/checked-maps/*.nupkg
+            ${{ runner.temp }}/checked-maps/mobile-build-sha.txt
+          if-no-files-found: error
+
+  maps-windows-package:
+    name: Install Maps NuGet candidate on Windows
+    runs-on: windows-latest
+    needs: maui-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.MAUI_DOTNET_VERSION }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mobile-mapview-candidate
+          path: ${{ runner.temp }}/checked-maps
+
+      - name: Build a fresh consumer with Windows SDK resource processing
+        run: python scripts/check-maps-package.py 0.1.0-alpha.3 "$env:RUNNER_TEMP/checked-maps" --verify-windows
 
   maui-windows:
     name: MAUI Windows Build
@@ -666,11 +740,6 @@ jobs:
 
       - name: Exercise the reference app map in WebView2
         run: ./scripts/run-windows-map-smoke.ps1
-
-      - name: Verify neutral and Windows NuGet consumers and render the installed host
-        env:
-          PACKAGE_VERSION: 0.1.0-ci.${{ github.run_id }}.${{ github.run_attempt }}
-        run: python scripts/check-maps-package.py "$env:PACKAGE_VERSION" "$env:RUNNER_TEMP/checked-maps"
 
   grpc-validation:
     name: gRPC Protocol Validation
@@ -902,7 +971,7 @@ jobs:
   full-platform-confidence:
     name: Full Platform Confidence
     runs-on: ubuntu-latest
-    needs: [changes, maui-android, maui-ios, maui-windows]
+    needs: [changes, maui-android, maui-ios, maui-windows, maps-windows-package]
     if: always()
     steps:
       - name: Check platform confidence jobs
@@ -942,6 +1011,7 @@ jobs:
 
           require_platform_job "Android build" "${{ needs.maui-android.result }}" "$platform_changed"
           require_platform_job "iOS build" "${{ needs.maui-ios.result }}" "$platform_changed"
+          require_platform_job "Windows Maps package" "${{ needs.maps-windows-package.result }}" "$platform_changed"
           require_platform_job "Windows build" "${{ needs.maui-windows.result }}" "$windows_changed"
 
           echo "Platform confidence checks passed."

@@ -12,6 +12,10 @@ using Microsoft.Maui.Handlers;
 
 #if WINDOWS
 using MapPlatformView = Microsoft.UI.Xaml.Controls.Grid;
+#elif ANDROID
+using MapPlatformView = Android.Widget.FrameLayout;
+#elif IOS || MACCATALYST
+using MapPlatformView = UIKit.UIView;
 #else
 using MapPlatformView = System.Object;
 #endif
@@ -47,6 +51,9 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     public static CommandMapper<IHonuaMapView, HonuaMapViewHandler> CommandMapper = new(ViewCommandMapper);
 
     private CancellationTokenSource? _lifecycleCts;
+    private CancellationTokenSource? _locationCts;
+    private Window? _locationWindow;
+    private bool _windowStopped;
     private HonuaMapController? _ownedController;
     private HonuaMapController? _activeController;
     private IHonuaMapRenderer? _renderer;
@@ -56,6 +63,11 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     private bool _initialSnapshotApplied;
     private bool _readyPending;
     private readonly Queue<HonuaMapErrorEventArgs> _pendingStyleErrors = new();
+
+    static HonuaMapViewHandler()
+    {
+        Mapper.AppendToMapping(nameof(IView.Visibility), static (handler, _) => handler.UpdateLocation());
+    }
 
     /// <summary>Initializes a new <see cref="HonuaMapViewHandler"/> with default mappers.</summary>
     public HonuaMapViewHandler()
@@ -78,7 +90,12 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
     public IHonuaMapRenderer? Renderer => _renderer;
 
     /// <inheritdoc />
-    protected override MapPlatformView CreatePlatformView() => new();
+    protected override MapPlatformView CreatePlatformView()
+#if ANDROID
+        => new(Context);
+#else
+        => new();
+#endif
 
     /// <inheritdoc />
     protected override void ConnectHandler(MapPlatformView platformView)
@@ -96,12 +113,27 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         }
 
         StartRenderer(context, _lifecycleCts.Token);
+        if (VirtualView is HonuaMapView view)
+        {
+            view.Loaded += OnMapLoaded;
+            view.Unloaded += OnMapUnloaded;
+            if (view.IsLoaded)
+            {
+                OnMapLoaded(view, EventArgs.Empty);
+            }
+        }
     }
 
     /// <inheritdoc />
     protected override void DisconnectHandler(MapPlatformView platformView)
     {
         _isConnected = false;
+        if (VirtualView is HonuaMapView view)
+        {
+            view.Loaded -= OnMapLoaded;
+            view.Unloaded -= OnMapUnloaded;
+        }
+        OnMapUnloaded(this, EventArgs.Empty);
         var renderer = _renderer;
         ClearRenderer(renderer);
 
@@ -155,6 +187,8 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             return;
         }
 
+        handler.StopLocation();
+        handler.UpdateLocation();
         var context = handler.BuildInitContext(handler.PlatformView, handler.MauiContext?.Services);
         SyncViewPropertiesIntoController(current, ReferenceEquals(current, handler._ownedController), view, context);
         if (handler._renderer is { } renderer)
@@ -260,6 +294,92 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
                 view.ShowUserLocation,
                 view.UserLocationTrackingMode,
                 token));
+        handler.UpdateLocation();
+    }
+
+    private void OnMapLoaded(object? sender, EventArgs args)
+    {
+        if (sender is HonuaMapView { Window: { } window } && !ReferenceEquals(window, _locationWindow))
+        {
+            OnMapUnloaded(sender, args);
+            _locationWindow = window;
+            window.Stopped += OnWindowStopped;
+            window.Resumed += OnWindowResumed;
+            _windowStopped = false;
+            UpdateLocation();
+        }
+    }
+
+    private void OnMapUnloaded(object? sender, EventArgs args)
+    {
+        if (_locationWindow is { } window)
+        {
+            window.Stopped -= OnWindowStopped;
+            window.Resumed -= OnWindowResumed;
+            _locationWindow = null;
+        }
+        StopLocation();
+    }
+
+    private void OnWindowStopped(object? sender, EventArgs args)
+    {
+        _windowStopped = true;
+        StopLocation();
+    }
+
+    private void OnWindowResumed(object? sender, EventArgs args)
+    {
+        _windowStopped = false;
+        UpdateLocation();
+    }
+
+    private void StopLocation()
+    {
+        var previous = _locationCts;
+        _locationCts = null;
+        previous?.Cancel();
+    }
+
+    private void UpdateLocation()
+    {
+        if (!_isConnected || _locationWindow is null || _windowStopped ||
+            VirtualView is not { ShowUserLocation: true, Visibility: Visibility.Visible })
+        {
+            StopLocation();
+            return;
+        }
+        if (_locationCts is null && _activeController is { } controller &&
+            MauiContext?.Services.GetService<HonuaDeviceLocationCoordinator>() is { } coordinator)
+        {
+            _locationCts = new CancellationTokenSource();
+            ObserveBackgroundTask(TrackLocationAsync(coordinator, controller, _locationCts));
+        }
+    }
+
+    private async Task TrackLocationAsync(HonuaDeviceLocationCoordinator coordinator, HonuaMapController controller, CancellationTokenSource lifetime)
+    {
+        var token = lifetime.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var fix = await coordinator.TryAcquireCurrentLocationAsync(ct: token);
+                token.ThrowIfCancellationRequested();
+                if (fix is not null)
+                {
+                    await controller.SetUserLocationAsync(fix, token);
+                }
+                await Task.Delay(TimeSpan.FromSeconds(5), token);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_locationCts, lifetime))
+            {
+                _locationCts = null;
+            }
+            lifetime.Dispose();
+        }
     }
 
     private void AttachController(HonuaMapController? externalController)
@@ -639,7 +759,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 }
 
 /// <summary>
-/// Creates the Windows WebView2 renderer or the headless renderer on the platform-neutral target.
+/// Creates the native renderer for the target platform, or the headless renderer for net11.0.
 /// </summary>
 public sealed class DefaultHonuaMapRendererFactory : IHonuaMapRendererFactory
 {
@@ -650,6 +770,10 @@ public sealed class DefaultHonuaMapRendererFactory : IHonuaMapRendererFactory
     public IHonuaMapRenderer CreateRenderer(IServiceProvider? services)
 #if WINDOWS
         => new WindowsHonuaMapRenderer();
+#elif ANDROID
+        => new AndroidHonuaMapRenderer();
+#elif IOS || MACCATALYST
+        => new AppleHonuaMapRenderer();
 #else
         => new HeadlessHonuaMapRenderer();
 #endif

@@ -47,6 +47,17 @@ describe('native map host v1 bridge', () => {
     bridge = new MapHostBridge(document.createElement('div'), post);
   });
 
+  it.each(['https://app.honua.local', 'honua-local://app'])('routes portable style resources through %s', native => {
+    expect(resourceUrl(origin + '/offline/tiles/s/4/5/6', native)).toBe(native + '/offline/tiles/s/4/5/6');
+    expect(resourceUrl(native + '/proxy/server/path', native)).toBe(native + '/proxy/server/path');
+    expect(resourceUrl('https://tiles.example/a', native)).toBe(native + '/proxy/server/_public/https/tiles.example/a');
+    const source = { type: 'vector', url: 'pmtiles://' + origin + '/offline/archive/world' };
+    bridge.receive({ ...init, virtualResourceOrigin: native, styleJson: JSON.stringify({ ...style, sources: { world: source } }) });
+    expect(map.setStyle).toHaveBeenCalledWith(expect.objectContaining({
+      sources: { world: { ...source, url: 'pmtiles://' + native + '/offline/archive/world' } },
+    }), { diff: false });
+  });
+
   it('negotiates readiness once after style load and ignores the native snapshot style replay', () => {
     bridge.receive(JSON.stringify(init));
     expect(post).not.toHaveBeenCalled();

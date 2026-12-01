@@ -5,21 +5,36 @@ import { coordinate, position, type Bounds, type HostMessage, type ScreenPoint }
 
 const nativeOrigin = 'https://honua-local.invalid';
 
+function resourceOrigin(url: URL) {
+  return url.protocol === 'honua-local:' && url.host === 'app' ? 'honua-local://app' : url.origin;
+}
+
 export function resourceUrl(input: string, origin: string) {
   if (input.startsWith('data:') || input.startsWith('blob:')) return input;
   // The PMTiles protocol fetches byte ranges itself, bypassing MapLibre's transformRequest.
   // Rewrite the archive address inside the protocol URL before handing it to the plugin.
   const prefix = input.startsWith('pmtiles://') ? 'pmtiles://' : '';
   const url = new URL(input.slice(prefix.length), origin);
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Unsupported map resource URL');
-  if (url.origin === origin) return prefix + url.href;
-  if (url.origin === location.origin && !/^\/(offline|proxy)\//.test(url.pathname)) return prefix + url.href;
-  if (url.origin === location.origin) return prefix + origin + url.pathname + url.search;
+  if (url.username || url.password) throw new Error('Unsupported map resource URL');
+  const source = resourceOrigin(url);
+  if (source === origin) return prefix + url.href;
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Unsupported map resource URL');
+  const virtualPath = /^\/(offline|proxy)\//.test(url.pathname);
+  if (virtualPath && (source === nativeOrigin || source === location.origin)) return prefix + origin + url.pathname + url.search;
+  if (source === location.origin) return prefix + url.href;
   return prefix + origin + '/proxy/server/_public/' + url.protocol.slice(0, -1) + '/' + url.host + url.pathname + url.search;
 }
 
 function readStyle(message: { styleUri?: string; styleJson?: string }, origin: string): string | StyleSpecification {
-  if (message.styleJson) return JSON.parse(message.styleJson);
+  if (message.styleJson) {
+    const style = JSON.parse(message.styleJson) as StyleSpecification;
+    for (const source of Object.values(style.sources ?? {})) {
+      if ('url' in source && typeof source.url === 'string' && source.url.startsWith('pmtiles://')) {
+        source.url = resourceUrl(source.url, origin);
+      }
+    }
+    return style;
+  }
   if (message.styleUri) return resourceUrl(message.styleUri, origin);
   return blankStyle();
 }
@@ -45,7 +60,8 @@ export class MapHostBridge {
   private styleKey?: string;
   private lastMove = -Infinity;
 
-  constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void) {}
+  constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void,
+    private readonly onMapCreated?: (map: MapLibre) => void) {}
 
   private emit(type: string, payload: Record<string, unknown> = {}) {
     this.post({ type, v: 1, ...payload });
@@ -81,12 +97,13 @@ export class MapHostBridge {
 
   private init(message: Extract<HostMessage, { type: 'init' }>) {
     this.dispose();
-    this.origin = new URL(message.virtualResourceOrigin ?? nativeOrigin).origin;
+    this.origin = resourceOrigin(new URL(message.virtualResourceOrigin ?? nativeOrigin));
     const map = createMap({ container: this.container,
       center: position(message.camera.center), zoom: message.camera.zoom, bearing: message.camera.bearing, pitch: message.camera.pitch,
       minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
       transformRequest: url => ({ url: resourceUrl(url, this.origin) }) });
     this.map = map;
+    this.onMapCreated?.(map);
     this.overlays = new MapOverlays(map, this.origin);
     map.on('error', event => {
       if (this.loadingStyle) this.styleKey = undefined;
@@ -206,7 +223,7 @@ export class MapHostBridge {
           this.userMarker?.remove();
           this.userMarker = undefined;
         }
-        if (message.coordinate && ['Follow', 'FollowWithHeading'].includes(message.trackingMode)) {
+        if (message.isVisible && message.coordinate && ['Follow', 'FollowWithHeading'].includes(message.trackingMode)) {
           map.jumpTo({ center: position(message.coordinate), ...(message.trackingMode === 'FollowWithHeading' && message.headingDegrees != null && { bearing: message.headingDegrees }) });
         }
         return;

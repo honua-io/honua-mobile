@@ -1,5 +1,5 @@
 ﻿using Honua.Mobile.Maui;
-#if WINDOWS
+#if WINDOWS || (IOS && HONUA_MAP_SMOKE)
 using Honua.Mobile.Maui.Maps;
 #endif
 using Honua.Mobile.Offline.GeoPackage;
@@ -25,9 +25,9 @@ public static class MauiProgram
                 fonts.AddFont("OpenSans-Semibold.ttf", "OpenSansSemibold");
             });
 
-#if WINDOWS
+#if WINDOWS || (IOS && HONUA_MAP_SMOKE)
         builder.UseHonuaMaps();
-#if HONUA_MAP_SMOKE
+#if WINDOWS && HONUA_MAP_SMOKE
         WindowsMapSmoke.ConfigureServices(builder.Services);
 #endif
 #endif

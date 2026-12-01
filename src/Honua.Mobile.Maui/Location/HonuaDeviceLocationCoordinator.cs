@@ -45,15 +45,24 @@ public sealed class HonuaDeviceLocationCoordinator
         HonuaDeviceLocationRequest? request = null,
         CancellationToken ct = default)
     {
+        return await TryAcquireCurrentLocationAsync(request, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The device location provider did not return a location fix.");
+    }
+
+    /// <summary>
+    /// Checks location permission and asks the provider for a fix. Returns null when no fix is available.
+    /// </summary>
+    public async ValueTask<HonuaDeviceLocation?> TryAcquireCurrentLocationAsync(
+        HonuaDeviceLocationRequest? request = null,
+        CancellationToken ct = default)
+    {
         request ??= new HonuaDeviceLocationRequest();
         request.Validate();
 
         await EnsurePermissionAsync(request.RequiredAccess, ct).ConfigureAwait(false);
 
-        var location = await _locationProvider.GetCurrentLocationAsync(request, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The device location provider did not return a location fix.");
-
-        location.Validate();
+        var location = await _locationProvider.GetCurrentLocationAsync(request, ct).ConfigureAwait(false);
+        location?.Validate();
         return location;
     }
 

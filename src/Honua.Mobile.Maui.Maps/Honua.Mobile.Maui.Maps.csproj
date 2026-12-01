@@ -3,9 +3,16 @@
   <PropertyGroup>
     <TargetFrameworks>net11.0</TargetFrameworks>
     <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows')) or '$(EnableWindowsTargeting)' == 'true'">$(TargetFrameworks);net11.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(HonuaMapsBuildAndroid)' == 'true'">$(TargetFrameworks);net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(HonuaMapsBuildApple)' == 'true'">$(TargetFrameworks);net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-android'">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-ios'">15.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-maccatalyst'">17.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">10.0.17763.0</SupportedOSPlatformVersion>
     <!-- The Windows app resource indexer resolves referenced PRI files using the app's RID. -->
     <IsRidAgnostic Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">false</IsRidAgnostic>
+    <!-- The host assets are loose files. Maps has no indexed Windows resources to cross-pack. -->
+    <IncludeProjectPriFile Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0' and !$([MSBuild]::IsOSPlatform('Windows')) and '$(AppxGeneratePriEnabled)' == 'false'">false</IncludeProjectPriFile>
     <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../Honua.Embed/dist/map-host</HonuaMapHostDirectory>
     <!-- The bundled CSS belongs to MapLibre. Keep it in the NuGet asset set. -->
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
@@ -33,6 +40,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0-android'" Include="Xamarin.AndroidX.WebKit" Version="1.16.0.1" />
     <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
     <PackageReference Include="Honua.Sdk.Geometry" Version="$(HonuaSdkDotNetTrainVersion)" />
     <PackageReference Include="Honua.Sdk.Scenes" Version="$(HonuaSdkDotNetTrainVersion)" />
@@ -56,8 +64,8 @@
     <PropertyGroup>
       <_MapsPackFrameworks>;$(TargetFrameworks);</_MapsPackFrameworks>
     </PropertyGroup>
-    <Error Condition="!$(_MapsPackFrameworks.Contains(';net11.0;')) or !$(_MapsPackFrameworks.Contains(';net11.0-windows10.0.19041.0;'))"
-           Text="Pack Honua.Mobile.Maui.Maps with both net11.0 and Windows targets on a Windows build host." />
+    <Error Condition="!$(_MapsPackFrameworks.Contains(';net11.0;')) or !$(_MapsPackFrameworks.Contains(';net11.0-windows10.0.19041.0;')) or !$(_MapsPackFrameworks.Contains(';net11.0-android;')) or !$(_MapsPackFrameworks.Contains(';net11.0-ios;')) or !$(_MapsPackFrameworks.Contains(';net11.0-maccatalyst;'))"
+           Text="Pack Honua.Mobile.Maui.Maps with the neutral, Windows, Android, iOS and Mac Catalyst targets." />
     <Error Condition="!Exists('$(HonuaMapHostDirectory)/map-host.html')"
            Text="Build the map host first with npm ci --prefix src/Honua.Embed and npm run build:map-host --prefix src/Honua.Embed." />
   </Target>

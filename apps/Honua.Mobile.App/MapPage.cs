@@ -1,6 +1,7 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+#if WINDOWS || (IOS && HONUA_MAP_SMOKE)
 using Honua.Mobile.Maui.Controls;
 using Honua.Mobile.Maui.Maps;
 
@@ -56,3 +57,4 @@ internal sealed class MapPage : ContentPage
         Content = grid;
     }
 }
+#endif

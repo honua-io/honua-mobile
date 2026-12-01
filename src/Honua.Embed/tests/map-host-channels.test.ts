@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountMapHost } from '../src/map-host';
+
+const bridge = vi.hoisted(() => ({ receive: vi.fn(), dispose: vi.fn() }));
+vi.mock('../src/map-host-bridge', () => ({
+  MapHostBridge: class {
+    receive = bridge.receive;
+    dispose = bridge.dispose;
+    constructor(_container: HTMLElement, post: (message: object) => void) {
+      post({ v: 1, type: 'ready' });
+    }
+  },
+}));
+
+function host(url: string) {
+  const postMessage = vi.fn();
+  const page = Object.assign(new EventTarget(), {
+    fetch: vi.fn<typeof fetch>(), location: new URL(url), top: {} as EventTarget, honuaAndroid: { postMessage },
+    webkit: { messageHandlers: { honuaMap: { postMessage } } },
+    honuaMapReceive: undefined as ((message: unknown) => void) | undefined,
+  });
+  page.top = page;
+  const mount = () => mountMapHost(page as unknown as Window, document.createElement('div'));
+  return { page, postMessage, mount };
+}
+
+describe('native host channels', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each(['https://app.honua.local', 'honua-local://app'])('exchanges messages at %s until pagehide', url => {
+    const { page, postMessage, mount } = host(url);
+    const deliver = (message: string) => url.startsWith('https:')
+      ? page.dispatchEvent(new MessageEvent('message', { data: message }))
+      : page.honuaMapReceive?.(message);
+    mount();
+    expect(postMessage).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'ready' }));
+    deliver('first');
+    expect(bridge.receive).toHaveBeenCalledWith('first');
+    page.dispatchEvent(new Event('pagehide'));
+    deliver('late');
+    expect(bridge.receive).toHaveBeenCalledTimes(1);
+    expect(bridge.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('signals WebKit after its receiver accepts messages', () => {
+    const { page, mount } = host('honua-local://app');
+    page.addEventListener('honua-map-receiver-ready', () => page.honuaMapReceive?.('init'));
+    mount();
+    expect(bridge.receive).toHaveBeenCalledWith('init');
+  });
+
+  it('preserves native fetch options and only corrects the intercepted response length', async () => {
+    const { page, mount } = host('https://app.honua.local');
+    const fetch = page.fetch;
+    const origin = page.location.origin;
+    const responses = ['/proxy/scene/archive', '/assets/asset.js'].map(path => {
+      const response = new Response('a', { status: 206, headers: { 'Content-Length': '0, 1' } });
+      Object.defineProperty(response, 'url', { value: origin + path });
+      return response;
+    });
+    fetch.mockResolvedValueOnce(responses[0]).mockResolvedValueOnce(responses[1]);
+    const options = { signal: new AbortController().signal, headers: { Range: 'bytes=2147483648-' } };
+    mount();
+    const routed = await page.fetch('/proxy/scene/archive', options);
+    expect(fetch).toHaveBeenCalledWith('/proxy/scene/archive', options);
+    expect(routed).toBe(responses[0]);
+    expect(routed.headers.get('Content-Length')).toBe('1');
+    expect(routed.status).toBe(206);
+    expect(await routed.text()).toBe('a');
+    expect((await page.fetch('/assets/asset.js')).headers.get('Content-Length')).toBe('0, 1');
+    page.dispatchEvent(new Event('pagehide'));
+    expect(page.fetch).toBe(fetch);
+  });
+
+  it.each(['https://example.org', 'honua-local://other'])('ignores native channels exposed at %s', url => {
+    const { mount, postMessage } = host(url);
+    mount();
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
+  it('ignores subframes of the application origin', () => {
+    const { page, postMessage, mount } = host('https://app.honua.local');
+    page.top = new EventTarget();
+    mount();
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+});

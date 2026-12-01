@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self' https://honua-local.invalid; img-src 'self' https://honua-local.invalid data: blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' honua-local://app; worker-src 'self' honua-local://app; connect-src 'self' honua-local://app https://honua-local.invalid; img-src 'self' honua-local://app https://honua-local.invalid data: blob:; style-src 'self' honua-local://app 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Honua map</title>
   <link rel="stylesheet" href="./maplibre-gl.css">

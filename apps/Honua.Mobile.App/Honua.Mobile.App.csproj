@@ -89,6 +89,17 @@
 	  <DefineConstants>$(DefineConstants);HONUA_MAP_SMOKE</DefineConstants>
 	</PropertyGroup>
 
+	<PropertyGroup Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
+      <DefineConstants>$(DefineConstants);HONUA_MAP_SMOKE</DefineConstants>
+      <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Embed/dist/map-host</HonuaMapHostDirectory>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
+      <ProjectReference Include="../../src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj" />
+      <Compile Include="../../tests/Honua.Mobile.AppleMap.Smoke/AppleMapSmoke.cs" Link="AppleMapSmoke.cs" />
+      <BundleResource Include="../../tests/fixtures/maps/world.pmtiles" LogicalName="map-smoke-world.pmtiles" />
+    </ItemGroup>
+    <Import Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'" Project="../../src/Honua.Mobile.Maui.Maps/buildTransitive/Honua.Mobile.Maui.Maps.targets" />
+
 	<Import Project="..\..\build\Honua.Mobile.BuildMetadata.props" />
 
 </Project>
