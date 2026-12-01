@@ -34,9 +34,8 @@ under `docs/design-handoff` describe the retired app.
 
 ## Remaining M1 acceptance
 
-- Adopt one published offline store and sync engine in Honua Field while preserving
-  its tested form runtime boundary during the shell spike (paired
-  [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)).
+- Adopt one published offline store and sync engine in the native MAUI Field app
+  while preserving its tested form runtime. [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)
 - Verify encrypted native storage, key lifecycle and recovery on both platforms.
 - Fresh-install signed Honua Field on the founder’s iPhone. Download a published
   offline-enabled form, disconnect, save a disposable draft and reopen it
@@ -48,7 +47,7 @@ under `docs/design-handoff` describe the retired app.
 For native location changes, use an Android or iOS test phone. Record the SDK
 package version, Honua Field commit, phone model, OS and installable build location.
 
-1. Install the paired Honua Field build and grant location permission.
+1. Install the Honua Field build under test and grant location permission.
 2. Open the scripted project online, then disconnect the phone.
 3. Capture a point with the built-in receiver; save and reopen the record.
    Confirm coordinates, timestamp, accuracy and source survive restart.
