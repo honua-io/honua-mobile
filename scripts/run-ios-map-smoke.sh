@@ -14,6 +14,10 @@ configuration="${CONFIGURATION:-Debug}"
 # Use a dedicated bundle ID and only remove a simulator we created ourselves.
 udid="${IOS_SIMULATOR_UDID:-}"
 if [[ -z "$udid" ]]; then
+  reuse_booted=false
+  if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+    reuse_booted=true
+  fi
   read -r mode runtime device < <(xcrun simctl list -j devices available | python3 -c '
 import json,re,sys
 choices = []
@@ -26,36 +30,56 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
 if not choices:
     sys.exit("An iOS 27 or newer iPhone simulator runtime is required.")
 _, runtime, device = max(choices, key=lambda entry: (entry[0], entry[2]["state"] == "Booted"))
-if device["state"] == "Booted":
+if sys.argv[1] == "true" and device["state"] == "Booted":
     print("reuse", runtime, device["udid"])
 else:
     print("create", runtime, device["deviceTypeIdentifier"])
-')
+' "$reuse_booted")
   if [[ "$mode" == reuse ]]; then
     udid="$device"
   else
     udid="$(xcrun simctl create "Honua Map Smoke $$" "$device" "$runtime")"
-    trap 'xcrun simctl delete "$udid" >/dev/null' EXIT
+    trap 'xcrun simctl delete "$udid" 9>&- >/dev/null' EXIT
   fi
 fi
 
-xcrun simctl boot "$udid" >/dev/null 2>&1 || true
-xcrun simctl bootstatus "$udid" -b
-dotnet build "$app_dir/Honua.Mobile.App.csproj" -f net11.0-ios -c "$configuration" -r "$rid" \
-  -p:HonuaMapsBuildApple=true -p:HonuaMapSmoke=true -p:ApplicationId="$bundle_id" -p:TreatWarningsAsErrors=true
-app="$app_dir/bin/$configuration/net11.0-ios/$rid/Honua.Mobile.App.app"
-xcrun simctl install "$udid" "$app"
-container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
-result="$container/Documents/honua-ios-map-smoke.txt"
-rm -f "$result"
-xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"
-deadline=$((SECONDS + 150))
-while [[ ! -s "$result" && $SECONDS -lt $deadline ]]; do sleep 1; done
-if [[ ! -s "$result" ]]; then
-  xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "Honua.Mobile.App"' | tail -100 || true
-  echo "Timed out waiting for the iOS WKWebView map smoke result." >&2
+# A second process targeting the same simulator must not replace the app or consume its result.
+# flock(2) applies to the open file description, retained by this shell until it exits.
+if [[ ! "$udid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+  echo "Invalid simulator UDID: $udid" >&2
   exit 1
 fi
-cat "$result"
-echo
-[[ "$(cat "$result")" == PASS ]]
+lock_id="$(printf '%s' "$udid" | tr '[:lower:]' '[:upper:]')"
+exec 9>>"${TMPDIR:-/tmp}/honua-map-smoke-$(id -u)-$lock_id.lock"
+python3 -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Another Honua map smoke is using simulator " + sys.argv[1])
+' "$udid"
+
+run_map_smoke() {
+  xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+  xcrun simctl bootstatus "$udid" -b
+  dotnet build "$app_dir/Honua.Mobile.App.csproj" -f net11.0-ios -c "$configuration" -r "$rid" \
+    -p:HonuaMapsBuildApple=true -p:HonuaMapSmoke=true -p:ApplicationId="$bundle_id" -p:TreatWarningsAsErrors=true
+  app="$app_dir/bin/$configuration/net11.0-ios/$rid/Honua.Mobile.App.app"
+  xcrun simctl install "$udid" "$app"
+  container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
+  result="$container/Documents/honua-ios-map-smoke.txt"
+  rm -f "$result"
+  xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"
+  deadline=$((SECONDS + 150))
+  while [[ ! -s "$result" && $SECONDS -lt $deadline ]]; do sleep 1; done
+  if [[ ! -s "$result" ]]; then
+    xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "Honua.Mobile.App"' | tail -100 || true
+    echo "Timed out waiting for the iOS WKWebView map smoke result." >&2
+    exit 1
+  fi
+  cat "$result"
+  echo
+  [[ "$(cat "$result")" == PASS ]]
+}
+
+run_map_smoke 9>&-
