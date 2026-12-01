@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+app_dir="$root/apps/Honua.Mobile.App"
+bundle_id=io.honua.mobile.mapsmoke
+case "$(uname -m)" in
+  arm64) rid=iossimulator-arm64 ;;
+  x86_64) rid=iossimulator-x64 ;;
+  *) echo "Unsupported simulator architecture" >&2; exit 1 ;;
+esac
+configuration="${CONFIGURATION:-Debug}"
+
+# Use a dedicated bundle ID and only remove a simulator we created ourselves.
+udid="${IOS_SIMULATOR_UDID:-}"
+if [[ -z "$udid" ]]; then
+  read -r runtime device_type < <(xcrun simctl list -j devices available | python3 -c '
+import json,re,sys
+choices = []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    m = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
+    if m:
+        version = tuple(map(int, m[1].split("-")))
+        if version[0] >= 27:
+            choices += [(version, runtime, d["deviceTypeIdentifier"]) for d in devices if d["name"].startswith("iPhone")]
+if not choices:
+    sys.exit("An iOS 27 or newer iPhone simulator runtime is required.")
+_, runtime, device = max(choices)
+print(runtime, device)
+')
+  udid="$(xcrun simctl create "Honua Map Smoke $$" "$device_type" "$runtime")"
+  trap 'xcrun simctl delete "$udid" >/dev/null' EXIT
+fi
+
+xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+xcrun simctl bootstatus "$udid" -b
+dotnet build "$app_dir/Honua.Mobile.App.csproj" -f net11.0-ios -c "$configuration" -r "$rid" \
+  -p:HonuaMapsBuildApple=true -p:HonuaMapSmoke=true -p:ApplicationId="$bundle_id" -p:TreatWarningsAsErrors=true
+app="$app_dir/bin/$configuration/net11.0-ios/$rid/Honua.Mobile.App.app"
+xcrun simctl install "$udid" "$app"
+container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
+result="$container/Documents/honua-ios-map-smoke.txt"
+rm -f "$result"
+xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"
+deadline=$((SECONDS + 150))
+while [[ ! -s "$result" && $SECONDS -lt $deadline ]]; do sleep 1; done
+if [[ ! -s "$result" ]]; then
+  xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "Honua.Mobile.App"' | tail -100 || true
+  echo "Timed out waiting for the iOS WKWebView map smoke result." >&2
+  exit 1
+fi
+cat "$result"
+echo
+[[ "$(cat "$result")" == PASS ]]
