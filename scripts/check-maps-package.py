@@ -120,7 +120,10 @@ if (controller.Camera != HonuaCameraState.Default) throw new System.Exception("U
 
 
 def cross_target(windows):
-    return ["-p:EnableWindowsTargeting=true", "-p:ExpandPriResources=false"] if windows and os.name != "nt" else []
+    if not windows or os.name == "nt":
+        return []
+    # Both PRI stages require Windows SDK executables. Windows CI runs them natively.
+    return ["-p:EnableWindowsTargeting=true", "-p:AppxGeneratePriEnabled=false", "-p:ExpandPriResources=false"]
 
 
 def check_windows_consumer(version, config, scratch, package_dir, bundle):
