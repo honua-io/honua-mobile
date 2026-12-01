@@ -62,6 +62,15 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 var web = (NativeWebView)frame.GetChildAt(0)!;
                 stage = "initial projection and rendered GeoJSON";
                 await CheckSiteAsync(map, ct);
+                stage = "WebView follows resized map bounds";
+                var originalHeight = map.Height;
+                page.Padding = new Thickness(0, 0, 0, 64);
+                while (map.Height > originalHeight - 32)
+                {
+                    await Task.Delay(50, ct);
+                }
+
+                await CheckSiteAsync(map, ct);
                 stage = "background and UI camera command order";
                 // Keep the UI queue occupied until the older background send has been enqueued.
                 var controller = ((HonuaMapViewHandler)map.Handler!).ActiveController!;
@@ -88,7 +97,10 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                     (async () => {
                         const path = '/offline/pmtiles/world';
                         const r = await fetch(path, {headers: {Range: 'bytes=1-6'}});
-                        const size = Number((await fetch(path, {method:'HEAD'})).headers.get('Content-Length'));
+                        const head = await fetch(path, {method:'HEAD'});
+                        const size = Number(head.headers.get('Content-Length'));
+                        if (head.clone().headers.get('Content-Length') !== String(size) || r.headers.get('Content-Length') !== '6')
+                            throw Error('Invalid intercepted Content-Length: ' + head.headers.get('Content-Length'));
                         if (!(size > 6) || r.status !== 206 || r.headers.get('Accept-Ranges') !== 'bytes' ||
                             r.headers.get('Content-Range') !== 'bytes 1-6/' + size || await r.text() !== 'MTiles')
                             throw Error('PMTiles range ' + r.status + ' ' + size);
@@ -100,6 +112,9 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                         const proxy = await fetch('/proxy/scene/range-smoke/scene.pmtiles', {headers: {Range: 'bytes=51-54'}});
                         if (proxy.status !== 206 || proxy.headers.get('Content-Range') !== 'bytes 51-54/100' ||
                             await proxy.text() !== 'tile') throw Error('Proxied range ' + proxy.status);
+                        const large = await fetch('/proxy/scene/range-smoke/scene.pmtiles', {headers: {Range: 'bytes=2147483648-2147483648'}});
+                        if (large.status !== 206 || large.headers.get('Content-Range') !== 'bytes 2147483648-2147483648/2147483649' ||
+                            large.headers.get('Content-Length') !== '1' || await large.text() !== 'z') throw Error('Large archive offset ' + large.status);
                         const invalid = await fetch(path, {headers: {Range: 'bytes=' + size + '-'}});
                         if (invalid.status !== 416) throw Error('Unsatisfiable range returned ' + invalid.status);
                         const anchor = document.createElement('a');
@@ -158,16 +173,22 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
         public Task<HttpResponseMessage> SendAsync(string relativeAssetPath, HttpMethod method, string? rangeHeader = null,
             string? ifNoneMatchHeader = null, CancellationToken ct = default)
         {
-            if (relativeAssetPath != "scene.pmtiles" || method != HttpMethod.Get || rangeHeader != "bytes=51-54")
+            if (relativeAssetPath != "scene.pmtiles" || method != HttpMethod.Get)
             {
                 throw new InvalidOperationException("Expected the original ranged scene request.");
             }
 
+            var (body, start, end, size) = rangeHeader switch
+            {
+                "bytes=51-54" => ("tile"u8.ToArray(), 51L, 54L, 100L),
+                "bytes=2147483648-2147483648" => ("z"u8.ToArray(), 2147483648L, 2147483648L, 2147483649L),
+                _ => throw new InvalidOperationException("Expected the original range header."),
+            };
             var response = new HttpResponseMessage(System.Net.HttpStatusCode.PartialContent)
             {
-                Content = new ByteArrayContent("tile"u8.ToArray()),
+                Content = new ByteArrayContent(body),
             };
-            response.Content.Headers.ContentRange = new(51, 54, 100);
+            response.Content.Headers.ContentRange = new(start, end, size);
             return Task.FromResult(response);
         }
     }

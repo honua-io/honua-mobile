@@ -15,7 +15,7 @@ vi.mock('../src/map-host-bridge', () => ({
 function host(url: string) {
   const postMessage = vi.fn();
   const page = Object.assign(new EventTarget(), {
-    location: new URL(url), top: {} as EventTarget, honuaAndroid: { postMessage },
+    fetch: vi.fn<typeof fetch>(), location: new URL(url), top: {} as EventTarget, honuaAndroid: { postMessage },
     webkit: { messageHandlers: { honuaMap: { postMessage } } },
     honuaMapReceive: undefined as ((message: unknown) => void) | undefined,
   });
@@ -40,6 +40,29 @@ describe('native host channels', () => {
     deliver('late');
     expect(bridge.receive).toHaveBeenCalledTimes(1);
     expect(bridge.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves native fetch options and only corrects the intercepted response length', async () => {
+    const { page, mount } = host('https://app.honua.local');
+    const fetch = page.fetch;
+    const origin = page.location.origin;
+    const responses = ['/proxy/scene/archive', '/assets/asset.js'].map(path => {
+      const response = new Response('a', { status: 206, headers: { 'Content-Length': '0, 1' } });
+      Object.defineProperty(response, 'url', { value: origin + path });
+      return response;
+    });
+    fetch.mockResolvedValueOnce(responses[0]).mockResolvedValueOnce(responses[1]);
+    const options = { signal: new AbortController().signal, headers: { Range: 'bytes=2147483648-' } };
+    mount();
+    const routed = await page.fetch('/proxy/scene/archive', options);
+    expect(fetch).toHaveBeenCalledWith('/proxy/scene/archive', options);
+    expect(routed).toBe(responses[0]);
+    expect(routed.headers.get('Content-Length')).toBe('1');
+    expect(routed.status).toBe(206);
+    expect(await routed.text()).toBe('a');
+    expect((await page.fetch('/assets/asset.js')).headers.get('Content-Length')).toBe('0, 1');
+    page.dispatchEvent(new Event('pagehide'));
+    expect(page.fetch).toBe(fetch);
   });
 
   it.each(['https://example.org', 'honua-local://other'])('ignores native channels exposed at %s', url => {

@@ -56,10 +56,25 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
             web.SetWebViewClient(new MapClient(this, loader, context.ResourceRouter, CreateInit(context, Origin), Lifetime.Token));
             WebViewCompat.AddWebMessageListener(web, BridgeName, [Origin], new MessageListener(this));
             _listening = true;
+            container.LayoutChange += ArrangeWebView;
             container.AddView(web, new FrameLayout.LayoutParams(-1, -1));
             web.LoadUrl(Document);
         }).ConfigureAwait(false);
         await HostInitialized.Task.WaitAsync(TimeSpan.FromSeconds(45), startup.Token).ConfigureAwait(false);
+    }
+
+    private void ArrangeWebView(object? sender, Android.Views.View.LayoutChangeEventArgs bounds)
+    {
+        // MAUI can measure with a loose height, then arrange the parent to the final page bounds.
+        // Android's FrameLayout lays out a match-parent child using its earlier measured size.
+        var width = bounds.Right - bounds.Left;
+        var height = bounds.Bottom - bounds.Top;
+        if (_webView is { } web && (web.Width != width || web.Height != height))
+        {
+            web.Measure(Android.Views.View.MeasureSpec.MakeMeasureSpec(width, Android.Views.MeasureSpecMode.Exactly),
+                Android.Views.View.MeasureSpec.MakeMeasureSpec(height, Android.Views.MeasureSpecMode.Exactly));
+            web.Layout(0, 0, width, height);
+        }
     }
 
     private sealed class MessageListener(AndroidHonuaMapRenderer owner) : Java.Lang.Object, WebViewCompat.IWebMessageListener
@@ -193,20 +208,28 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
         // The router (or upstream proxy) already positioned and bounded the response body.
         private sealed class RoutedRangeStream(Stream body) : Java.IO.FilterInputStream(body)
         {
-            private bool _positioned;
+            private long? _remainingOffset;
 
             // The length of the returned slice cannot be used to validate full-resource offsets.
             public override int Available() => 0;
 
             public override long Skip(long count)
             {
-                if (!_positioned && count > 0)
+                if (count <= 0)
                 {
-                    _positioned = true;
-                    return count;
+                    return 0;
                 }
 
-                return base.Skip(count);
+                _remainingOffset ??= count;
+                if (_remainingOffset == 0)
+                {
+                    return base.Skip(count);
+                }
+
+                // Chromium narrows each individual JNI result to a signed int and loops.
+                var skipped = Math.Min(Math.Min(count, _remainingOffset.Value), int.MaxValue);
+                _remainingOffset -= skipped;
+                return skipped;
             }
         }
 
@@ -313,7 +336,12 @@ internal sealed class AndroidHonuaMapRenderer : HonuaWebMapRenderer
                     web.StopLoading();
                 }
 
-                _container?.RemoveView(web);
+                if (_container is { } container)
+                {
+                    container.LayoutChange -= ArrangeWebView;
+                    container.RemoveView(web);
+                }
+
                 _container = null;
                 _webView = null;
                 web.Destroy();
