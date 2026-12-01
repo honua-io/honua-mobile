@@ -605,7 +605,7 @@ public sealed record HonuaMapLayerDiff
     /// <summary>Existing layers whose properties or hints changed.</summary>
     public IReadOnlyList<HonuaMapLayerState> Updated { get; init; } = [];
 
-    /// <summary>Identifiers of layers removed since the previous renderer snapshot.</summary>
+    /// <summary>Identifiers to clear before applying additions and updates. An ID can be removed and re-added to discard staged data.</summary>
     public IReadOnlyList<string> RemovedIds { get; init; } = [];
 
     /// <summary>Authoritative z-ordered list of active layer identifiers.</summary>

@@ -357,10 +357,8 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         ThrowIfDisposed();
         scene.Validate();
 
-        IHonuaMapRenderer? renderer;
-        HonuaMapLayerDiff layerDiff;
-        HonuaAnnotationDiff annotationDiff;
-        Task clearStagedFeatureData = Task.CompletedTask;
+        Task layerDispatch = Task.CompletedTask;
+        Task annotationDispatch = Task.CompletedTask;
         (FeatureBoundingBox Extent, string Crs)? refresh = null;
         CancellationTokenSource? superseded = null;
         CancellationToken refreshToken = default;
@@ -368,8 +366,8 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         lock (_stateGate)
         {
             _scene = scene;
-            renderer = _renderer;
-            layerDiff = ComputeAndCommitLayerDiffLocked(scene.Layers, out var queryChanged);
+            var renderer = _renderer;
+            var layerDiff = ComputeAndCommitLayerDiffLocked(scene.Layers, out var queryChanged);
             if (!_hasScene)
             {
                 // The legacy adapter can publish feature data to the renderer before its first scene.
@@ -383,10 +381,10 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 }
 
                 _hasScene = true;
-                if (renderer is not null && staleIds.Length > 0)
+                if (staleIds.Length > 0)
                 {
-                    // Queue the removals before a concurrent publisher can send data for the new queries.
-                    clearStagedFeatureData = renderer.ApplyLayerDiffAsync(new HonuaMapLayerDiff { RemovedIds = staleIds }, ct);
+                    // The first diff clears staged data and installs the authoritative layers in one message.
+                    layerDiff = layerDiff with { RemovedIds = staleIds };
                 }
             }
 
@@ -403,26 +401,24 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             }
 
             ReplaceAnnotationsLocked(scene.Annotations);
-            annotationDiff = renderer is not null
-                ? ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations)
-                : HonuaAnnotationDiff.Empty;
+            if (renderer is not null)
+            {
+                // Issue scene changes in commit order, including when another scene arrives mid-dispatch.
+                if (!layerDiff.IsEmpty)
+                {
+                    layerDispatch = renderer.ApplyLayerDiffAsync(layerDiff, ct);
+                }
+
+                var annotationDiff = ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations);
+                if (!annotationDiff.IsEmpty)
+                {
+                    annotationDispatch = renderer.ApplyAnnotationDiffAsync(annotationDiff, ct);
+                }
+            }
         }
 
         CancelAndDisposeCts(superseded);
-
-        if (renderer is not null)
-        {
-            await clearStagedFeatureData.ConfigureAwait(false);
-            if (!layerDiff.IsEmpty)
-            {
-                await renderer.ApplyLayerDiffAsync(layerDiff, ct).ConfigureAwait(false);
-            }
-
-            if (!annotationDiff.IsEmpty)
-            {
-                await renderer.ApplyAnnotationDiffAsync(annotationDiff, ct).ConfigureAwait(false);
-            }
-        }
+        await Task.WhenAll(layerDispatch, annotationDispatch).ConfigureAwait(false);
 
         if (refresh is { } viewport)
         {

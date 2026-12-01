@@ -140,7 +140,7 @@ internal sealed class WindowsHonuaMapRenderer : HonuaWebMapRenderer
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             (_core ?? throw new InvalidOperationException("The map host is initializing.")).PostWebMessageAsJson(json);
-        });
+        }, alwaysEnqueue: true);
     }
 
     private async void OnWebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs args)
@@ -247,10 +247,10 @@ internal sealed class WindowsHonuaMapRenderer : HonuaWebMapRenderer
         }
     }
 
-    private Task OnUiThreadAsync(Action action)
+    private Task OnUiThreadAsync(Action action, bool alwaysEnqueue = false)
     {
         var dispatcher = _dispatcher ?? throw new InvalidOperationException("The map host has no dispatcher.");
-        if (dispatcher.HasThreadAccess)
+        if (!alwaysEnqueue && dispatcher.HasThreadAccess)
         {
             action();
             return Task.CompletedTask;

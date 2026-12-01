@@ -178,7 +178,7 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
-    public async Task FirstScene_RemovesStagedDataForChangedOrMissingQueriesBeforeAddingLayers()
+    public async Task FirstScene_ReconcilesStagedDataBeforeANewerSceneRemovesALayer()
     {
         using var controller = new HonuaMapController();
         var renderer = new FakeHonuaMapRenderer();
@@ -199,19 +199,23 @@ public sealed class HonuaMapControllerTests
         }
 
         Assert.Equal(3, renderer.FeatureLayerDataCalls.Count);
-        await controller.SetSceneAsync(new HonuaNativeMapScene
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        renderer.LayerDiffCompletion = pending.Task;
+        var firstScene = controller.SetSceneAsync(new HonuaNativeMapScene
         {
             Layers = [changed with { Filter = "new" }, matching with { ZIndex = 3 }],
         });
 
-        Assert.Collection(renderer.LayerDiffs,
-            clear =>
-            {
-                Assert.Equal(["changed", "missing"], clear.RemovedIds.Order(StringComparer.Ordinal));
-                Assert.Empty(clear.Added);
-                Assert.Empty(clear.Updated);
-            },
-            scene => Assert.Equal(["changed", "matching"], scene.Added.Select(layer => layer.Id)));
+        var first = Assert.Single(renderer.LayerDiffs);
+        Assert.Equal(["changed", "missing"], first.RemovedIds.Order(StringComparer.Ordinal));
+        Assert.Equal(["changed", "matching"], first.Added.Select(layer => layer.Id));
+        var secondScene = controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [matching] });
+        pending.SetResult();
+        await Task.WhenAll(firstScene, secondScene);
+
+        Assert.Equal(2, renderer.LayerDiffs.Count);
+        Assert.Equal(["changed"], renderer.LayerDiffs[1].RemovedIds);
+        Assert.Empty(renderer.LayerDiffs[1].Added);
         var nextRenderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(nextRenderer);
         Assert.Equal("matching", Assert.Single(nextRenderer.FeatureLayerDataCalls).LayerId);

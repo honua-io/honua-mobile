@@ -660,6 +660,7 @@ jobs:
           dotnet build apps/Honua.Mobile.App/Honua.Mobile.App.csproj `
             --configuration Release `
             --framework net11.0-windows10.0.19041.0 `
+            --runtime win-x64 `
             --no-restore `
             /p:Platform=x64
 

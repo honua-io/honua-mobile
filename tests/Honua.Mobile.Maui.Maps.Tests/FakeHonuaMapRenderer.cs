@@ -22,6 +22,8 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
 
     public List<HonuaMapLayerDiff> LayerDiffs { get; } = [];
 
+    public Task LayerDiffCompletion { get; set; } = Task.CompletedTask;
+
     public List<HonuaAnnotationDiff> AnnotationDiffs { get; } = [];
 
     public List<(HonuaDeviceLocation? Location, bool IsVisible, HonuaUserLocationTrackingMode Mode)> UserLocationCalls { get; } = [];
@@ -87,7 +89,7 @@ internal sealed class FakeHonuaMapRenderer : IHonuaMapRenderer
     public Task ApplyLayerDiffAsync(HonuaMapLayerDiff diff, CancellationToken ct = default)
     {
         LayerDiffs.Add(diff);
-        return Task.CompletedTask;
+        return LayerDiffCompletion;
     }
 
     public Task ApplyAnnotationDiffAsync(HonuaAnnotationDiff diff, CancellationToken ct = default)
