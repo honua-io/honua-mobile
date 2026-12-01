@@ -26,7 +26,8 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
     if m:
         version = tuple(map(int, m[1].split("-")))
         if version[0] >= 27:
-            choices += [(version, runtime, d) for d in devices if d["name"].startswith("iPhone")]
+            choices += [(version, runtime, d) for d in devices
+                        if d["deviceTypeIdentifier"].startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-")]
 if not choices:
     sys.exit("An iOS 27 or newer iPhone simulator runtime is required.")
 _, runtime, device = max(choices, key=lambda entry: (entry[0], entry[2]["state"] == "Booted"))
@@ -71,7 +72,7 @@ run_map_smoke() {
   container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
   result="$container/Documents/honua-ios-map-smoke.txt"
   rm -f "$result"
-  xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"
+  bash "$root/scripts/launch-ios-simulator-app.sh" "$udid" "$bundle_id"
   deadline=$((SECONDS + 150))
   while [[ ! -s "$result" && $SECONDS -lt $deadline ]]; do sleep 1; done
   if [[ ! -s "$result" ]]; then

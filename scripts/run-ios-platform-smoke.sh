@@ -107,7 +107,7 @@ mkdir -p "${documents_dir}"
 if ! has_live_smoke_config; then
   rm -f "${documents_dir}/${STARTUP_FILE}"
   SIMCTL_CHILD_HONUA_MOBILE_IOS_SCENE_STARTUP_ONLY=1 \
-    xcrun simctl launch --terminate-running-process "${simulator_udid}" "${BUNDLE_ID}"
+    bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}"
   deadline=$((SECONDS + 45))
   while (( SECONDS < deadline )); do
     if [[ -s "${documents_dir}/${STARTUP_FILE}" ]]; then
@@ -142,7 +142,7 @@ PY
 printf '%s' "${config_json}" > "${documents_dir}/${CONFIG_FILE}"
 rm -f "${documents_dir}/${RESULT_FILE}"
 
-xcrun simctl launch --terminate-running-process "${simulator_udid}" "${BUNDLE_ID}" >/dev/null
+bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}" >/dev/null
 
 result_json=""
 deadline=$((SECONDS + 45))
