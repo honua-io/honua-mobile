@@ -44,6 +44,17 @@ def asset_hashes(directory):
     }
 
 
+def packaged_asset_hashes(archive):
+    prefix = "HonuaMapAssets/"
+    bundle = {
+        name[len(prefix):]: hashlib.sha256(archive.read(name)).hexdigest()
+        for name in archive.namelist() if name.startswith(prefix) and not name.endswith("/")
+    }
+    if "map-host.html" not in bundle:
+        raise ValueError("The candidate is missing the map host entry point")
+    return bundle
+
+
 def check_consumer(tfm, version, config, scratch, package_dir, dll, bundle):
     windows = tfm == WINDOWS_TFM
     native = not windows and tfm != "net11.0"
@@ -112,6 +123,16 @@ def cross_target(windows):
     return ["-p:EnableWindowsTargeting=true", "-p:ExpandPriResources=false"] if windows and os.name != "nt" else []
 
 
+def check_windows_consumer(version, config, scratch, package_dir, bundle):
+    windows = check_consumer(WINDOWS_TFM, version, config, scratch, package_dir,
+                             f"lib/net11.0-windows10.0.19041/{MAPS}.dll", bundle)
+    installed_host = windows / "HonuaMapAssets"
+    if asset_hashes(installed_host) != bundle:
+        raise ValueError("The installed Windows map host differs from the candidate package")
+    print(f"Verified {len(bundle)} installed host assets against {MAPS}.{version}.nupkg", flush=True)
+    return installed_host
+
+
 def check_package(version, output, scratch):
     package_dir = scratch / "packages"
     package_dir.mkdir()
@@ -150,24 +171,15 @@ def check_package(version, output, scratch):
                 raise ValueError(f"Missing dependency group for {platform}")
         if assemblies != expected:
             raise ValueError(f"Unexpected Maps assemblies: {sorted(assemblies)}")
-        prefix = "HonuaMapAssets/"
-        bundle = {
-            name[len(prefix):]: hashlib.sha256(archive.read(name)).hexdigest()
-            for name in archive.namelist() if name.startswith(prefix) and not name.endswith("/")
-        }
-    if "map-host.html" not in bundle or bundle != asset_hashes(HOST):
+        bundle = packaged_asset_hashes(archive)
+    if bundle != asset_hashes(HOST):
         raise ValueError("The packaged map host differs from the slim embed build")
 
     nuget_config(config, package_dir)
     for tfm, dll in native_assemblies.items():
         check_consumer(tfm, version, config, scratch, package_dir, dll, bundle)
     check_consumer("net11.0", version, config, scratch, package_dir, f"lib/net11.0/{MAPS}.dll", bundle)
-    windows = check_consumer(WINDOWS_TFM, version, config, scratch, package_dir,
-                             f"lib/net11.0-windows10.0.19041/{MAPS}.dll", bundle)
-    installed_host = windows / "HonuaMapAssets"
-    if asset_hashes(installed_host) != bundle:
-        raise ValueError("The installed Windows map host differs from the candidate package")
-    print(f"Verified {len(bundle)} installed host assets against {maps.name}", flush=True)
+    installed_host = check_windows_consumer(version, config, scratch, package_dir, bundle)
     subprocess.run(
         [shutil.which("npm"), "run", "test:map-host:browser", "--", "--grep", "bundled host renders"],
         cwd=ROOT / "src" / "Honua.Embed", check=True,
@@ -182,7 +194,20 @@ def check_package(version, output, scratch):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="Mobile NuGet candidate version")
-    parser.add_argument("output", type=Path, help="Output directory for the checked Maps package")
+    parser.add_argument("packages", type=Path, help="Directory for the candidate NuGet packages")
+    parser.add_argument("--verify-windows", action="store_true",
+                        help="On Windows, build a clean consumer from existing candidate packages")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        check_package(args.version, args.output.resolve(), Path(directory))
+        scratch = Path(directory)
+        packages = args.packages.resolve()
+        if args.verify_windows:
+            if os.name != "nt":
+                parser.error("--verify-windows requires the native Windows SDK")
+            config = scratch / "NuGet.config"
+            nuget_config(config, packages)
+            with ZipFile(packages / f"{MAPS}.{args.version}.nupkg") as archive:
+                bundle = packaged_asset_hashes(archive)
+            check_windows_consumer(args.version, config, scratch, packages, bundle)
+        else:
+            check_package(args.version, packages, scratch)
