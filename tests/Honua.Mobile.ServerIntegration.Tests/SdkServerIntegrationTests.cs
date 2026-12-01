@@ -31,8 +31,8 @@ public sealed class SdkServerIntegrationTests
         var featureServerQuery = await client.QueryAsync(new FeatureQueryRequest
         {
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
-            OutFields = ["objectid", "name"],
-            ReturnGeometry = true,
+            Fields = ["objectid", "name"],
+            IncludeGeometry = true,
             Limit = 1,
         });
         Assert.Equal("Pump Station", featureServerQuery.Features[0].Attributes["name"].GetString());

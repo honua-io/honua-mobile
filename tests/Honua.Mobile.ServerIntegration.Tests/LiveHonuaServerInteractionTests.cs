@@ -51,8 +51,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             Source = FeatureSource(),
             ObjectIds = [6891001, 6891002, 6891003],
-            OutFields = ["objectid", "globalid", "status", "notes"],
-            ReturnGeometry = false,
+            Fields = ["objectid", "globalid", "status", "notes"],
+            IncludeGeometry = false,
         };
         var before = await client.QueryAsync(anchors);
         Assert.Equal(3, before.Features.Count);
@@ -107,8 +107,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             Source = FeatureSource(),
             ObjectIds = [Assert.Single(add.AddResults).ObjectId!.Value],
-            OutFields = ["objectid"],
-            ReturnGeometry = false,
+            Fields = ["objectid"],
+            IncludeGeometry = false,
         });
         Assert.Empty(readback.Features);
     }
@@ -450,8 +450,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 {
                     Source = FeatureSource(),
                     Filter = "1=1",
-                    OutFields = ["*"],
-                    ReturnGeometry = true,
+                    Fields = ["*"],
+                    IncludeGeometry = true,
                     Limit = 1,
                 }))
                 {
