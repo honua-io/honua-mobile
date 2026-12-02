@@ -31,7 +31,7 @@ public enum OfflineOperationDisposition
 /// Composable encrypted SQLite store for application-owned JSON document collections and
 /// compare-and-swap (CAS), exclusively leased, SHA-256-immutable local outbox operations.
 /// </summary>
-public sealed class EncryptedDocumentOutboxStore
+public sealed class EncryptedDocumentOutboxStore : IDisposable, IAsyncDisposable
 {
     internal const string SchemaSql = """
         CREATE TABLE IF NOT EXISTS honua_local_documents (
@@ -59,13 +59,14 @@ public sealed class EncryptedDocumentOutboxStore
         """;
 
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
+    private readonly bool _ownsConnectionFactory;
 
     /// <summary>
     /// Initializes a standalone <see cref="EncryptedDocumentOutboxStore"/> over the supplied options.
     /// </summary>
     /// <param name="options">Store configuration including database path and optional encryption key.</param>
     public EncryptedDocumentOutboxStore(GeoPackageSyncStoreOptions options)
-        : this(new OfflineSqliteConnectionFactory(options))
+        : this(new OfflineSqliteConnectionFactory(options), ownsConnectionFactory: true)
     {
     }
 
@@ -74,16 +75,35 @@ public sealed class EncryptedDocumentOutboxStore
     /// </summary>
     /// <param name="connectionFactory">Shared SQLCipher-safe connection factory.</param>
     public EncryptedDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory)
+        : this(connectionFactory, ownsConnectionFactory: false)
+    {
+    }
+
+    private EncryptedDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory, bool ownsConnectionFactory)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+        _ownsConnectionFactory = ownsConnectionFactory;
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_ownsConnectionFactory)
+        {
+            _connectionFactory.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+        => _ownsConnectionFactory ? _connectionFactory.DisposeAsync() : ValueTask.CompletedTask;
 
     /// <summary>Creates the document and outbox operation tables if they do not already exist.</summary>
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         _connectionFactory.EnsureDirectoryExists();
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -93,8 +113,8 @@ public sealed class EncryptedDocumentOutboxStore
     public async Task<bool> IsDocumentCollectionImportedAsync(string collection, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT 1 FROM honua_local_document_imports WHERE collection = $collection;";
         command.Parameters.AddWithValue("$collection", collection);
@@ -108,8 +128,8 @@ public sealed class EncryptedDocumentOutboxStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
         ArgumentNullException.ThrowIfNull(documents);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var transaction = connection.BeginTransaction();
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -138,8 +158,8 @@ public sealed class EncryptedDocumentOutboxStore
     public async Task<IReadOnlyList<OfflineDocument>> LoadDocumentsAsync(string collection, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT document_id, document_json FROM honua_local_documents
@@ -161,8 +181,8 @@ public sealed class EncryptedDocumentOutboxStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
         ArgumentException.ThrowIfNullOrWhiteSpace(documentId);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         var json = await ReadDocumentJsonAsync(connection, null, collection, documentId, ct).ConfigureAwait(false);
         return json is null ? null : new OfflineDocument(documentId, json);
     }
@@ -204,8 +224,8 @@ public sealed class EncryptedDocumentOutboxStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT document_json FROM honua_local_documents WHERE collection = $collection AND document_id = $id;
@@ -283,8 +303,8 @@ public sealed class EncryptedDocumentOutboxStore
             OfflineOperationDisposition.Rejected => "rejected",
             _ => throw new ArgumentOutOfRangeException(nameof(disposition)),
         };
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var transaction = connection.BeginTransaction();
         if (!await DocumentMatchesAsync(connection, transaction, collection, document.Id, expectedDocumentJson, ct)
             .ConfigureAwait(false))
@@ -320,8 +340,8 @@ public sealed class EncryptedDocumentOutboxStore
     private async Task<bool> ChangeDocumentAsync(
         string collection, string documentId, OfflineDocument? document, string? expectedJson, bool compare, CancellationToken ct)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var transaction = connection.BeginTransaction();
         if (compare && !await DocumentMatchesAsync(connection, transaction, collection, documentId, expectedJson, ct).ConfigureAwait(false))
         {
@@ -362,8 +382,8 @@ public sealed class EncryptedDocumentOutboxStore
         ValidateDocument(document);
         ArgumentNullException.ThrowIfNull(payloadJson);
         var payloadDigest = SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var transaction = connection.BeginTransaction();
         await using (var existing = connection.CreateCommand())
         {
@@ -424,8 +444,8 @@ public sealed class EncryptedDocumentOutboxStore
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
         ArgumentException.ThrowIfNullOrWhiteSpace(documentId);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var transaction = connection.BeginTransaction();
         var now = _connectionFactory.Options.TimeProvider.GetUtcNow();
         var token = Guid.NewGuid().ToString("N");

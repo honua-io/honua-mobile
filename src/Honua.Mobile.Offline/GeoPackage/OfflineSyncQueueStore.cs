@@ -12,7 +12,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// Composable SQLite store for queued offline feature edits (<c>honua_sync_queue</c>)
 /// and durable server upload acknowledgements (<c>honua_upload_acknowledgements</c>).
 /// </summary>
-public sealed class OfflineSyncQueueStore
+public sealed class OfflineSyncQueueStore : IDisposable, IAsyncDisposable
 {
     internal const string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_queue (
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_honua_sync_queue_pending ON honua_sync_queue(status, priority, created_at_utc);
+CREATE INDEX IF NOT EXISTS idx_honua_sync_queue_layer_key ON honua_sync_queue(layer_key);
 
 INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id)
 VALUES ('honua_sync_queue', 'attributes', 'honua_sync_queue', 'Offline edit queue for Honua mobile sync', 4326);
@@ -48,12 +49,13 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
 ";
 
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
+    private readonly bool _ownsConnectionFactory;
 
     /// <summary>
     /// Initializes a standalone <see cref="OfflineSyncQueueStore"/> over the supplied options.
     /// </summary>
     public OfflineSyncQueueStore(GeoPackageSyncStoreOptions options)
-        : this(new OfflineSqliteConnectionFactory(options))
+        : this(new OfflineSqliteConnectionFactory(options), ownsConnectionFactory: true)
     {
     }
 
@@ -61,16 +63,35 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
     /// Initializes an <see cref="OfflineSyncQueueStore"/> sharing an existing <see cref="OfflineSqliteConnectionFactory"/>.
     /// </summary>
     public OfflineSyncQueueStore(OfflineSqliteConnectionFactory connectionFactory)
+        : this(connectionFactory, ownsConnectionFactory: false)
+    {
+    }
+
+    private OfflineSyncQueueStore(OfflineSqliteConnectionFactory connectionFactory, bool ownsConnectionFactory)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+        _ownsConnectionFactory = ownsConnectionFactory;
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_ownsConnectionFactory)
+        {
+            _connectionFactory.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+        => _ownsConnectionFactory ? _connectionFactory.DisposeAsync() : ValueTask.CompletedTask;
 
     /// <summary>Creates the sync queue and upload acknowledgement tables if they do not already exist.</summary>
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         _connectionFactory.EnsureDirectoryExists();
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql + "\n" + SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -90,8 +111,8 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
     {
         ArgumentNullException.ThrowIfNull(operation);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
@@ -167,8 +188,8 @@ AND NOT EXISTS (
     /// <summary>Returns the number of operations in pending or retry status.</summary>
     public async Task<int> CountPendingAsync(CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM honua_sync_queue WHERE status IN ('pending', 'retry');";
@@ -180,8 +201,8 @@ AND NOT EXISTS (
     /// <summary>Removes a successfully uploaded operation from the queue.</summary>
     public async Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";
@@ -195,8 +216,8 @@ AND NOT EXISTS (
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
         ArgumentNullException.ThrowIfNull(serverFeatureIds);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         using var transaction = connection.BeginTransaction(deferred: false);
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
@@ -224,8 +245,8 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
     public async Task<OfflineUploadAcknowledgement?> GetUploadAcknowledgementAsync(string operationId, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using (var exists = connection.CreateCommand())
         {
             exists.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'honua_upload_acknowledgements';";
@@ -261,8 +282,8 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     /// <summary>Resets an operation back to pending status, clearing its claim and error state.</summary>
     public async Task MarkPendingAsync(string operationId, CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -279,8 +300,8 @@ WHERE operation_id = $operation_id;
     /// <summary>Records a failure for an operation, incrementing its attempt count.</summary>
     public async Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -309,8 +330,8 @@ WHERE operation_id = $operation_id;
             return [];
         }
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try

@@ -12,7 +12,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// Composable SQLite catalog store for downloaded offline map areas, immutable 3D scene packages,
 /// and sync cursor/checkpoint state.
 /// </summary>
-public sealed class OfflineCatalogStore
+public sealed class OfflineCatalogStore : IDisposable, IAsyncDisposable
 {
     internal const string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_state (
@@ -60,12 +60,13 @@ VALUES ('honua_scene_packages', 'attributes', 'honua_scene_packages', 'Downloade
 ";
 
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
+    private readonly bool _ownsConnectionFactory;
 
     /// <summary>
     /// Initializes a standalone <see cref="OfflineCatalogStore"/> over the supplied options.
     /// </summary>
     public OfflineCatalogStore(GeoPackageSyncStoreOptions options)
-        : this(new OfflineSqliteConnectionFactory(options))
+        : this(new OfflineSqliteConnectionFactory(options), ownsConnectionFactory: true)
     {
     }
 
@@ -73,16 +74,35 @@ VALUES ('honua_scene_packages', 'attributes', 'honua_scene_packages', 'Downloade
     /// Initializes an <see cref="OfflineCatalogStore"/> sharing an existing <see cref="OfflineSqliteConnectionFactory"/>.
     /// </summary>
     public OfflineCatalogStore(OfflineSqliteConnectionFactory connectionFactory)
+        : this(connectionFactory, ownsConnectionFactory: false)
+    {
+    }
+
+    private OfflineCatalogStore(OfflineSqliteConnectionFactory connectionFactory, bool ownsConnectionFactory)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+        _ownsConnectionFactory = ownsConnectionFactory;
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_ownsConnectionFactory)
+        {
+            _connectionFactory.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+        => _ownsConnectionFactory ? _connectionFactory.DisposeAsync() : ValueTask.CompletedTask;
 
     /// <summary>Creates the catalog and cursor tables if they do not already exist.</summary>
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         _connectionFactory.EnsureDirectoryExists();
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql + "\n" + SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -100,8 +120,8 @@ VALUES ('honua_scene_packages', 'attributes', 'honua_scene_packages', 'Downloade
     /// <summary>Persists a sync cursor or checkpoint value.</summary>
     public async Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -122,8 +142,8 @@ ON CONFLICT(cursor_key) DO UPDATE SET
     /// <summary>Retrieves a previously stored sync cursor value.</summary>
     public async Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT cursor_value FROM honua_sync_state WHERE cursor_key = $cursor_key LIMIT 1;";
@@ -138,8 +158,8 @@ ON CONFLICT(cursor_key) DO UPDATE SET
     {
         ArgumentNullException.ThrowIfNull(mapArea);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         var bbox = HonuaMobileOfflineJson.Serialize(mapArea.BoundingBox);
 
@@ -170,8 +190,8 @@ ON CONFLICT(area_id) DO UPDATE SET
     /// <summary>Lists all downloaded map area packages ordered by name.</summary>
     public async Task<IReadOnlyList<MapAreaPackage>> ListMapAreasAsync(CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT area_id, name, bbox_json, min_zoom, max_zoom, geopackage_path, updated_at_utc FROM honua_map_areas ORDER BY name ASC;";
@@ -203,8 +223,8 @@ ON CONFLICT(area_id) DO UPDATE SET
     {
         ArgumentNullException.ThrowIfNull(scenePackage);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         var extent = scenePackage.Extent is null
             ? null
@@ -296,8 +316,8 @@ ON CONFLICT(package_id) DO UPDATE SET
     /// <summary>Lists all downloaded scene packages ordered by scene and package ID.</summary>
     public async Task<IReadOnlyList<ScenePackageRecord>> ListScenePackagesAsync(CancellationToken ct = default)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -339,8 +359,8 @@ ORDER BY scene_id ASC, package_id ASC;
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(packageId);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM honua_scene_packages WHERE package_id = $package_id;";

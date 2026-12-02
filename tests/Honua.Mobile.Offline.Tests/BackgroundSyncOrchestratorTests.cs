@@ -172,6 +172,60 @@ public sealed class BackgroundSyncOrchestratorTests
         }
     }
 
+    [Fact]
+    public async Task StartAndStopAsync_WhenCalledConcurrently_AreThreadSafeAndStopCleanly()
+    {
+        var runner = new FakeSyncRunner();
+        var connectivity = new ToggleConnectivityProvider { IsOnline = true };
+        await using var orchestrator = new BackgroundSyncOrchestrator(
+            runner,
+            connectivity,
+            new BackgroundSyncOrchestratorOptions
+            {
+                SyncInterval = TimeSpan.FromMilliseconds(20),
+                RunImmediately = true,
+            });
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => orchestrator.StartAsync())));
+        await runner.FirstRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(orchestrator.IsRunning);
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => orchestrator.StopAsync())));
+        Assert.False(orchestrator.IsRunning);
+
+        var countAfterStop = runner.CallCount;
+        await Task.Delay(80);
+        Assert.Equal(countAfterStop, runner.CallCount);
+    }
+
+    [Fact]
+    public async Task RunOnceIfOnlineAsync_RechecksConnectivityInsideRunLock()
+    {
+        var enteredFirstSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new GatedSyncRunner(enteredFirstSync, releaseFirstSync);
+        var connectivity = new ToggleConnectivityProvider { IsOnline = true };
+        await using var orchestrator = new BackgroundSyncOrchestrator(runner, connectivity);
+
+        var firstRun = orchestrator.RunOnceIfOnlineAsync();
+        await enteredFirstSync.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Second call passes the initial outer IsOnline check and waits on _runLock.
+        var secondRun = orchestrator.RunOnceIfOnlineAsync();
+        await Task.Delay(30);
+
+        // Connectivity drops before the second caller acquires _runLock.
+        connectivity.IsOnline = false;
+        releaseFirstSync.SetResult();
+
+        var firstResult = await firstRun;
+        var secondResult = await secondRun;
+
+        Assert.NotNull(firstResult);
+        Assert.Null(secondResult);
+        Assert.Equal(1, runner.CallCount);
+    }
+
     private static SdkOfflineSyncRunner CreateSdkRunner(
         GeoPackageSdkOfflineStoreAdapter adapter,
         OfflinePackageManifest manifest,
@@ -241,6 +295,35 @@ public sealed class BackgroundSyncOrchestratorTests
     private sealed class ToggleConnectivityProvider : IConnectivityStateProvider
     {
         public bool IsOnline { get; set; }
+    }
+
+    private sealed class GatedSyncRunner : MobileOfflineSyncRunner
+    {
+        private readonly TaskCompletionSource _entered;
+        private readonly TaskCompletionSource _release;
+        private int _callCount;
+
+        public GatedSyncRunner(TaskCompletionSource entered, TaskCompletionSource release)
+        {
+            _entered = entered;
+            _release = release;
+        }
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public async Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _callCount);
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(ct);
+
+            return new SyncRunResult
+            {
+                Loaded = 1,
+                Succeeded = 1,
+                Failed = 0,
+            };
+        }
     }
 
     private sealed class FlakySyncRunner : MobileOfflineSyncRunner

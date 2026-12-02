@@ -145,6 +145,149 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
         Assert.False(File.Exists(_path));
     }
 
+    [Fact]
+    public async Task EncryptedStore_ReusesPooledConnectionAcrossSequentialOperations()
+    {
+        await using var store = CreateStore("reuse-key");
+        await store.InitializeAsync();
+
+        for (var i = 0; i < 25; i++)
+        {
+            await store.SetSyncCursorAsync($"cursor-{i}", $"value-{i}");
+            var value = await store.GetSyncCursorAsync($"cursor-{i}");
+            Assert.Equal($"value-{i}", value);
+        }
+
+        Assert.Equal(1, store.ConnectionFactory.CreatedConnectionCount);
+        Assert.Equal(1, store.ConnectionFactory.PooledConnectionCount);
+    }
+
+    [Fact]
+    public async Task PlaintextStore_ReusesPooledConnectionAcrossSequentialOperations()
+    {
+        await using var store = CreateStore(null);
+        await store.InitializeAsync();
+
+        for (var i = 0; i < 25; i++)
+        {
+            await store.SetSyncCursorAsync($"cursor-{i}", $"value-{i}");
+            Assert.Equal($"value-{i}", await store.GetSyncCursorAsync($"cursor-{i}"));
+        }
+
+        Assert.Equal(1, store.ConnectionFactory.CreatedConnectionCount);
+        Assert.Equal(1, store.ConnectionFactory.PooledConnectionCount);
+    }
+
+    [Fact]
+    public async Task EncryptedStore_SupportsConcurrentAccessAndDisposesCleanlyBeforeReopen()
+    {
+        await using (var store = CreateStore("concurrent-key"))
+        {
+            await store.InitializeAsync();
+
+            var tasks = Enumerable.Range(0, 16).Select(async index =>
+            {
+                await store.EnqueueAsync(new OfflineEditOperation
+                {
+                    OperationId = $"concurrent-op-{index}",
+                    LayerKey = $"layer-{index % 4}",
+                    TargetCollection = "assets",
+                    OperationType = OfflineOperationType.Add,
+                    PayloadJson = $"{{\"index\":{index}}}",
+                });
+                _ = await store.CountPendingAsync();
+            });
+
+            await Task.WhenAll(tasks);
+
+            Assert.Equal(16, await store.CountPendingAsync());
+            Assert.InRange(store.ConnectionFactory.PooledConnectionCount, 1, 8);
+        }
+
+        await using var disposedStore = CreateStore("concurrent-key");
+        await disposedStore.InitializeAsync();
+        await disposedStore.DisposeAsync();
+
+        Assert.Equal(0, disposedStore.ConnectionFactory.PooledConnectionCount);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => disposedStore.CountPendingAsync());
+
+        await using var reopened = CreateStore("concurrent-key");
+        Assert.Equal(16, await reopened.CountPendingAsync());
+    }
+
+    [Fact]
+    public async Task EncryptedStore_OpensExistingPassphraseEncryptedDatabase_AndReusesConnection()
+    {
+        const string key = "legacy-passphrase-key";
+        var rawConnectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = _path,
+            Password = key,
+            Pooling = false,
+        }.ToString();
+
+        await using (var rawConnection = new SqliteConnection(rawConnectionString))
+        {
+            await rawConnection.OpenAsync();
+            await using var cmd = rawConnection.CreateCommand();
+            cmd.CommandText = "CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY); INSERT INTO legacy_marker VALUES (1);";
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using var store = CreateStore(key);
+        await store.InitializeAsync();
+        await store.SetSyncCursorAsync("migrated", "ok");
+        Assert.Equal("ok", await store.GetSyncCursorAsync("migrated"));
+        Assert.Equal(1, store.ConnectionFactory.CreatedConnectionCount);
+    }
+
+    [Fact]
+    public async Task LeaseConnection_InvalidatedOrUncommittedTransaction_IsNotReturnedToPool()
+    {
+        await using var factory = new OfflineSqliteConnectionFactory(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = _path,
+            EncryptionKey = "lease-safety-key",
+        });
+
+        await using (var lease = await factory.LeaseConnectionAsync())
+        {
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(lease.Connection, "BEGIN IMMEDIATE;", CancellationToken.None);
+            // Intentionally omit COMMIT/ROLLBACK to simulate an abandoned transaction.
+        }
+
+        Assert.Equal(0, factory.PooledConnectionCount);
+
+        await using (var lease = await factory.LeaseConnectionAsync())
+        {
+            lease.Invalidate();
+        }
+
+        Assert.Equal(0, factory.PooledConnectionCount);
+
+        await using (var healthyLease = await factory.LeaseConnectionAsync())
+        {
+            await using var cmd = healthyLease.Connection.CreateCommand();
+            cmd.CommandText = "SELECT 1;";
+            Assert.Equal(1L, await cmd.ExecuteScalarAsync());
+        }
+
+        Assert.Equal(1, factory.PooledConnectionCount);
+        Assert.Equal(3, factory.CreatedConnectionCount);
+    }
+
+    [Fact]
+    public async Task SyncQueue_Initialize_CreatesLayerKeyIndex()
+    {
+        await using var store = CreateStore("index-check-key");
+        await store.InitializeAsync();
+
+        await using var lease = await store.ConnectionFactory.LeaseConnectionAsync();
+        await using var command = lease.Connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_honua_sync_queue_layer_key';";
+        Assert.Equal(1L, await command.ExecuteScalarAsync());
+    }
+
     private GeoPackageSyncStore CreateStore(string? key) => new(new GeoPackageSyncStoreOptions
     {
         DatabasePath = _path,

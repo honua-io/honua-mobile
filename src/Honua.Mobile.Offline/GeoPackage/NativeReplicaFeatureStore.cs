@@ -24,7 +24,7 @@ internal sealed record NativeReplicaCursor(string? Checkpoint, string? PageToken
 /// (<c>rtree_honua_features</c>) and GeoPackage metadata tables (<c>gpkg_spatial_ref_sys</c>,
 /// <c>gpkg_contents</c>), rather than OGC WKB binary geometry tables.
 /// </remarks>
-public sealed class NativeReplicaFeatureStore
+public sealed class NativeReplicaFeatureStore : IDisposable, IAsyncDisposable
 {
     private const int DefaultSrsId = 4326;
     private const string DefaultCrsIdentifier = "EPSG:4326";
@@ -91,12 +91,13 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
 
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
     private readonly OfflineSyncQueueStore _syncQueueStore;
+    private readonly bool _ownsConnectionFactory;
 
     /// <summary>
     /// Initializes a standalone <see cref="NativeReplicaFeatureStore"/> over the supplied options.
     /// </summary>
     public NativeReplicaFeatureStore(GeoPackageSyncStoreOptions options)
-        : this(new OfflineSqliteConnectionFactory(options))
+        : this(new OfflineSqliteConnectionFactory(options), syncQueueStore: null, ownsConnectionFactory: true)
     {
     }
 
@@ -106,17 +107,39 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
     public NativeReplicaFeatureStore(
         OfflineSqliteConnectionFactory connectionFactory,
         OfflineSyncQueueStore? syncQueueStore = null)
+        : this(connectionFactory, syncQueueStore, ownsConnectionFactory: false)
+    {
+    }
+
+    private NativeReplicaFeatureStore(
+        OfflineSqliteConnectionFactory connectionFactory,
+        OfflineSyncQueueStore? syncQueueStore,
+        bool ownsConnectionFactory)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _syncQueueStore = syncQueueStore ?? new OfflineSyncQueueStore(_connectionFactory);
+        _ownsConnectionFactory = ownsConnectionFactory;
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_ownsConnectionFactory)
+        {
+            _connectionFactory.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+        => _ownsConnectionFactory ? _connectionFactory.DisposeAsync() : ValueTask.CompletedTask;
 
     /// <summary>Creates the feature cache, R-tree index, and native replica tables if they do not already exist.</summary>
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         _connectionFactory.EnsureDirectoryExists();
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql
             + "\n" + OfflineCatalogStore.SchemaSql
@@ -143,8 +166,8 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -208,8 +231,8 @@ LIMIT 1;
 
         var expiresAtUtc = ResolveFeatureExpiresAtUtc(layerKey);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -241,8 +264,8 @@ LIMIT 1;
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -273,8 +296,8 @@ LIMIT 1;
             return;
         }
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -306,8 +329,8 @@ LIMIT 1;
         using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.query", ActivityKind.Internal);
         activity?.SetTag("layer_key", layerKey);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -376,8 +399,8 @@ ORDER BY object_id ASC;
     {
         var nowUtc = _connectionFactory.Options.TimeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -411,8 +434,8 @@ ORDER BY object_id ASC;
 
     internal async Task<NativeReplicaCursor> GetNativeReplicaCursorAsync(string scope, CancellationToken ct)
     {
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         return await ReadNativeReplicaCursorAsync(connection, scope, ct).ConfigureAwait(false);
     }
 
@@ -439,8 +462,8 @@ ORDER BY object_id ASC;
 
         var features = upserts.Select(json => (Json: json, Parsed: ParseFeatureCacheRecord(json, null))).ToArray();
         var expiresAtUtc = ResolveFeatureExpiresAtUtc(layerKey);
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
@@ -541,8 +564,8 @@ ORDER BY object_id ASC;
         var feature = ParseFeatureCacheRecord(featureJson, activity);
         var expiresAtUtc = ResolveFeatureExpiresAtUtc(layerKey);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -584,8 +607,8 @@ ORDER BY object_id ASC;
         activity?.SetTag("layer_key", layerKey);
         activity?.SetTag("query_crs", queryCrs);
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         try
         {
