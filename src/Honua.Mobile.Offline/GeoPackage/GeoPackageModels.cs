@@ -57,6 +57,8 @@ public enum OfflineOperationType
     Update,
     /// <summary>Delete an existing feature.</summary>
     Delete,
+    /// <summary>Apply a merge document to an existing OGC feature.</summary>
+    Patch,
 }
 
 /// <summary>
@@ -80,7 +82,7 @@ public sealed class OfflineEditOperation
     public required string TargetCollection { get; init; }
 
     /// <summary>
-    /// Whether this is an add, update, or delete operation.
+    /// The edit to apply to the feature.
     /// </summary>
     public required OfflineOperationType OperationType { get; init; }
 

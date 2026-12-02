@@ -15,6 +15,88 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
         _databasePath = Path.Combine(Path.GetTempPath(), $"honua-sdk-offline-{Guid.NewGuid():N}.gpkg");
     }
 
+    [Theory]
+    [InlineData("""{"properties":{"notes":null}}""", null, 42L)]
+    [InlineData("null", "007", 42L)]
+    [InlineData("null", "parcel-a", null)]
+    public async Task ChangeJournal_RestoresMergePatchAndIdentityAfterReopening(string json, string? id, long? objectId)
+    {
+        using var document = JsonDocument.Parse(json);
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        await adapter.EnqueueAsync(new OfflineChangeJournalEntry
+        {
+            OperationId = "patch-1",
+            PackageId = "area-1",
+            SourceId = "parks",
+            Source = new FeatureSource { CollectionId = "parks" },
+            OperationKind = OfflineEditOperationKind.Patch,
+            Patch = new FeatureEditPatch { Id = id, ObjectId = objectId, Patch = document.RootElement },
+            BaseSyncToken = "server-token",
+            Metadata = new Dictionary<string, string> { ["formId"] = "inspection" },
+        });
+
+        var reopened = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        var entry = Assert.Single(await reopened.GetPendingAsync("area-1", 10));
+        Assert.Equal(OfflineEditOperationKind.Patch, entry.OperationKind);
+        Assert.Equal("patch-1", entry.OperationId);
+        Assert.Equal("parks", entry.Source.CollectionId);
+        Assert.Equal("server-token", entry.BaseSyncToken);
+        Assert.Equal("inspection", entry.Metadata["formId"]);
+        Assert.Equal(id, entry.Patch!.Id);
+        Assert.Equal(objectId, entry.Patch.ObjectId);
+        Assert.Equal(json, entry.Patch.Patch.GetRawText());
+        Assert.Null(entry.Feature);
+        Assert.Empty(entry.DeleteIds);
+    }
+
+    [Theory]
+    [InlineData("""{"protocol":"ogc","collectionId":"parks","featureId":"parcel-a","PATCH":null}""", true)]
+    [InlineData("""{"protocol":"ogc","collectionId":"parks","featureId":"parcel-a"}""", false)]
+    public async Task ChangeJournal_RestoresExplicitNullPatchOnlyWhenDocumentIsPresent(string payload, bool hasDocument)
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(new OfflineEditOperation
+        {
+            LayerKey = "sdk-package:area-1:parks",
+            TargetCollection = "parks",
+            OperationType = OfflineOperationType.Patch,
+            PayloadJson = payload,
+        });
+
+        var reopened = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        if (hasDocument)
+        {
+            var entry = Assert.Single(await reopened.GetPendingAsync("area-1", 10));
+            Assert.Equal(JsonValueKind.Null, entry.Patch!.Patch.ValueKind);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.GetPendingAsync("area-1", 10));
+            Assert.Contains("requires a document", error.Message);
+        }
+    }
+
+    [Fact]
+    public async Task ChangeJournal_RestoresFeatureServerUpdateWithUnrelatedPatchProperty()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(new OfflineEditOperation
+        {
+            LayerKey = "sdk-package:area-1:parks",
+            TargetCollection = "parks",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = """{"serviceId":"parks","layerId":1,"patch":{"unused":true},"feature":{"attributes":{"objectid":42,"name":"updated"}}}""",
+        });
+
+        var reopened = new GeoPackageSdkOfflineStoreAdapter(CreateStore());
+        var entry = Assert.Single(await reopened.GetPendingAsync("area-1", 10));
+        Assert.Equal(OfflineEditOperationKind.Update, entry.OperationKind);
+        Assert.Null(entry.Patch);
+        Assert.Equal("updated", entry.Feature!.Attributes["name"].GetString());
+    }
+
     [Fact]
     public async Task SaveFeaturesAsync_PersistsSdkFeatureRecordsInGeoPackageStore()
     {

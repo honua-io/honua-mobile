@@ -113,6 +113,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasFeatureServerSource(request.Source))
         {
+            EnsureFeatureServerEditsSupported(request);
             return await ApplyFeatureServerSdkEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
 
@@ -280,6 +281,14 @@ public sealed partial class HonuaMobileClient
         catch (HonuaOgcFeaturesException ex)
         {
             throw ToMobileApiException("OGC Features", ex);
+        }
+    }
+
+    private static void EnsureFeatureServerEditsSupported(FeatureEditRequest request)
+    {
+        if (request.Patches.Count != 0)
+        {
+            throw new NotSupportedException("Merge patches require an OGC Features collection.");
         }
     }
 
