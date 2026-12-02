@@ -176,6 +176,11 @@ public sealed class OfflineOperationPayload
     public string? FeatureId { get; init; }
 
     /// <summary>
+    /// Numeric object identifier supplied with an OGC merge patch.
+    /// </summary>
+    public long? PatchObjectId { get; init; }
+
+    /// <summary>
     /// Full GeoJSON or FeatureServer feature payload for add or replace operations.
     /// </summary>
     public JsonElement? Feature { get; init; }
