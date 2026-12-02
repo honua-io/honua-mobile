@@ -33,6 +33,7 @@ public sealed class HonuaMobileSdkFeatureClient :
     {
         SupportsAdds = true,
         SupportsUpdates = true,
+        SupportsPatches = true,
         SupportsDeletes = true,
         SupportsRollbackOnFailure = true,
         NativeSurface = "HonuaMobileClient",

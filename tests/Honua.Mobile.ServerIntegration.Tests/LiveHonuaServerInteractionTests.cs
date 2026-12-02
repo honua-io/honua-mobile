@@ -699,6 +699,53 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     }
 
     [SkippableFact]
+    public async Task LiveImage_PersistedOgcMergePatch_ReplaysLegacyQueueAfterReopening()
+    {
+        Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
+        using var client = CreateMobileClient(preferGrpc: false);
+        var collection = _server.Options.OgcCollectionId;
+        var id = await CreateOgcFeatureAsync(client, "persisted-patch");
+        try
+        {
+            const string packageId = "offline-patch";
+            var note = $"replayed-{Guid.NewGuid():N}";
+            var options = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "offline-patch.gpkg") };
+            var store = new GeoPackageSyncStore(options);
+            await store.InitializeAsync();
+            await store.EnqueueAsync(new OfflineEditOperation
+            {
+                LayerKey = $"sdk-package:{packageId}:{collection}",
+                TargetCollection = collection,
+                OperationType = OfflineOperationType.Update,
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    protocol = "ogcfeatures",
+                    collectionId = collection,
+                    featureId = id,
+                    patch = new { properties = new { notes = note } },
+                }, JsonOptions),
+            });
+
+            var reopened = new GeoPackageSdkOfflineStoreAdapter(new GeoPackageSyncStore(options));
+            var features = new SdkFeatureClient(client);
+            var engine = new SdkOfflineSyncEngine(features, features, reopened, reopened, reopened, new SdkOfflineSyncEngineOptions(), reopened);
+            var result = await engine.PushAsync(packageId);
+            Assert.True(result.Succeeded == 1, string.Join(Environment.NewLine, result.Failures.Select(f => f.Reason)));
+            Assert.Empty(await reopened.GetPendingAsync(packageId, 10));
+
+            using var http = CreateHttpClient();
+            var path = $"/ogc/features/collections/{Uri.EscapeDataString(collection)}/items/{Uri.EscapeDataString(id)}";
+            using var stored = JsonDocument.Parse(await http.GetStringAsync(path));
+            Assert.Equal(note, stored.RootElement.GetProperty("properties").GetProperty("notes").GetString());
+            Assert.Equal("Point", stored.RootElement.GetProperty("geometry").GetProperty("type").GetString());
+        }
+        finally
+        {
+            using var deleted = await client.DeleteOgcItemAsync(new OgcDeleteItemRequest { CollectionId = collection, FeatureId = id });
+        }
+    }
+
+    [SkippableFact]
     public async Task LiveImage_SdkOfflineSyncAndBackgroundQueue_RoundTrip()
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");

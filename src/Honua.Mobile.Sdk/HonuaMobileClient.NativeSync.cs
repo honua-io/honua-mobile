@@ -18,6 +18,7 @@ public sealed partial class HonuaMobileClient
             throw new NotSupportedException("Keyed offline feature writes require a native gRPC layer and endpoint.");
         }
 
+        EnsureFeatureServerEditsSupported(request);
         return GetGrpcClient().ApplyIdempotentEditsAsync(request, idempotencyKey, ct);
     }
 
