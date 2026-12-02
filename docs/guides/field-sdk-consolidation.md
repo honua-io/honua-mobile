@@ -32,21 +32,23 @@ The reference `Honua.Mobile.App` and field collector template remain SDK example
 Distribution workflows target that reference app only. Historical UI sketches
 under `docs/design-handoff` describe the retired app.
 
-## Remaining M1 acceptance
+## M1 adoption and founder acceptance
 
-- Adopt one published offline store and sync engine in Honua Field while preserving
-  its tested form runtime boundary during the shell spike (paired
-  [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)).
-- Verify encrypted native storage, key lifecycle and recovery on both platforms.
-- Publish paired installable Android and iOS Honua Field builds and run the journey
-  below on physical phones. Record platform signing or device dependencies.
+The native MAUI Field app adopted the published encrypted offline store and
+shared sync engine while retaining its form runtime. Installed Android and iOS
+builds recovered saved drafts and queued submissions. [Store migration](https://github.com/honua-io/honua-field/pull/201) · [Public package adoption](https://github.com/honua-io/honua-field/pull/218) · [Device evidence](https://github.com/honua-io/honua-field/issues/173)
 
-## Paired build test script
+Fresh-install signed Honua Field on the founder’s iPhone. Download a published
+offline-enabled form, disconnect and save a disposable draft. Restart Field
+while still offline and reopen the draft. Record the phone model, iOS version,
+build and result. [Field #173](https://github.com/honua-io/honua-field/issues/173)
 
-Record the SDK package version, Honua Field commit, phone model/OS and installable
-build location. Run this journey on the founder's Android and iOS phones:
+## Location regression on test devices
 
-1. Install the paired Honua Field build and grant location permission.
+For native location changes, use an Android or iOS test phone. Record the SDK
+package version, Honua Field commit, phone model, OS and installable build location.
+
+1. Install the Honua Field build under test and grant location permission.
 2. Open the scripted project online, then disconnect the phone.
 3. Capture a point with the built-in receiver; save and reopen the record.
    Confirm coordinates, timestamp, accuracy and source survive restart.
@@ -57,5 +59,4 @@ build location. Run this journey on the founder's Android and iOS phones:
 6. Revoke location permission, restart, and verify the app presents the existing
    permission recovery path without inventing a new location fix.
 
-Keep the device results with the paired build. Unit-test success alone does not
-mark this install journey or the remaining M1 acceptance complete.
+Keep the device results with the tested build.
