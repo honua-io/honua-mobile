@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using Honua.Sdk.Abstractions.Features;
+using Microsoft.Data.Sqlite;
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 
 namespace Honua.Mobile.Offline.GeoPackage;
@@ -19,7 +20,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// <see cref="EncryptedDocumentOutboxStore"/>, <see cref="NativeReplicaFeatureStore"/>,
 /// <see cref="OfflineCatalogStore"/>, or <see cref="OfflineSyncQueueStore"/> directly.
 /// </remarks>
-public sealed class GeoPackageSyncStore : IGeoPackageSyncStore
+public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAsyncDisposable
 {
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
 
@@ -58,12 +59,45 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore
     public EncryptedDocumentOutboxStore Documents { get; }
 
     /// <inheritdoc />
+    public bool IsEncrypted => _connectionFactory.Options.EncryptionKey is not null;
+
+    internal OfflineSqliteConnectionFactory ConnectionFactory => _connectionFactory;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Read-only connections to map area packages downloaded in plaintext before package encryption was
+    /// introduced remain readable; re-downloading such an area through <c>MapAreaDownloader</c> encrypts it in place.
+    /// </remarks>
+    public SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
+    {
+        var key = _connectionFactory.Options.EncryptionKey;
+        if (key is not null && readOnly && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
+        {
+            key = null;
+        }
+
+        return OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, key, readOnly);
+    }
+
+    /// <inheritdoc />
+    public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+    {
+        var key = _connectionFactory.Options.EncryptionKey;
+        if (key is not null && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
+        {
+            return OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(databasePath, key, ct);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         _connectionFactory.EnsureDirectoryExists();
 
-        await using var connection = _connectionFactory.OpenConnection();
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql
@@ -77,6 +111,14 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore
         await OfflineCatalogStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
         await NativeReplicaFeatureStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
     }
+
+    /// <inheritdoc />
+    public void Dispose()
+        => _connectionFactory.Dispose();
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+        => _connectionFactory.DisposeAsync();
 
     // --- Sync queue & upload acknowledgements ---
 

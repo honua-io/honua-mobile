@@ -2,10 +2,13 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Data;
 using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using Honua.Mobile.Offline.Archives;
+using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk.Auth;
 using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
@@ -22,6 +25,9 @@ namespace Honua.Mobile.Maui.Maps.VirtualBridge;
 public sealed class HonuaVirtualResourceRouter : IDisposable
 {
     private const int SceneAssetSmallBufferThresholdBytes = 512 * 1024;
+    private const int MaxPooledConnectionsPerMapArea = 4;
+
+    internal static readonly TimeSpan CatalogCacheTtl = TimeSpan.FromSeconds(5);
 
     private static readonly HashSet<string> StrippedProxyResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -48,6 +54,13 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
     private readonly HttpClient _proxyHttpClient;
     private readonly bool _ownsHttpClient;
     private readonly HonuaGeoJsonFeatureNormalizer _geoJsonNormalizer;
+    private readonly SemaphoreSlim _mapAreaCatalogLock = new(1, 1);
+    private readonly SemaphoreSlim _scenePackageCatalogLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, MapAreaConnectionPool> _mapAreaConnectionPools =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private CatalogSnapshot<MapAreaPackage>? _mapAreaCatalogCache;
+    private CatalogSnapshot<ScenePackageRecord>? _scenePackageCatalogCache;
+    private int _mapAreaPoolGeneration;
     private int _disposed;
 
     /// <summary>
@@ -166,12 +179,31 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         return CreateEmptyResponse(404, "Not Found", allowedOrigin);
     }
 
+    /// <summary>
+    /// Clears cached map area and scene package catalog entries and closes any pooled read-only
+    /// map-area GeoPackage connections so subsequent requests observe catalog changes immediately.
+    /// Call this before re-downloading or replacing an active map area package file (especially on Windows,
+    /// where open read handles prevent replacing the file in place).
+    /// </summary>
+    public void InvalidateCatalogCache()
+    {
+        Volatile.Write(ref _mapAreaCatalogCache, null);
+        Volatile.Write(ref _scenePackageCatalogCache, null);
+        DrainMapAreaConnectionPools();
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsHttpClient)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _proxyHttpClient.Dispose();
+            DrainMapAreaConnectionPools();
+            _mapAreaCatalogLock.Dispose();
+            _scenePackageCatalogLock.Dispose();
+            if (_ownsHttpClient)
+            {
+                _proxyHttpClient.Dispose();
+            }
         }
     }
 
@@ -456,45 +488,46 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
 
         var areaId = Uri.UnescapeDataString(rawSegments[2]);
         var layerKey = Uri.UnescapeDataString(rawSegments[4]);
-        var areas = await store.ListMapAreasAsync(ct).ConfigureAwait(false);
-        var area = areas.FirstOrDefault(a => string.Equals(a.AreaId, areaId, StringComparison.Ordinal));
+        var area = await GetMapAreaAsync(store, areaId, ct).ConfigureAwait(false);
         if (area is null || string.IsNullOrWhiteSpace(area.GeoPackagePath) || !File.Exists(area.GeoPackagePath))
         {
             return CreateEmptyResponse(404, "Not Found", allowedOrigin);
         }
 
-        var connectionString = new SqliteConnectionStringBuilder
+        var fullPackagePath = Path.GetFullPath(area.GeoPackagePath);
+        var (connection, poolGeneration) = await BorrowMapAreaConnectionAsync(store, fullPackagePath, ct).ConfigureAwait(false);
+        var connectionHealthy = false;
+        try
         {
-            DataSource = Path.GetFullPath(area.GeoPackagePath),
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false,
-        }.ToString();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT content_type, payload_blob FROM honua_layer_payloads WHERE layer_key = $layer_key;";
+            command.Parameters.AddWithValue("$layer_key", layerKey);
 
-        await using var connection = new SqliteConnection(connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                connectionHealthy = true;
+                return CreateEmptyResponse(404, "Not Found", allowedOrigin);
+            }
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT content_type, payload_blob FROM honua_layer_payloads WHERE layer_key = $layer_key;";
-        command.Parameters.AddWithValue("$layer_key", layerKey);
+            var contentType = reader.IsDBNull(0) ? "application/octet-stream" : reader.GetString(0);
+            var payload = reader.IsDBNull(1) ? Array.Empty<byte>() : (byte[])reader.GetValue(1);
+            connectionHealthy = true;
 
-        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-        {
-            return CreateEmptyResponse(404, "Not Found", allowedOrigin);
+            var headers = CreateBaseHeaders(allowedOrigin);
+            headers["Content-Length"] = payload.Length.ToString(CultureInfo.InvariantCulture);
+
+            return new HonuaVirtualResponse(
+                200,
+                "OK",
+                contentType,
+                headers,
+                isHead ? null : new MemoryStream(payload, writable: false));
         }
-
-        var contentType = reader.IsDBNull(0) ? "application/octet-stream" : reader.GetString(0);
-        var payload = reader.IsDBNull(1) ? Array.Empty<byte>() : (byte[])reader.GetValue(1);
-
-        var headers = CreateBaseHeaders(allowedOrigin);
-        headers["Content-Length"] = payload.Length.ToString(CultureInfo.InvariantCulture);
-
-        return new HonuaVirtualResponse(
-            200,
-            "OK",
-            contentType,
-            headers,
-            isHead ? null : new MemoryStream(payload, writable: false));
+        finally
+        {
+            await ReturnMapAreaConnectionAsync(fullPackagePath, connection, poolGeneration, connectionHealthy).ConfigureAwait(false);
+        }
     }
 
     // Route 5: GET|HEAD /offline/scenes/{packageId}/{*assetPath}
@@ -517,8 +550,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         }
 
         var packageId = Uri.UnescapeDataString(rawSegments[2]);
-        var packages = await store.ListScenePackagesAsync(ct).ConfigureAwait(false);
-        var package = packages.FirstOrDefault(p => string.Equals(p.PackageId, packageId, StringComparison.Ordinal));
+        var package = await GetScenePackageAsync(store, packageId, ct).ConfigureAwait(false);
         if (package is null || string.IsNullOrWhiteSpace(package.PackageDirectory) || !Directory.Exists(package.PackageDirectory))
         {
             return CreateEmptyResponse(404, "Not Found", allowedOrigin);
@@ -1347,6 +1379,204 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
 
     private static HonuaVirtualResponse CreateEmptyResponse(int statusCode, string reasonPhrase, string? allowedOrigin)
         => new(statusCode, reasonPhrase, contentType: null, CreateBaseHeaders(allowedOrigin), content: null);
+
+    private async Task<MapAreaPackage?> GetMapAreaAsync(
+        IGeoPackageSyncStore store,
+        string areaId,
+        CancellationToken ct)
+    {
+        var now = _options.TimeProvider.GetUtcNow();
+        var cached = Volatile.Read(ref _mapAreaCatalogCache);
+        if (cached is not null && ReferenceEquals(cached.Store, store) && now < cached.ExpiresAtUtc)
+        {
+            return cached.ItemsById.TryGetValue(areaId, out var area) ? area : null;
+        }
+
+        await _mapAreaCatalogLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            now = _options.TimeProvider.GetUtcNow();
+            cached = Volatile.Read(ref _mapAreaCatalogCache);
+            if (cached is not null && ReferenceEquals(cached.Store, store) && now < cached.ExpiresAtUtc)
+            {
+                return cached.ItemsById.TryGetValue(areaId, out var area) ? area : null;
+            }
+
+            var hadPriorSnapshot = cached is not null;
+            var areas = await store.ListMapAreasAsync(ct).ConfigureAwait(false);
+            var map = new Dictionary<string, MapAreaPackage>(areas.Count, StringComparer.Ordinal);
+            foreach (var item in areas)
+            {
+                map[item.AreaId] = item;
+            }
+
+            if (hadPriorSnapshot)
+            {
+                DrainMapAreaConnectionPools();
+            }
+
+            var refreshed = new CatalogSnapshot<MapAreaPackage>(store, map, _options.TimeProvider.GetUtcNow() + CatalogCacheTtl);
+            Volatile.Write(ref _mapAreaCatalogCache, refreshed);
+            return map.TryGetValue(areaId, out var found) ? found : null;
+        }
+        finally
+        {
+            _mapAreaCatalogLock.Release();
+        }
+    }
+
+    private async Task<ScenePackageRecord?> GetScenePackageAsync(
+        IGeoPackageSyncStore store,
+        string packageId,
+        CancellationToken ct)
+    {
+        var now = _options.TimeProvider.GetUtcNow();
+        var cached = Volatile.Read(ref _scenePackageCatalogCache);
+        if (cached is not null && ReferenceEquals(cached.Store, store) && now < cached.ExpiresAtUtc)
+        {
+            return cached.ItemsById.TryGetValue(packageId, out var package) ? package : null;
+        }
+
+        await _scenePackageCatalogLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            now = _options.TimeProvider.GetUtcNow();
+            cached = Volatile.Read(ref _scenePackageCatalogCache);
+            if (cached is not null && ReferenceEquals(cached.Store, store) && now < cached.ExpiresAtUtc)
+            {
+                return cached.ItemsById.TryGetValue(packageId, out var package) ? package : null;
+            }
+
+            var packages = await store.ListScenePackagesAsync(ct).ConfigureAwait(false);
+            var map = new Dictionary<string, ScenePackageRecord>(packages.Count, StringComparer.Ordinal);
+            foreach (var item in packages)
+            {
+                map[item.PackageId] = item;
+            }
+
+            var refreshed = new CatalogSnapshot<ScenePackageRecord>(store, map, _options.TimeProvider.GetUtcNow() + CatalogCacheTtl);
+            Volatile.Write(ref _scenePackageCatalogCache, refreshed);
+            return map.TryGetValue(packageId, out var found) ? found : null;
+        }
+        finally
+        {
+            _scenePackageCatalogLock.Release();
+        }
+    }
+
+    private async Task<(SqliteConnection Connection, int Generation)> BorrowMapAreaConnectionAsync(
+        IGeoPackageSyncStore store,
+        string fullPackagePath,
+        CancellationToken ct)
+    {
+        var generation = Volatile.Read(ref _mapAreaPoolGeneration);
+        if (_mapAreaConnectionPools.TryGetValue(fullPackagePath, out var pool))
+        {
+            while (pool.TryPop(out var pooled))
+            {
+                if (pooled.State == ConnectionState.Open)
+                {
+                    return (pooled, generation);
+                }
+
+                await pooled.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        var connection = store.CreatePackageConnection(fullPackagePath, readOnly: true);
+        try
+        {
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+            return (connection, generation);
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async ValueTask ReturnMapAreaConnectionAsync(
+        string fullPackagePath,
+        SqliteConnection connection,
+        int borrowedGeneration,
+        bool healthy)
+    {
+        if (!healthy
+            || Volatile.Read(ref _disposed) != 0
+            || Volatile.Read(ref _mapAreaPoolGeneration) != borrowedGeneration
+            || connection.State != ConnectionState.Open)
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
+        var pool = _mapAreaConnectionPools.GetOrAdd(fullPackagePath, static _ => new MapAreaConnectionPool());
+        if (!pool.TryPush(connection, MaxPooledConnectionsPerMapArea))
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _mapAreaPoolGeneration) != borrowedGeneration)
+        {
+            DrainMapAreaConnectionPools();
+        }
+    }
+
+    private void DrainMapAreaConnectionPools()
+    {
+        Interlocked.Increment(ref _mapAreaPoolGeneration);
+        foreach (var entry in _mapAreaConnectionPools)
+        {
+            entry.Value.Drain();
+        }
+
+        _mapAreaConnectionPools.Clear();
+    }
+
+    private sealed record CatalogSnapshot<T>(
+        IGeoPackageSyncStore Store,
+        IReadOnlyDictionary<string, T> ItemsById,
+        DateTimeOffset ExpiresAtUtc);
+
+    private sealed class MapAreaConnectionPool
+    {
+        private readonly ConcurrentStack<SqliteConnection> _connections = new();
+        private int _count;
+
+        public bool TryPop(out SqliteConnection connection)
+        {
+            if (_connections.TryPop(out connection!))
+            {
+                Interlocked.Decrement(ref _count);
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool TryPush(SqliteConnection connection, int maxSize)
+        {
+            if (Interlocked.Increment(ref _count) <= maxSize)
+            {
+                _connections.Push(connection);
+                return true;
+            }
+
+            Interlocked.Decrement(ref _count);
+            return false;
+        }
+
+        public void Drain()
+        {
+            while (_connections.TryPop(out var connection))
+            {
+                Interlocked.Decrement(ref _count);
+                connection.Dispose();
+            }
+        }
+    }
 
     private static string GetDefaultReasonPhrase(int statusCode) => statusCode switch
     {

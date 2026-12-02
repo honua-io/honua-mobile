@@ -879,11 +879,262 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         Assert.Equal("{\"asset\":1}", Encoding.UTF8.GetString(await ReadAllBytesAsync(response.Content!)));
     }
 
+    [Fact]
+    public async Task Route4_EncryptedMapAreaLayer_DecryptsAndServesCachedAreaPayloads()
+    {
+        const string encryptionKey = "router-map-area-secret-key";
+        const string expectedGeoJson = "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"id\":1,\"properties\":{\"secret\":\"hydrant-42\"}}]}";
+        var gpkgPath = Path.Combine(_tempDir, "encrypted-sync-areas.gpkg");
+        await using var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = gpkgPath,
+            EncryptionKey = encryptionKey,
+        });
+        await syncStore.InitializeAsync();
+
+        var expectedPayload = Encoding.UTF8.GetBytes(expectedGeoJson);
+        using var mockHttp = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(expectedPayload),
+            };
+            resp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/geo+json");
+            return Task.FromResult(resp);
+        }));
+
+        var downloader = new MapAreaDownloader(mockHttp, syncStore);
+        var download = await downloader.DownloadAsync(new MapAreaDownloadRequest
+        {
+            AreaId = "encrypted-sector",
+            Name = "Encrypted Sector",
+            BoundingBox = new GeographicBoundingBox(-122.4, 47.5, -122.2, 47.7),
+            OutputDirectory = Path.Combine(_tempDir, "encrypted-areas"),
+            MinZoom = 10,
+            MaxZoom = 14,
+            Layers =
+            [
+                new MapLayerDownloadSource
+                {
+                    LayerKey = "hydrants",
+                    SourceUrl = "https://example.invalid/layers/hydrants",
+                },
+            ],
+        });
+
+        var diskBytes = await File.ReadAllBytesAsync(download.GeoPackagePath);
+        Assert.False(diskBytes.AsSpan().StartsWith("SQLite format 3"u8));
+        Assert.DoesNotContain("hydrant-42", Encoding.UTF8.GetString(diskBytes), StringComparison.Ordinal);
+
+        var countingStore = new CountingGeoPackageSyncStore(syncStore);
+        var clock = new AdjustableTimeProvider(DateTimeOffset.UtcNow);
+        using var archives = new FileSystemOfflineArchiveStore();
+        var registry = new HonuaLocalResourceRegistry(archives, countingStore);
+        using var router = new HonuaVirtualResourceRouter(
+            registry,
+            new HonuaVirtualResourceRouterOptions { TimeProvider = clock });
+
+        // Multiple sequential & concurrent requests reuse both the cached catalog and pooled read-only connection.
+        var requests = Enumerable.Range(0, 8).Select(_ => router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/areas/encrypted-sector/layers/hydrants"),
+        }));
+        var responses = await Task.WhenAll(requests);
+        foreach (var resp in responses)
+        {
+            using (resp)
+            {
+                Assert.Equal(200, resp.StatusCode);
+                Assert.Equal("application/geo+json", resp.ContentType);
+                Assert.Equal(expectedPayload, await ReadAllBytesAsync(resp.Content!));
+            }
+        }
+
+        Assert.Equal(1, countingStore.ListMapAreasCallCount);
+
+        // Advancing past TTL triggers a single catalog refresh.
+        clock.Advance(HonuaVirtualResourceRouter.CatalogCacheTtl + TimeSpan.FromSeconds(1));
+        using (var refreshed = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/areas/encrypted-sector/layers/hydrants"),
+        }))
+        {
+            Assert.Equal(200, refreshed.StatusCode);
+        }
+
+        Assert.Equal(2, countingStore.ListMapAreasCallCount);
+
+        // Explicit invalidation forces immediate reload without waiting for TTL.
+        router.InvalidateCatalogCache();
+        using (var invalidated = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/areas/encrypted-sector/layers/hydrants"),
+        }))
+        {
+            Assert.Equal(200, invalidated.StatusCode);
+        }
+
+        Assert.Equal(3, countingStore.ListMapAreasCallCount);
+    }
+
+    [Fact]
+    public async Task Route5_SceneCatalogCache_AvoidsPerTileScansAndStillEnforcesExpiryImmediately()
+    {
+        var gpkgPath = Path.Combine(_tempDir, "sync-scenes-cached.gpkg");
+        await using var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath });
+        await syncStore.InitializeAsync();
+
+        var sceneDir = Path.Combine(_tempDir, "scene-cached-1");
+        Directory.CreateDirectory(Path.Combine(sceneDir, "tiles"));
+        var tilesetBytes = Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"1.1\"}}");
+        await File.WriteAllBytesAsync(Path.Combine(sceneDir, "tiles", "tileset.json"), tilesetBytes);
+
+        var startTime = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var clock = new AdjustableTimeProvider(startTime);
+
+        await syncStore.UpsertScenePackageAsync(new ScenePackageRecord
+        {
+            PackageId = "pkg-cached",
+            SceneId = "campus-3d",
+            EditionGate = "standard",
+            ServerRevision = "rev-1",
+            PackageDirectory = sceneDir,
+            ManifestPath = Path.Combine(sceneDir, "manifest.json"),
+            State = HonuaScenePackageState.Ready,
+            OfflineUseExpiresAtUtc = startTime.AddSeconds(2),
+        });
+
+        var countingStore = new CountingGeoPackageSyncStore(syncStore);
+        using var archives = new FileSystemOfflineArchiveStore();
+        var registry = new HonuaLocalResourceRegistry(archives, countingStore);
+        using var router = new HonuaVirtualResourceRouter(
+            registry,
+            new HonuaVirtualResourceRouterOptions { TimeProvider = clock });
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/scenes/pkg-cached/tiles/tileset.json"),
+        })));
+        foreach (var resp in responses)
+        {
+            using (resp)
+            {
+                Assert.Equal(200, resp.StatusCode);
+            }
+        }
+
+        Assert.Equal(1, countingStore.ListScenePackagesCallCount);
+
+        // Crossing OfflineUseExpiresAtUtc BEFORE the catalog TTL expires must still return 403 immediately.
+        clock.Advance(TimeSpan.FromSeconds(3));
+        using (var expired = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/scenes/pkg-cached/tiles/tileset.json"),
+        }))
+        {
+            Assert.Equal(403, expired.StatusCode);
+        }
+
+        Assert.Equal(1, countingStore.ListScenePackagesCallCount);
+
+        // Explicit invalidation forces immediate catalog reload.
+        router.InvalidateCatalogCache();
+        using (var afterInvalidate = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/scenes/pkg-cached/tiles/tileset.json"),
+        }))
+        {
+            Assert.Equal(403, afterInvalidate.StatusCode);
+        }
+
+        Assert.Equal(2, countingStore.ListScenePackagesCallCount);
+    }
+
     private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
     {
         using var ms = new MemoryStream();
         await stream.CopyToAsync(ms);
         return ms.ToArray();
+    }
+
+    private sealed class AdjustableTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow;
+
+        public AdjustableTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+    }
+
+    private sealed class CountingGeoPackageSyncStore : IGeoPackageSyncStore
+    {
+        private readonly IGeoPackageSyncStore _inner;
+        private int _listMapAreasCallCount;
+        private int _listScenePackagesCallCount;
+
+        public CountingGeoPackageSyncStore(IGeoPackageSyncStore inner) => _inner = inner;
+
+        public int ListMapAreasCallCount => Volatile.Read(ref _listMapAreasCallCount);
+
+        public int ListScenePackagesCallCount => Volatile.Read(ref _listScenePackagesCallCount);
+
+        public bool IsEncrypted => _inner.IsEncrypted;
+
+        public Microsoft.Data.Sqlite.SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
+            => _inner.CreatePackageConnection(databasePath, readOnly);
+
+        public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+            => _inner.PreparePackageForWriteAsync(databasePath, ct);
+
+        public Task InitializeAsync(CancellationToken ct = default) => _inner.InitializeAsync(ct);
+
+        public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => _inner.EnqueueAsync(operation, ct);
+
+        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => _inner.GetPendingAsync(maxCount, ct);
+
+        public Task<int> CountPendingAsync(CancellationToken ct = default) => _inner.CountPendingAsync(ct);
+
+        public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => _inner.MarkSucceededAsync(operationId, ct);
+
+        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => _inner.MarkPendingAsync(operationId, ct);
+
+        public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => _inner.MarkFailedAsync(operationId, failureReason, retryable, ct);
+
+        public Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default) => _inner.SetSyncCursorAsync(cursorKey, cursorValue, ct);
+
+        public Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default) => _inner.GetSyncCursorAsync(cursorKey, ct);
+
+        public Task UpsertMapAreaAsync(MapAreaPackage mapArea, CancellationToken ct = default) => _inner.UpsertMapAreaAsync(mapArea, ct);
+
+        public Task<IReadOnlyList<MapAreaPackage>> ListMapAreasAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _listMapAreasCallCount);
+            return _inner.ListMapAreasAsync(ct);
+        }
+
+        public Task UpsertScenePackageAsync(ScenePackageRecord scenePackage, CancellationToken ct = default) => _inner.UpsertScenePackageAsync(scenePackage, ct);
+
+        public Task<IReadOnlyList<ScenePackageRecord>> ListScenePackagesAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _listScenePackagesCallCount);
+            return _inner.ListScenePackagesAsync(ct);
+        }
+
+        public Task DeleteScenePackageAsync(string packageId, CancellationToken ct = default) => _inner.DeleteScenePackageAsync(packageId, ct);
+
+        public Task UpsertFeatureAsync(string layerKey, string featureJson, CancellationToken ct = default) => _inner.UpsertFeatureAsync(layerKey, featureJson, ct);
+
+        public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default) => _inner.DeleteFeatureAsync(layerKey, objectId, ct);
+
+        public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default) => _inner.GetFeaturesAsync(layerKey, ct);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

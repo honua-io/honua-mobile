@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using Honua.Sdk.Abstractions.Features;
+using Microsoft.Data.Sqlite;
 
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 
@@ -269,4 +270,29 @@ public interface IGeoPackageSyncStore
     /// <returns>Database size in bytes, or 0 when the file does not exist.</returns>
     Task<long> GetStorageSizeBytesAsync(CancellationToken ct = default)
         => Task.FromResult(0L);
+
+    /// <summary>
+    /// <see langword="true"/> when this store is configured with SQLCipher encryption.
+    /// </summary>
+    bool IsEncrypted => false;
+
+    /// <summary>
+    /// Creates a configured <see cref="SqliteConnection"/> for an auxiliary offline package database
+    /// (such as a downloaded map area GeoPackage), applying this store's configured SQLCipher encryption
+    /// key when <see cref="IsEncrypted"/> is <see langword="true"/>.
+    /// </summary>
+    /// <param name="databasePath">Full or relative path to the package SQLite/GeoPackage file.</param>
+    /// <param name="readOnly">When <see langword="true"/>, opens the package in read-only mode.</param>
+    SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
+        => OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, encryptionKey: null, readOnly: readOnly);
+
+    /// <summary>
+    /// Prepares an auxiliary offline package database (such as a downloaded map area GeoPackage) for writing.
+    /// Encrypted stores migrate any existing legacy plaintext SQLite file at <paramref name="databasePath"/>
+    /// to SQLCipher encryption in place before new writes occur.
+    /// </summary>
+    /// <param name="databasePath">Full or relative path to the package SQLite/GeoPackage file.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+        => Task.CompletedTask;
 }

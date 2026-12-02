@@ -19,17 +19,36 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
 {
     private readonly HttpClient _httpClient;
     private readonly IGeoPackageSyncStore _syncStore;
+    private readonly string? _encryptionKey;
 
     /// <summary>
     /// Initializes a new <see cref="MapAreaDownloader"/>.
+    /// When <paramref name="syncStore"/> is configured with SQLCipher encryption, downloaded map area
+    /// GeoPackage files are encrypted with the same key.
     /// </summary>
     /// <param name="httpClient">HTTP client used to fetch layer data from source URLs.</param>
     /// <param name="syncStore">The sync store where map area metadata is registered.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="httpClient"/> or <paramref name="syncStore"/> is <see langword="null"/>.</exception>
     public MapAreaDownloader(HttpClient httpClient, IGeoPackageSyncStore syncStore)
+        : this(httpClient, syncStore, encryptionKey: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="MapAreaDownloader"/> with an optional explicit SQLCipher encryption key
+    /// override for downloaded map area GeoPackage files.
+    /// </summary>
+    /// <param name="httpClient">HTTP client used to fetch layer data from source URLs.</param>
+    /// <param name="syncStore">The sync store where map area metadata is registered.</param>
+    /// <param name="encryptionKey">Optional SQLCipher encryption key. When <see langword="null"/>, the encryption configuration of <paramref name="syncStore"/> is used.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="httpClient"/> or <paramref name="syncStore"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="encryptionKey"/> is empty, whitespace, or contains a null character.</exception>
+    public MapAreaDownloader(HttpClient httpClient, IGeoPackageSyncStore syncStore, string? encryptionKey)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _syncStore = syncStore ?? throw new ArgumentNullException(nameof(syncStore));
+        OfflineSqliteConnectionFactory.ValidateOptionalEncryptionKey(encryptionKey, nameof(encryptionKey));
+        _encryptionKey = encryptionKey;
     }
 
     /// <inheritdoc />
@@ -48,8 +67,26 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
             throw new InvalidOperationException("Max layer payload bytes must be greater than zero.");
         }
 
+        if (_encryptionKey is not null || _syncStore.IsEncrypted)
+        {
+            await OfflineSqliteConnectionFactory.EnsureSqlCipherProviderAsync(ct).ConfigureAwait(false);
+        }
+
         var packagePath = BuildPackagePath(request.OutputDirectory, request.AreaId);
-        await using var packageConnection = OpenSqliteConnection(packagePath);
+        if (_encryptionKey is not null)
+        {
+            if (OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(packagePath))
+            {
+                // Encrypt a package left in plaintext by an earlier download before writing new layers into it.
+                await OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(packagePath, _encryptionKey, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            await _syncStore.PreparePackageForWriteAsync(packagePath, ct).ConfigureAwait(false);
+        }
+
+        await using var packageConnection = OpenPackageConnection(packagePath);
         await packageConnection.OpenAsync(ct).ConfigureAwait(false);
 
         await EnsureGeoPackageTablesAsync(packageConnection, ct).ConfigureAwait(false);
@@ -176,15 +213,10 @@ ON CONFLICT(layer_key) DO UPDATE SET
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static SqliteConnection OpenSqliteConnection(string databasePath)
-    {
-        var builder = new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-        };
-
-        return new SqliteConnection(builder.ToString());
-    }
+    private SqliteConnection OpenPackageConnection(string databasePath)
+        => _encryptionKey is not null
+            ? OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, _encryptionKey, readOnly: false)
+            : _syncStore.CreatePackageConnection(databasePath, readOnly: false);
 
     private static string ApplyTemplate(string sourceUrl, MapAreaDownloadRequest request)
     {

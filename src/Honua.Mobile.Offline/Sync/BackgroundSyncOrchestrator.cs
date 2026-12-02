@@ -16,10 +16,12 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     private readonly IConnectivityStateProvider _connectivity;
     private readonly BackgroundSyncOrchestratorOptions _options;
     private readonly ILogger<BackgroundSyncOrchestrator> _logger;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _runLock = new(1, 1);
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private int _disposed;
 
     /// <summary>
     /// Raised when a sync cycle fails with an unhandled exception. The background loop continues running.
@@ -49,22 +51,33 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     /// <summary>
     /// <see langword="true"/> when the background sync loop is actively running.
     /// </summary>
-    public bool IsRunning => _loopTask is { IsCompleted: false };
+    public bool IsRunning => Volatile.Read(ref _loopTask) is { IsCompleted: false };
 
     /// <summary>
     /// Starts the periodic background sync loop. Does nothing if already running.
     /// </summary>
     /// <param name="ct">Cancellation token linked to the loop's lifetime.</param>
-    public Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync(CancellationToken ct = default)
     {
-        if (IsRunning)
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return Task.CompletedTask;
-        }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (Volatile.Read(ref _loopTask) is { IsCompleted: false })
+            {
+                return;
+            }
 
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _loopTask = Task.Run(() => RunLoopAsync(_cts.Token), CancellationToken.None);
-        return Task.CompletedTask;
+            _cts?.Dispose();
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var loopToken = _cts.Token;
+            Volatile.Write(ref _loopTask, Task.Run(() => RunLoopAsync(loopToken), CancellationToken.None));
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     /// <summary>
@@ -73,26 +86,14 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     /// <param name="ct">Cancellation token to bound the wait time.</param>
     public async Task StopAsync(CancellationToken ct = default)
     {
-        if (_cts is null || _loopTask is null)
-        {
-            return;
-        }
-
-        _cts.Cancel();
-
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await _loopTask.WaitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected on shutdown.
+            await StopCoreAsync(ct).ConfigureAwait(false);
         }
         finally
         {
-            _cts.Dispose();
-            _cts = null;
-            _loopTask = null;
+            _lifecycleLock.Release();
         }
     }
 
@@ -104,6 +105,8 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     /// <returns>The sync result, or <see langword="null"/> if offline.</returns>
     public async Task<SyncRunResult?> RunOnceIfOnlineAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!_connectivity.IsOnline)
         {
             return null;
@@ -112,6 +115,13 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
         await _runLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!_connectivity.IsOnline)
+            {
+                return null;
+            }
+
             return await _runner.SyncAsync(ct).ConfigureAwait(false);
         }
         finally
@@ -123,8 +133,69 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        await StopAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            var cts = _cts;
+            if (cts is not null)
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+
+            Volatile.Write(ref _disposed, 1);
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+
+        // Wait for any in-flight external RunOnceIfOnlineAsync caller to finish before disposing _runLock.
+        await _runLock.WaitAsync().ConfigureAwait(false);
+        _runLock.Release();
+
+        _lifecycleLock.Dispose();
         _runLock.Dispose();
+    }
+
+    private async Task StopCoreAsync(CancellationToken ct)
+    {
+        var cts = _cts;
+        var loopTask = _loopTask;
+        if (cts is null || loopTask is null)
+        {
+            return;
+        }
+
+        await cts.CancelAsync().ConfigureAwait(false);
+
+        try
+        {
+            await loopTask.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Expected on shutdown.
+        }
+        finally
+        {
+            if (loopTask.IsCompleted)
+            {
+                cts.Dispose();
+                _cts = null;
+                Volatile.Write(ref _loopTask, null);
+            }
+        }
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
