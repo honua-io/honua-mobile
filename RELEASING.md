@@ -55,9 +55,9 @@ package for that exact version must already be on nuget.org. The package-smoke
 job installs the locally packed mobile packages using only a local source and
 nuget.org, so a missing private-only dependency fails before publication.
 
-The mobile release uses the public Honua .NET SDK `5.3.0` train. The
+The mobile release uses the public Honua .NET SDK `6.2.0` train. The
 optional `Honua.Mobile.Offline.Tasks` adapter targets .NET 11 and uses the typed
-asset-request API in `Honua.Sdk.Field` `5.3.0`, pinned by
+asset-request API in `Honua.Sdk.Field` `6.2.0`, pinned by
 `HonuaWorkTasksSdkVersion` in `Directory.Build.props`.
 To validate a public Field SDK version before adopting it, supply
 `work_tasks_sdk_version` on a manual dry run. Signed releases require the

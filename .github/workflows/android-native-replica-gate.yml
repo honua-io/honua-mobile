@@ -99,7 +99,8 @@ jobs:
             /p:EmbedAssembliesIntoApk=true \
             /p:TreatWarningsAsErrors=true
 
-          jq -e '.libraries | has("Honua.Sdk.Grpc/5.3.0") and has("Geospatial.Grpc/1.6.0")' \
+          sdk_train="$(dotnet msbuild tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj -getProperty:HonuaSdkDotNetTrainVersion)"
+          jq -e --arg sdk_train "$sdk_train" '.libraries | has("Honua.Sdk.Grpc/" + $sdk_train) and has("Geospatial.Grpc/1.6.0")' \
             tests/Honua.Mobile.PlatformSmoke/obj/project.assets.json
 
           apk_path="$(find tests/Honua.Mobile.PlatformSmoke/bin/Debug/net11.0-android -type f -name '*-Signed.apk' | head -n 1)"

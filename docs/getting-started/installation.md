@@ -115,7 +115,7 @@ For offline assigned work, also install the adapter from nuget.org:
 dotnet add package Honua.Mobile.Offline.Tasks --version 0.1.0-alpha.1
 ```
 
-The adapter uses the asset-request client in `Honua.Sdk.Field` 5.3.0.
+The adapter uses the asset-request client in `Honua.Sdk.Field` 6.2.0.
 See [offline assigned work](../offline-assigned-work.md) for queue and replay behavior.
 
 ### Method 4: Package Manager Console

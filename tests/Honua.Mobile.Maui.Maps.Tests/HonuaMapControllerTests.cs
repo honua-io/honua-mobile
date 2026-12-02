@@ -266,7 +266,7 @@ public sealed class HonuaMapControllerTests
         await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [replacement] });
         var latest = queryClient.Requests.Last();
         Assert.Equal("new", latest.Filter);
-        Assert.Equal(["name"], latest.OutFields);
+        Assert.Equal(["name"], latest.Fields);
         Assert.Equal(bounds, latest.Bbox);
         slowQuery.SetResult(Result("superseded"));
         await pending;

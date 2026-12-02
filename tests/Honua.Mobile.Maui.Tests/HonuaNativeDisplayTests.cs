@@ -51,8 +51,8 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal("parks", request.Source.CollectionId);
         Assert.Equal("status = 'open'", request.Filter);
         Assert.Equal(FeatureFilterLanguage.SqlWhere, request.FilterLanguage);
-        Assert.Equal(["objectid", "name"], request.OutFields);
-        Assert.True(request.ReturnGeometry);
+        Assert.Equal(["objectid", "name"], request.Fields);
+        Assert.True(request.IncludeGeometry);
         Assert.Same(view.Extent, request.Bbox);
         Assert.Equal(HonuaNativeMapProjection.WebMercator, request.OutputCrs);
         Assert.Same(scene, adapter.Scene);
