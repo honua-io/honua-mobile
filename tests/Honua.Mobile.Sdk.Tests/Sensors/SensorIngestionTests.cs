@@ -126,6 +126,41 @@ public sealed class SensorIngestionTests
             SensorAggregator.Aggregate([R(10)], (SensorAggregation)99));
     }
 
+    [Fact]
+    public void Aggregation_converts_mixed_compatible_units_to_newest_reading_unit()
+    {
+        var window = new[]
+        {
+            R(0.0, unit: "degC", secondsAgo: 2),    // 32 degF
+            R(68.0, unit: "degF", secondsAgo: 0),   // newest -> target unit is degF
+        };
+
+        var latest = SensorAggregator.Aggregate(window, SensorAggregation.Latest)!.Value;
+        var avg = SensorAggregator.Aggregate(window, SensorAggregation.Average)!.Value;
+        var min = SensorAggregator.Aggregate(window, SensorAggregation.Minimum)!.Value;
+        var max = SensorAggregator.Aggregate(window, SensorAggregation.Maximum)!.Value;
+
+        Assert.Equal("degF", avg.Unit);
+        Assert.Equal(68.0, latest.Value, 6);
+        Assert.Equal(50.0, avg.Value, 6);
+        Assert.Equal(32.0, min.Value, 6);
+        Assert.Equal(68.0, max.Value, 6);
+        Assert.Equal(2, avg.SampleCount);
+    }
+
+    [Fact]
+    public void Aggregation_throws_for_incompatible_units()
+    {
+        var window = new[]
+        {
+            R(5.0, unit: "m", secondsAgo: 2),
+            R(20.0, unit: "degC", secondsAgo: 0),
+        };
+
+        Assert.Throws<InvalidOperationException>(() =>
+            SensorAggregator.Aggregate(window, SensorAggregation.Average));
+    }
+
     // ---- Source over replay transport -------------------------------------
 
     [Fact]

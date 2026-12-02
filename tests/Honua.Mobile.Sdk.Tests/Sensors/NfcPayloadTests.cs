@@ -47,6 +47,38 @@ public sealed class NfcPayloadTests
     }
 
     [Fact]
+    public void Parses_utf16be_and_utf16le_ndef_text_records_with_bom_stripped()
+    {
+        var lang = "en"u8;
+
+        var beText = Encoding.BigEndianUnicode.GetBytes("PUMP-BE");
+        var bePayload = new byte[1 + lang.Length + 2 + beText.Length];
+        bePayload[0] = (byte)(0x80 | lang.Length);
+        lang.CopyTo(bePayload.AsSpan(1));
+        bePayload[1 + lang.Length] = 0xFE;
+        bePayload[2 + lang.Length] = 0xFF;
+        beText.CopyTo(bePayload.AsSpan(3 + lang.Length));
+
+        var beTag = NdefParser.Parse(BuildShortRecord(tnf: 0x01, type: (byte)'T', bePayload, true, true));
+        Assert.Equal("PUMP-BE", beTag.Text);
+        Assert.Equal("PUMP-BE", beTag.PrimaryValue);
+        Assert.DoesNotContain('\uFEFF', beTag.Text!);
+
+        var leText = Encoding.Unicode.GetBytes("PUMP-LE");
+        var lePayload = new byte[1 + lang.Length + 2 + leText.Length];
+        lePayload[0] = (byte)(0x80 | lang.Length);
+        lang.CopyTo(lePayload.AsSpan(1));
+        lePayload[1 + lang.Length] = 0xFF;
+        lePayload[2 + lang.Length] = 0xFE;
+        leText.CopyTo(lePayload.AsSpan(3 + lang.Length));
+
+        var leTag = NdefParser.Parse(BuildShortRecord(tnf: 0x01, type: (byte)'T', lePayload, true, true));
+        Assert.Equal("PUMP-LE", leTag.Text);
+        Assert.Equal("PUMP-LE", leTag.PrimaryValue);
+        Assert.DoesNotContain('\uFEFF', leTag.Text!);
+    }
+
+    [Fact]
     public void Parses_an_ndef_uri_record_with_prefix_expansion()
     {
         // URI identifier code 0x04 == "https://"; rest = "honua.io/a/42".

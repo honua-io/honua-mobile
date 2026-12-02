@@ -45,11 +45,17 @@ public static class SensorAggregator
     /// <summary>
     /// Aggregates a window of readings. Readings flagged <see cref="SensorQuality.Bad"/>
     /// are excluded; the result's quality is the worst flag among the readings that
-    /// did contribute. The unit and timestamp come from the newest contributing reading.
+    /// did contribute. The unit and timestamp come from the newest contributing reading,
+    /// and earlier usable readings with compatible units are converted to that unit
+    /// before computing the aggregate.
     /// </summary>
     /// <param name="readings">The window to aggregate (oldest to newest).</param>
     /// <param name="aggregation">The aggregation to apply.</param>
     /// <returns>The aggregate, or <see langword="null"/> when no usable readings exist.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when usable readings in the window carry incompatible units that cannot
+    /// be converted to the newest reading's unit.
+    /// </exception>
     public static SensorAggregateResult? Aggregate(
         IReadOnlyList<SensorReading> readings,
         SensorAggregation aggregation)
@@ -57,6 +63,25 @@ public static class SensorAggregator
         ArgumentNullException.ThrowIfNull(readings);
 
         SensorReading? newest = null;
+        foreach (var reading in readings)
+        {
+            if (!reading.IsUsable)
+            {
+                continue;
+            }
+
+            if (newest is null || reading.TimestampUtc >= newest.Value.TimestampUtc)
+            {
+                newest = reading;
+            }
+        }
+
+        if (newest is null)
+        {
+            return null;
+        }
+
+        var targetUnit = newest.Value.Unit;
         var quality = SensorQuality.Good;
         var count = 0;
         var sum = 0.0;
@@ -70,25 +95,21 @@ public static class SensorAggregator
                 continue;
             }
 
+            if (!SensorUnits.TryConvert(reading.Value, reading.Unit, targetUnit, out var converted))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot aggregate incompatible sensor units '{reading.Unit}' and '{targetUnit}'.");
+            }
+
             count++;
-            sum += reading.Value;
-            min = Math.Min(min, reading.Value);
-            max = Math.Max(max, reading.Value);
+            sum += converted;
+            min = Math.Min(min, converted);
+            max = Math.Max(max, converted);
 
             if (reading.Quality > quality)
             {
                 quality = reading.Quality;
             }
-
-            if (newest is null || reading.TimestampUtc >= newest.Value.TimestampUtc)
-            {
-                newest = reading;
-            }
-        }
-
-        if (count == 0 || newest is null)
-        {
-            return null;
         }
 
         var value = aggregation switch
@@ -100,6 +121,6 @@ public static class SensorAggregator
             _ => throw new ArgumentOutOfRangeException(nameof(aggregation), aggregation, "Unknown aggregation."),
         };
 
-        return new SensorAggregateResult(value, newest.Value.Unit, newest.Value.TimestampUtc, quality, count);
+        return new SensorAggregateResult(value, targetUnit, newest.Value.TimestampUtc, quality, count);
     }
 }

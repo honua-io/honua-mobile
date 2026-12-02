@@ -163,7 +163,27 @@ public static class NdefParser
 
         var lang = Encoding.ASCII.GetString(payload.Slice(1, langLength));
         var textBytes = payload[(1 + langLength)..];
-        var text = (isUtf16 ? Encoding.BigEndianUnicode : Encoding.UTF8).GetString(textBytes);
+        string text;
+        if (isUtf16)
+        {
+            if (textBytes.Length >= 2 && textBytes[0] == 0xFF && textBytes[1] == 0xFE)
+            {
+                text = Encoding.Unicode.GetString(textBytes[2..]);
+            }
+            else if (textBytes.Length >= 2 && textBytes[0] == 0xFE && textBytes[1] == 0xFF)
+            {
+                text = Encoding.BigEndianUnicode.GetString(textBytes[2..]);
+            }
+            else
+            {
+                text = Encoding.BigEndianUnicode.GetString(textBytes);
+            }
+        }
+        else
+        {
+            text = Encoding.UTF8.GetString(textBytes);
+        }
+
         return new NfcRecord(NfcRecordKind.Text, text, string.IsNullOrEmpty(lang) ? null : lang);
     }
 
