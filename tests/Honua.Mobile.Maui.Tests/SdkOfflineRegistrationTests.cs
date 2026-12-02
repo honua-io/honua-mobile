@@ -139,6 +139,99 @@ public sealed class SdkOfflineRegistrationTests
         Assert.Same(sceneInterface, sceneClient);
     }
 
+    [Fact]
+    public void AddHonuaSdkGeoPackageOfflineSync_PreservesPreRegisteredConnectivityStateProvider()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"honua-connectivity-di-{Guid.NewGuid():N}.gpkg");
+        var customConnectivity = new StubConnectivityStateProvider(isOnline: false);
+        try
+        {
+            using var provider = new ServiceCollection()
+                .AddLogging()
+                .AddSingleton<IConnectivityStateProvider>(customConnectivity)
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://example.honua.test"),
+                })
+                .AddHonuaSdkGeoPackageOfflineSync(
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    CreateManifest())
+                .BuildServiceProvider();
+
+            Assert.Same(customConnectivity, provider.GetRequiredService<IConnectivityStateProvider>());
+        }
+        finally
+        {
+            if (File.Exists(databasePath))
+            {
+                File.Delete(databasePath);
+            }
+        }
+    }
+
+    [Fact]
+    public void AddHonuaNativeGeoPackageOfflineSync_WithDecoratedSyncStore_ResolvesWithoutInvalidCast()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"honua-decorated-store-di-{Guid.NewGuid():N}.gpkg");
+        try
+        {
+            var services = new ServiceCollection();
+            services
+                .AddLogging()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://example.honua.test"),
+                })
+                .AddHonuaNativeGeoPackageOfflineSync(
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    CreateNativeGrpcManifest(),
+                    accountScope: "field-user-42");
+
+            // Decorate IGeoPackageSyncStore with a non-GeoPackageSyncStore wrapper.
+            services.AddSingleton<IGeoPackageSyncStore>(sp =>
+                new DecoratedGeoPackageSyncStore(sp.GetRequiredService<GeoPackageSyncStore>()));
+
+            using var provider = services.BuildServiceProvider();
+
+            Assert.IsType<DecoratedGeoPackageSyncStore>(provider.GetRequiredService<IGeoPackageSyncStore>());
+            var runner = provider.GetRequiredService<MobileOfflineSyncRunner>();
+            Assert.IsType<NativeSdkOfflineSyncRunner>(runner);
+        }
+        finally
+        {
+            if (File.Exists(databasePath))
+            {
+                File.Delete(databasePath);
+            }
+        }
+    }
+
+    private sealed class StubConnectivityStateProvider(bool isOnline) : IConnectivityStateProvider
+    {
+        public bool IsOnline => isOnline;
+    }
+
+    private sealed class DecoratedGeoPackageSyncStore(GeoPackageSyncStore inner) : IGeoPackageSyncStore
+    {
+        public Task InitializeAsync(CancellationToken ct = default) => inner.InitializeAsync(ct);
+        public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => inner.EnqueueAsync(operation, ct);
+        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => inner.GetPendingAsync(maxCount, ct);
+        public Task<int> CountPendingAsync(CancellationToken ct = default) => inner.CountPendingAsync(ct);
+        public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => inner.MarkSucceededAsync(operationId, ct);
+        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => inner.MarkPendingAsync(operationId, ct);
+        public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => inner.MarkFailedAsync(operationId, failureReason, retryable, ct);
+        public Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default) => inner.SetSyncCursorAsync(cursorKey, cursorValue, ct);
+        public Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default) => inner.GetSyncCursorAsync(cursorKey, ct);
+        public Task UpsertMapAreaAsync(MapAreaPackage mapArea, CancellationToken ct = default) => inner.UpsertMapAreaAsync(mapArea, ct);
+        public Task<IReadOnlyList<MapAreaPackage>> ListMapAreasAsync(CancellationToken ct = default) => inner.ListMapAreasAsync(ct);
+        public Task UpsertScenePackageAsync(ScenePackageRecord scenePackage, CancellationToken ct = default) => inner.UpsertScenePackageAsync(scenePackage, ct);
+        public Task<IReadOnlyList<ScenePackageRecord>> ListScenePackagesAsync(CancellationToken ct = default) => inner.ListScenePackagesAsync(ct);
+        public Task DeleteScenePackageAsync(string packageId, CancellationToken ct = default) => inner.DeleteScenePackageAsync(packageId, ct);
+        public Task UpsertFeatureAsync(string layerKey, string featureJson, CancellationToken ct = default) => inner.UpsertFeatureAsync(layerKey, featureJson, ct);
+        public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default) => inner.DeleteFeatureAsync(layerKey, objectId, ct);
+        public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default) => inner.GetFeaturesAsync(layerKey, ct);
+    }
+
     private static OfflinePackageManifest CreateNativeGrpcManifest()
         => new()
         {

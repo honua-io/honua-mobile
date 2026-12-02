@@ -103,4 +103,46 @@ public sealed class MobileExceptionRedactorTests
         Assert.Contains("Kai", redacted["formPayload"]);
         Assert.Equal(MobileExceptionRedactor.RedactedValue, redacted["apiKey"]);
     }
+
+    [Fact]
+    public void RedactText_RemovesJsonQuotedSecretsBareJwtsAndCookieHeaders()
+    {
+        var jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTQyIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        var text = $$"""
+            {"access_token":"json-access-secret","refresh_token": "json-refresh-secret","api_key":"json-api-secret","password":"json-pw-secret","Authorization":"Bearer json-bearer-secret","safe":"ok"}
+            Cookie: honua_session=cookie-secret-value; csrf=csrf-token-value
+            Set-Cookie: sid=set-cookie-secret; Path=/; HttpOnly
+            raw token: {{jwt}}
+            """;
+
+        var redacted = MobileExceptionRedactor.RedactText(text, new MobileExceptionReportingOptions());
+
+        Assert.NotNull(redacted);
+        Assert.DoesNotContain("json-access-secret", redacted);
+        Assert.DoesNotContain("json-refresh-secret", redacted);
+        Assert.DoesNotContain("json-api-secret", redacted);
+        Assert.DoesNotContain("json-pw-secret", redacted);
+        Assert.DoesNotContain("json-bearer-secret", redacted);
+        Assert.DoesNotContain("cookie-secret-value", redacted);
+        Assert.DoesNotContain("csrf-token-value", redacted);
+        Assert.DoesNotContain("set-cookie-secret", redacted);
+        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", redacted);
+        Assert.DoesNotContain("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", redacted);
+        Assert.Contains("\"safe\":\"ok\"", redacted);
+    }
+
+    [Fact]
+    public void RedactProperties_RedactsCookieKeys()
+    {
+        var properties = new Dictionary<string, object?>
+        {
+            ["Cookie"] = "session=secret-cookie",
+            ["Set-Cookie"] = "sid=secret-set-cookie; HttpOnly",
+        };
+
+        var redacted = MobileExceptionRedactor.RedactProperties(properties, new MobileExceptionReportingOptions());
+
+        Assert.Equal(MobileExceptionRedactor.RedactedValue, redacted["Cookie"]);
+        Assert.Equal(MobileExceptionRedactor.RedactedValue, redacted["Set-Cookie"]);
+    }
 }

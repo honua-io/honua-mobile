@@ -64,6 +64,14 @@ public sealed class HonuaAuthHttpMessageHandlerOptions
     /// Clock used to check bearer token expiration. Defaults to <see cref="TimeProvider.System"/>.
     /// </summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// Optional Honua origins (scheme, host, and port) that may receive credentials. When non-empty, the
+    /// handler attaches <c>Authorization</c>/<c>X-API-Key</c> only to requests whose origin matches one of
+    /// these URIs; requests to any other origin (third-party tile hosts, CDNs, presigned storage URLs) are
+    /// forwarded without credentials. When empty (default), credentials are attached to every request.
+    /// </summary>
+    public IReadOnlyList<Uri> CredentialOrigins { get; init; } = [];
 }
 
 /// <summary>
@@ -128,6 +136,13 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
+        // Never attach Honua credentials to a foreign origin.
+        if (_options.CredentialOrigins.Count > 0 &&
+            !IsCredentialOrigin(ResolveAbsoluteRequestUri(request), _options.CredentialOrigins))
+        {
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
         var providerToken = _options.AuthTokenProvider is null
             ? null
             : await _options.AuthTokenProvider.GetTokenAsync(cancellationToken).ConfigureAwait(false);
@@ -145,6 +160,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             }
 
             EnsureSecureTransport(request);
+            request.Headers.Remove(ApiKeyHeader);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", providerToken.AccessToken);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -170,6 +186,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             {
                 Interlocked.Exchange(ref _hasObservedBearerSession, 1);
                 EnsureSecureTransport(request);
+                request.Headers.Remove(ApiKeyHeader);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dynamicToken);
                 return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
@@ -184,6 +201,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         if (!sessionLapsed && !string.IsNullOrWhiteSpace(_options.BearerToken))
         {
             EnsureSecureTransport(request);
+            request.Headers.Remove(ApiKeyHeader);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.BearerToken);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -201,6 +219,36 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         }
 
         return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Determines whether <paramref name="target"/> has the same scheme, host, and port as one of
+    /// <paramref name="origins"/>.
+    /// </summary>
+    /// <param name="target">Absolute request URI.</param>
+    /// <param name="origins">Allowed origins.</param>
+    /// <returns><see langword="true"/> when the origin matches.</returns>
+    public static bool IsCredentialOrigin(Uri target, IEnumerable<Uri> origins)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(origins);
+        if (!target.IsAbsoluteUri)
+        {
+            return false;
+        }
+
+        foreach (var origin in origins)
+        {
+            if (origin is { IsAbsoluteUri: true } &&
+                string.Equals(origin.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(origin.IdnHost, target.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                origin.Port == target.Port)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void EnsureSecureTransport(HttpRequestMessage request)

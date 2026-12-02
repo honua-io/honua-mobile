@@ -658,7 +658,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryAsync_WithApiKeyAndBearerToken_SendsBothHeaders()
+    public async Task QueryAsync_WithApiKeyAndBearerToken_PrefersBearerAndNeverSendsBothHeaders()
     {
         string? capturedApiKey = null;
         string? capturedAuthHeader = null;
@@ -688,8 +688,54 @@ public sealed class HonuaMobileClientHttpTests
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         });
 
-        Assert.Equal("api-key-789", capturedApiKey);
+        Assert.Null(capturedApiKey);
         Assert.Equal("Bearer bearer-token-xyz", capturedAuthHeader);
+    }
+
+    [Fact]
+    public async Task QueryAsync_WhenFeatureServerFails_PreservesInnerException()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                Content = new StringContent("""{"error":{"code":500,"message":"boom"}}""", Encoding.UTF8, "application/json"),
+            }));
+
+        using var client = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            PreferGrpcForFeatureQueries = false,
+        });
+
+        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.QueryAsync(new FeatureQueryRequest
+        {
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+        }));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, ex.StatusCode);
+        Assert.NotNull(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task SendJsonAsync_AfterDispose_ThrowsObjectDisposedForClientNotCts()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            }));
+
+        var client = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            PreferGrpcForFeatureQueries = false,
+        });
+        client.Dispose();
+
+        var ex = await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => client.SendJsonAsync(HttpMethod.Get, "/collections", null, null, CancellationToken.None));
+
+        Assert.Contains(nameof(HonuaMobileClient), ex.ObjectName, StringComparison.Ordinal);
     }
 
     private static HonuaMobileClient CreateClient(

@@ -140,7 +140,8 @@ public sealed class OfflineAssignedWork
                 {
                     await UpdateAsync(state => state with
                     {
-                        Tasks = [], AssetSummaries = new Dictionary<Guid, AssignedAssetSummary>(),
+                        Tasks = [],
+                        AssetSummaries = new Dictionary<Guid, AssignedAssetSummary>(),
                         TaskRevision = state.TaskRevision + 1
                     }, CancellationToken.None).ConfigureAwait(false);
                     throw;
@@ -177,7 +178,9 @@ public sealed class OfflineAssignedWork
                     ? null
                     : state with
                     {
-                        Tasks = tasks.Values.ToArray(), AssetSummaries = summaries, TaskRevision = revision + 1
+                        Tasks = tasks.Values.ToArray(),
+                        AssetSummaries = summaries,
+                        TaskRevision = revision + 1
                     }, deniedAssets.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false))
                 return;
 
@@ -282,8 +285,12 @@ public sealed class OfflineAssignedWork
             {
                 var original = existing with
                 {
-                    Status = AssignedCommandStatus.Pending, Receipt = null, HttpStatus = null,
-                    CurrentVersion = null, Reason = null, StagedAttachmentIds = []
+                    Status = AssignedCommandStatus.Pending,
+                    Receipt = null,
+                    HttpStatus = null,
+                    CurrentVersion = null,
+                    Reason = null,
+                    StagedAttachmentIds = []
                 };
                 if (Serialize(original) != Serialize(command))
                     throw new InvalidOperationException("The command ID is already bound to a different request.");
@@ -357,13 +364,17 @@ public sealed class OfflineAssignedWork
             {
                 outcome = command with
                 {
-                    Status = AssignedCommandStatus.Conflict, HttpStatus = 409,
-                    CurrentVersion = ex.CurrentVersion, Reason = ex.Message
+                    Status = AssignedCommandStatus.Conflict,
+                    HttpStatus = 409,
+                    CurrentVersion = ex.CurrentVersion,
+                    Reason = ex.Message
                 };
             }
             catch (WorkTaskApiException ex) when (ex.InnerException is HttpRequestException
-                { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict
-                    or HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity })
+            {
+                StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict
+                    or HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity
+            })
             {
                 outcome = command with { Status = AssignedCommandStatus.Rejected, HttpStatus = ex.HttpStatus };
             }

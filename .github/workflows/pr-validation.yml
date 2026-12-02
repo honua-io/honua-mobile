@@ -216,6 +216,7 @@ jobs:
           ANDROID_FILES=$(echo "$CHANGED_FILES" | grep -i android || true)
           IOS_FILES=$(echo "$CHANGED_FILES" | grep -i ios || true)
           MAUI_FILES=$(echo "$CHANGED_FILES" | grep -i maui || true)
+          OFFLINE_TASKS_FILES=$(echo "$CHANGED_FILES" | grep -E '^(src/Honua\.Mobile\.Offline\.Tasks/|tests/Honua\.Mobile\.Offline\.Tasks\.Tests/)' || true)
           PROTO_FILES=$(echo "$CHANGED_FILES" | grep -E '\.proto$' || true)
 
           if [ -n "$ANDROID_FILES" ]; then
@@ -230,6 +231,10 @@ jobs:
 
           if [ -n "$MAUI_FILES" ]; then
             echo "📱 MAUI files changed: $MAUI_FILES"
+          fi
+
+          if [ -n "$OFFLINE_TASKS_FILES" ]; then
+            echo "📦 Offline tasks files changed: $OFFLINE_TASKS_FILES"
           fi
 
           if [ -n "$PROTO_FILES" ]; then

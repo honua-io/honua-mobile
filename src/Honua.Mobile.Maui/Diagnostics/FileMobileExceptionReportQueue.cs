@@ -33,8 +33,19 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
         Directory.CreateDirectory(directory);
 
         var path = Path.Combine(directory, $"{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{report.Id}.json");
+        var tempPath = Path.Combine(directory, $".{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{report.Id}-{Guid.NewGuid():N}.tmp");
         var json = JsonSerializer.Serialize(report, HonuaMobileMauiDiagnosticsJsonContext.Default.MobileExceptionReport);
-        await File.WriteAllTextAsync(path, json, cancellationToken);
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
+            File.Move(tempPath, path, overwrite: true);
+        }
+        catch
+        {
+            DeleteFile(tempPath);
+            throw;
+        }
+
         TrimQueue(directory);
     }
 
@@ -54,7 +65,7 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
             MobileExceptionReport? report = null;
             try
             {
-                var json = await File.ReadAllTextAsync(path, cancellationToken);
+                var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
                 report = JsonSerializer.Deserialize(json, HonuaMobileMauiDiagnosticsJsonContext.Default.MobileExceptionReport);
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)

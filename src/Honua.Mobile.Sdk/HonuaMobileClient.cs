@@ -36,8 +36,10 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly ProductInfoHeaderValue _userAgent;
     private readonly bool _canUseGrpcEndpoint;
     private readonly Lazy<GrpcClientHolder> _grpcClient;
+    private readonly object _disposeSync = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
     private int _disposed;
+    private int _hasObservedBearerSession;
 
     /// <summary>
     /// Initializes a new <see cref="HonuaMobileClient"/> with the supplied HTTP client and options.
@@ -115,11 +117,34 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             BearerToken = _options.BearerToken,
             FallbackApiKey = _options.ApiKey,
             AllowInsecureTransportForDevelopment = _options.AllowInsecureTransportForDevelopment,
+            TimeProvider = _options.TimeProvider,
+            CredentialOrigins = GetHonuaOrigins(_options),
         };
 
         var primary = innerHandler ?? HonuaCertificatePinning.CreatePinnedHttpClientHandler(_options.CertificatePins);
         return new HonuaAuthHttpMessageHandler(handlerOptions, primary);
     }
+
+    /// <summary>
+    /// Returns the Honua origins (REST base URI and optional gRPC endpoint) that may receive mobile
+    /// credentials and SPKI certificate pin enforcement.
+    /// </summary>
+    /// <param name="options">Client options.</param>
+    /// <returns>The distinct Honua origins.</returns>
+    public static IReadOnlyList<Uri> GetHonuaOrigins(HonuaMobileClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.GrpcEndpoint is null || options.GrpcEndpoint == options.BaseUri
+            ? [options.BaseUri]
+            : [options.BaseUri, options.GrpcEndpoint];
+    }
+
+    /// <summary>
+    /// Resets the client's observed bearer-session latch after an intentional sign-out so a
+    /// configured static credential may be used again when appropriate.
+    /// </summary>
+    public void ResetObservedSession()
+        => Interlocked.Exchange(ref _hasObservedBearerSession, 0);
 
     /// <inheritdoc />
     public void Dispose()
@@ -129,8 +154,13 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             return;
         }
 
+        // Cancel outside _disposeSync so registered callbacks cannot deadlock, then acquire
+        // _disposeSync before disposing so concurrent request setup cannot observe a disposed CTS.
         _disposeCancellation.Cancel();
-        _disposeCancellation.Dispose();
+        lock (_disposeSync)
+        {
+            _disposeCancellation.Dispose();
+        }
 
         if (_grpcClient.IsValueCreated)
         {
@@ -170,13 +200,33 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         => new(
             ex.StatusCode,
             $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            ex.ResponseBody);
+            ex.ResponseBody,
+            ex);
 
     private static HonuaMobileApiException ToMobileApiException(string provider, HonuaOgcFeaturesException ex)
         => new(
             ex.StatusCode,
             $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            ex.ResponseBody);
+            ex.ResponseBody,
+            ex);
+
+    private CancellationTokenSource CreateLinkedDisposeCancellation(CancellationToken ct)
+    {
+        lock (_disposeSync)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCancellation.Token);
+        }
+    }
+
+    private CancellationTokenSource CreateLinkedDisposeCancellation(CancellationToken ct1, CancellationToken ct2)
+    {
+        lock (_disposeSync)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return CancellationTokenSource.CreateLinkedTokenSource(ct1, ct2, _disposeCancellation.Token);
+        }
+    }
 
     private CancellationTokenSource CreateStreamingRequestDeadline(CancellationToken ct)
     {
@@ -189,7 +239,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             timeout = transportTimeout;
         }
 
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCancellation.Token);
+        var deadline = CreateLinkedDisposeCancellation(ct);
         deadline.CancelAfter(timeout);
         return deadline;
     }

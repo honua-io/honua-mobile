@@ -107,4 +107,9 @@ public sealed class HonuaMobileClientOptions
     /// Base REST path for Honua scene metadata discovery endpoints.
     /// </summary>
     public string SceneApiPath { get; init; } = "/api/scenes";
+
+    /// <summary>
+    /// Clock used to check bearer token expiration. Defaults to <see cref="TimeProvider.System"/>.
+    /// </summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }

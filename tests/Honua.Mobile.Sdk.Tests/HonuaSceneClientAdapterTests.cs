@@ -292,7 +292,7 @@ public sealed class HonuaSceneClientAdapterTests
 
         await client.Scenes.ResolveSceneAsync("downtown-honolulu");
 
-        Assert.Equal("scene-api-key", apiKey);
+        Assert.Null(apiKey);
         Assert.Equal("Bearer scene-bearer-token", authorization);
     }
 

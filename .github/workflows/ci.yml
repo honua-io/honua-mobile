@@ -174,6 +174,7 @@ jobs:
         run: |
           dotnet restore src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj
           dotnet restore src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj
+          dotnet restore src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj
           dotnet restore src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj
           dotnet restore src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj
           dotnet restore tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj
@@ -187,6 +188,9 @@ jobs:
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           dotnet build src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj \
+            --no-restore --configuration Release /p:TreatWarningsAsErrors=true
+
+          dotnet build src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj \
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           dotnet build src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj \
@@ -207,6 +211,10 @@ jobs:
           dotnet format src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
           dotnet format src/Honua.Mobile.Offline/Honua.Mobile.Offline.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
           dotnet format src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
@@ -255,6 +263,7 @@ jobs:
         run: |
           dotnet restore tests/Honua.Mobile.Sdk.Tests/Honua.Mobile.Sdk.Tests.csproj
           dotnet restore tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj
+          dotnet restore tests/Honua.Mobile.Offline.Tasks.Tests/Honua.Mobile.Offline.Tasks.Tests.csproj
           dotnet restore tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
@@ -269,6 +278,8 @@ jobs:
           dotnet build tests/Honua.Mobile.Sdk.Tests/Honua.Mobile.Sdk.Tests.csproj \
             --no-restore --configuration Release
           dotnet build tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj \
+            --no-restore --configuration Release
+          dotnet build tests/Honua.Mobile.Offline.Tasks.Tests/Honua.Mobile.Offline.Tasks.Tests.csproj \
             --no-restore --configuration Release
           dotnet build tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
             --no-restore --configuration Release
@@ -293,6 +304,15 @@ jobs:
           dotnet test tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj \
             --no-build --no-restore --configuration Release \
             --logger "trx;LogFileName=offline-tests.trx" \
+            --logger "console;verbosity=minimal" \
+            --results-directory ./TestResults \
+            --collect:"XPlat Code Coverage"
+
+      - name: Run Offline Tasks Tests
+        run: |
+          dotnet test tests/Honua.Mobile.Offline.Tasks.Tests/Honua.Mobile.Offline.Tasks.Tests.csproj \
+            --no-build --no-restore --configuration Release \
+            --logger "trx;LogFileName=offline-tasks-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
             --collect:"XPlat Code Coverage"

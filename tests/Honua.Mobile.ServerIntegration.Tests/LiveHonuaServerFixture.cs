@@ -331,7 +331,7 @@ public sealed record LiveHonuaServerOptions
 
     public string ApiKey { get; init; } = LiveHonuaServerFixture.DefaultAdminPassword;
 
-    public string BearerToken { get; init; } = "live-image-test-bearer-token";
+    public string? BearerToken { get; init; }
 
     public string OAuthRefreshPath { get; init; } = "/oauth/token";
 
@@ -367,7 +367,7 @@ public sealed record LiveHonuaServerOptions
             SceneId = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_SCENE_ID", "downtown-honolulu"),
             GrpcEndpoint = TryUri(readVariable("HONUA_MOBILE_LIVE_SERVER_GRPC_URL")),
             ApiKey = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_API_KEY", LiveHonuaServerFixture.DefaultAdminPassword),
-            BearerToken = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_BEARER_TOKEN", "live-image-test-bearer-token"),
+            BearerToken = EmptyToNull(readVariable("HONUA_MOBILE_LIVE_SERVER_BEARER_TOKEN")),
             OAuthRefreshPath = ReadPath(readVariable, "HONUA_MOBILE_LIVE_SERVER_OAUTH_REFRESH_PATH", "/oauth/token"),
             ExceptionUploadPath = ReadPath(readVariable, "HONUA_MOBILE_LIVE_SERVER_EXCEPTION_UPLOAD_PATH", "/api/mobile/exceptions"),
             SceneAssetBaseUri = TryUri(readVariable("HONUA_MOBILE_LIVE_SERVER_SCENE_ASSET_BASE_URL")),

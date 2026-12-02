@@ -921,6 +921,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             {
                 RefreshEndpoint = _server.Uri(_server.Options.OAuthRefreshPath),
                 RefreshSkew = TimeSpan.FromMinutes(2),
+                AllowDevelopmentLoopbackHttp = _server.BaseUri.Scheme == Uri.UriSchemeHttp,
             });
 
         var token = await provider.GetTokenAsync();
@@ -1033,9 +1034,15 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     {
         http.BaseAddress = _server.BaseUri;
         http.Timeout = TimeSpan.FromSeconds(30);
-        http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", _server.Options.ApiKey);
-        http.DefaultRequestHeaders.Authorization =
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _server.Options.BearerToken);
+        if (!string.IsNullOrWhiteSpace(_server.Options.BearerToken))
+        {
+            http.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _server.Options.BearerToken);
+        }
+        else if (!string.IsNullOrWhiteSpace(_server.Options.ApiKey))
+        {
+            http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", _server.Options.ApiKey);
+        }
     }
 
     private HttpClient CreateUnauthenticatedHttpClient()

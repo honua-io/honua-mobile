@@ -95,54 +95,54 @@ public sealed partial class HonuaMobileClient
             EnsureSecureTransport(address);
         }
 
+        var hasDynamicProvider = _authTokenProvider is not null || _options.AccessTokenProvider is not null;
+        if (hasDynamicProvider)
+        {
+            return new HonuaGrpcClientOptions
+            {
+                BaseAddress = address,
+                ApiKeyProvider = BuildGrpcApiKeyProvider(),
+                BearerTokenProvider = BuildGrpcBearerTokenProvider(),
+                Timeout = _options.Timeout,
+            };
+        }
+
+        // Single-credential rule for static options: prefer BearerToken over ApiKey so both are never sent.
+        var hasStaticBearer = !string.IsNullOrWhiteSpace(_options.BearerToken);
         return new HonuaGrpcClientOptions
         {
             BaseAddress = address,
-            ApiKey = _options.ApiKey,
-            ApiKeyProvider = BuildGrpcApiKeyProvider(),
-            BearerToken = _options.BearerToken,
-            BearerTokenProvider = BuildGrpcBearerTokenProvider(),
+            ApiKey = hasStaticBearer ? null : _options.ApiKey,
+            BearerToken = hasStaticBearer ? _options.BearerToken : null,
             Timeout = _options.Timeout,
         };
     }
 
     private Func<CancellationToken, Task<string?>>? BuildGrpcApiKeyProvider()
     {
-        if (_authTokenProvider is null)
+        if (_authTokenProvider is null && string.IsNullOrWhiteSpace(_options.ApiKey))
         {
             return null;
         }
 
         return async ct =>
         {
-            var token = await _authTokenProvider.GetTokenAsync(ct).ConfigureAwait(false);
-            return token is { Scheme: HonuaAuthScheme.ApiKey }
-                ? token.AccessToken
-                : _options.ApiKey;
+            var credential = await ResolveAuthCredentialAsync(ct).ConfigureAwait(false);
+            return credential is { Scheme: HonuaAuthScheme.ApiKey }
+                ? credential.Value
+                : null;
         };
     }
 
-    private Func<CancellationToken, Task<string?>>? BuildGrpcBearerTokenProvider()
+    private Func<CancellationToken, Task<string?>> BuildGrpcBearerTokenProvider()
     {
-        if (_authTokenProvider is not null)
+        return async ct =>
         {
-            return async ct =>
-            {
-                var token = await _authTokenProvider.GetTokenAsync(ct).ConfigureAwait(false);
-                if (token is { Scheme: HonuaAuthScheme.Bearer })
-                {
-                    return token.AccessToken;
-                }
-
-                return token is null
-                    ? await ResolveBearerTokenAsync(ct).ConfigureAwait(false)
-                    : _options.BearerToken;
-            };
-        }
-
-        return _options.AccessTokenProvider is null
-            ? null
-            : async ct => await _options.AccessTokenProvider(ct).ConfigureAwait(false) ?? _options.BearerToken;
+            var credential = await ResolveAuthCredentialAsync(ct).ConfigureAwait(false);
+            return credential is { Scheme: HonuaAuthScheme.Bearer }
+                ? credential.Value
+                : null;
+        };
     }
 
     private bool HasConfiguredGrpcAuthentication =>
