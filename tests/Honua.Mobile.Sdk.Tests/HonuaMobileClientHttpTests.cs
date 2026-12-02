@@ -441,7 +441,7 @@ public sealed class HonuaMobileClientHttpTests
             };
         });
 
-        var client = CreateClient(handler);
+        using var client = CreateClient(handler, maxResponseContentBufferSize: 8);
         using var result = await client.PatchOgcItemAsync(new OgcPatchItemRequest
         {
             CollectionId = "buildings",
@@ -481,7 +481,7 @@ public sealed class HonuaMobileClientHttpTests
         {
             Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),
         }));
-        var client = CreateClient(handler);
+        using var client = CreateClient(handler, maxResponseContentBufferSize: 8);
 
         var error = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.PatchOgcItemAsync(new OgcPatchItemRequest
         {
@@ -692,7 +692,8 @@ public sealed class HonuaMobileClientHttpTests
         Assert.Equal("Bearer bearer-token-xyz", capturedAuthHeader);
     }
 
-    private static HonuaMobileClient CreateClient(HttpMessageHandler handler, HonuaMobileClientOptions? options = null)
+    private static HonuaMobileClient CreateClient(
+        HttpMessageHandler handler, HonuaMobileClientOptions? options = null, long maxResponseContentBufferSize = int.MaxValue)
     {
         options ??= new HonuaMobileClientOptions
         {
@@ -705,6 +706,7 @@ public sealed class HonuaMobileClientHttpTests
             new HttpClient(handler)
             {
                 BaseAddress = options.BaseUri,
+                MaxResponseContentBufferSize = maxResponseContentBufferSize,
             },
             options);
     }

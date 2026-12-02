@@ -51,8 +51,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             Source = FeatureSource(),
             ObjectIds = [6891001, 6891002, 6891003],
-            OutFields = ["objectid", "globalid", "status", "notes"],
-            ReturnGeometry = false,
+            Fields = ["objectid", "globalid", "status", "notes"],
+            IncludeGeometry = false,
         };
         var before = await client.QueryAsync(anchors);
         Assert.Equal(3, before.Features.Count);
@@ -107,8 +107,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             Source = FeatureSource(),
             ObjectIds = [Assert.Single(add.AddResults).ObjectId!.Value],
-            OutFields = ["objectid"],
-            ReturnGeometry = false,
+            Fields = ["objectid"],
+            IncludeGeometry = false,
         });
         Assert.Empty(readback.Features);
     }
@@ -450,8 +450,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 {
                     Source = FeatureSource(),
                     Filter = "1=1",
-                    OutFields = ["*"],
-                    ReturnGeometry = true,
+                    Fields = ["*"],
+                    IncludeGeometry = true,
                     Limit = 1,
                 }))
                 {
@@ -550,16 +550,21 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             });
             Assert.Equal(JsonValueKind.Object, replaced.RootElement.ValueKind);
 
+            var patchedNote = $"patched {Guid.NewGuid():N}";
             using var patched = await client.PatchOgcItemAsync(new OgcPatchItemRequest
             {
                 CollectionId = _server.Options.OgcCollectionId,
                 FeatureId = createdId,
                 Patch = JsonSerializer.SerializeToElement(new
                 {
-                    properties = new { notes = $"patched {Guid.NewGuid():N}" },
+                    properties = new { notes = patchedNote },
                 }, JsonOptions),
             });
             Assert.Equal(JsonValueKind.Object, patched.RootElement.ValueKind);
+            using var readbackClient = CreateHttpClient();
+            var itemPath = $"/ogc/features/collections/{Uri.EscapeDataString(_server.Options.OgcCollectionId)}/items/{Uri.EscapeDataString(createdId)}";
+            using var stored = JsonDocument.Parse(await readbackClient.GetStringAsync(itemPath));
+            Assert.Equal(patchedNote, stored.RootElement.GetProperty("properties").GetProperty("notes").GetString());
 
             var sdkEdit = await client.ApplyEditsAsync(new FeatureEditRequest
             {
@@ -634,6 +639,19 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 ObjectId = objectId.Value,
             });
             Assert.Contains(listed, attachment => attachment.AttachmentId == attachmentId);
+
+            using var compatibilityHandler = new MissingFeatureAttachmentListHandler(objectId.Value);
+            using var http = new HttpClient(compatibilityHandler);
+            using var compatibilityClient = new HonuaMobileClient(http, CreateClientOptions(false, true));
+            var fallback = await compatibilityClient.ListAttachmentsAsync(new FeatureAttachmentListRequest
+            {
+                Source = source,
+                ObjectId = objectId.Value,
+            });
+            Assert.Equal(1, compatibilityHandler.MissingResponses);
+            var fromLayer = Assert.Single(fallback, attachment => attachment.AttachmentId == attachmentId);
+            Assert.Equal(objectId.Value, fromLayer.ParentObjectId);
+            Assert.Equal("live-attachment.txt", fromLayer.Name);
 
             var downloaded = await client.DownloadAttachmentAsync(new FeatureAttachmentDownloadRequest
             {
@@ -1001,6 +1019,23 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
             SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
         };
+
+    private sealed class MissingFeatureAttachmentListHandler(long objectId) : DelegatingHandler(new HttpClientHandler())
+    {
+        public int MissingResponses { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith(
+                $"/{objectId.ToString(CultureInfo.InvariantCulture)}/attachments", StringComparison.Ordinal))
+            {
+                MissingResponses++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
 
     private GeoPackageSyncStore CreateStore()
         => new(new GeoPackageSyncStoreOptions

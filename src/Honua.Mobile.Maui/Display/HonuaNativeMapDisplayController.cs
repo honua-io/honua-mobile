@@ -74,8 +74,8 @@ public sealed class HonuaNativeMapDisplayController
             Source = layer.Source.ToFeatureSource(),
             Filter = layer.Filter,
             FilterLanguage = layer.FilterLanguage,
-            OutFields = layer.OutFields.ToArray(),
-            ReturnGeometry = true,
+            Fields = layer.OutFields.ToArray(),
+            IncludeGeometry = true,
             Bbox = view.Extent,
             OutputCrs = view.DisplayCrs,
         };

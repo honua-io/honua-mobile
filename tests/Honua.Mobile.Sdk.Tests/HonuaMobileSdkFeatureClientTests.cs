@@ -43,8 +43,8 @@ public sealed class HonuaMobileSdkFeatureClientTests
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
             Filter = "status = 'open'",
             ObjectIds = [1, 2],
-            OutFields = ["objectid", "name"],
-            ReturnGeometry = false,
+            Fields = ["objectid", "name"],
+            IncludeGeometry = false,
             Offset = 10,
             Limit = 20,
             OrderBy = "name ASC",
@@ -368,17 +368,20 @@ public sealed class HonuaMobileSdkFeatureClientTests
         Assert.Equal(7, deleteResult.AttachmentId);
     }
 
-    [Fact]
-    public async Task ListAttachmentsAsync_OnFeatureNotFound_QueriesLayerOnceWithSameCredentials()
+    [Theory]
+    [InlineData("")]
+    [InlineData("/tenant/mobile")]
+    public async Task ListAttachmentsAsync_OnFeatureNotFound_QueriesLayerOnceWithSameCredentials(string basePath)
     {
         const string layerPath = "/rest/services/Utilities/Assets/FeatureServer/0";
         var requestedPaths = new List<string>();
+        var featurePath = basePath + layerPath + "/42/attachments";
         var handler = new StubHttpMessageHandler((request, _) =>
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal("Bearer attachment-session", request.Headers.Authorization?.ToString());
             requestedPaths.Add(request.RequestUri!.AbsolutePath);
-            if (request.RequestUri.AbsolutePath == layerPath + "/42/attachments")
+            if (request.RequestUri.AbsolutePath == featurePath)
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
@@ -405,10 +408,17 @@ public sealed class HonuaMobileSdkFeatureClientTests
             });
         });
 
-        IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler, bearerToken: "attachment-session");
+        using var http = new HttpClient(handler) { MaxResponseContentBufferSize = 64 };
+        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test" + basePath),
+            BearerToken = "attachment-session",
+            PreferGrpcForFeatureQueries = false,
+        });
+        IHonuaFeatureAttachmentClient attachments = new HonuaMobileSdkFeatureClient(mobile);
         var listed = await attachments.ListAttachmentsAsync(AttachmentListRequest());
 
-        Assert.Equal([layerPath + "/42/attachments", layerPath + "/queryAttachments"], requestedPaths);
+        Assert.Equal([featurePath, layerPath + "/queryAttachments"], requestedPaths);
         var attachment = Assert.Single(listed);
         Assert.Equal(42, attachment.ParentObjectId);
         Assert.Equal(7, attachment.AttachmentId);
@@ -501,6 +511,95 @@ public sealed class HonuaMobileSdkFeatureClientTests
         Assert.Equal(cancelOnRequest, requests);
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.OK, false)]
+    [InlineData(false, HttpStatusCode.NotFound, true)]
+    [InlineData(true, HttpStatusCode.OK, true)]
+    [InlineData(true, HttpStatusCode.Forbidden, false)]
+    public async Task ListAttachmentsAsync_StalledResponseBodyHonorsRequestTimeout(
+        bool useFallback, HttpStatusCode stalledStatus, bool useTransportTimeout)
+    {
+        var body = new System.IO.Pipelines.Pipe();
+        var requests = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            requests++;
+            if (useFallback && requests == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(stalledStatus)
+            {
+                Content = new StreamContent(body.Reader.AsStream()),
+            });
+        });
+        var shortTimeout = TimeSpan.FromMilliseconds(250);
+        using var http = new HttpClient(handler)
+        {
+            Timeout = useTransportTimeout ? shortTimeout : Timeout.InfiniteTimeSpan,
+        };
+        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            PreferGrpcForFeatureQueries = false,
+            Timeout = useTransportTimeout ? Timeout.InfiniteTimeSpan : shortTimeout,
+        });
+
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                mobile.ListAttachmentsAsync(AttachmentListRequest()).WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(useFallback ? 2 : 1, requests);
+        }
+        finally
+        {
+            await body.Writer.CompleteAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ListAttachmentsAsync_DisposeCancelsBodyAfterHeaders(bool useFallback)
+    {
+        var body = new System.IO.Pipelines.Pipe();
+        var requests = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            requests++;
+            if (useFallback && requests == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(body.Reader.AsStream()),
+            });
+        });
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            PreferGrpcForFeatureQueries = false,
+            Timeout = Timeout.InfiniteTimeSpan,
+        });
+
+        try
+        {
+            var pending = mobile.ListAttachmentsAsync(AttachmentListRequest());
+            Assert.Equal(useFallback ? 2 : 1, requests);
+            Assert.False(pending.IsCompleted);
+            mobile.Dispose();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            await body.Writer.CompleteAsync();
+        }
+    }
+
     private static FeatureAttachmentListRequest AttachmentListRequest() => new()
     {
         Source = new FeatureSource { ServiceId = "Utilities/Assets", LayerId = 0 },
@@ -531,11 +630,12 @@ public sealed class HonuaMobileSdkFeatureClientTests
             }));
     }
 
-    private static HonuaMobileSdkFeatureClient CreateAdapter(HttpMessageHandler handler, string? bearerToken = null)
+    private static HonuaMobileSdkFeatureClient CreateAdapter(
+        HttpMessageHandler handler, string? bearerToken = null, string basePath = "")
     {
         var options = new HonuaMobileClientOptions
         {
-            BaseUri = new Uri("https://api.honua.test"),
+            BaseUri = new Uri("https://api.honua.test" + basePath),
             BearerToken = bearerToken,
             PreferGrpcForFeatureQueries = false,
             PreferGrpcForFeatureEdits = false,
