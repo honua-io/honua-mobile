@@ -25,6 +25,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly HttpClient _sdkHttp;
+    private readonly HttpClient _streamingSdkHttp;
     private readonly HonuaFeatureServerClient _featureServerClient;
     private readonly HonuaOgcFeaturesClient _ogcFeaturesClient;
     private readonly HonuaSceneClient _sceneClient;
@@ -35,6 +36,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly ProductInfoHeaderValue _userAgent;
     private readonly bool _canUseGrpcEndpoint;
     private readonly Lazy<GrpcClientHolder> _grpcClient;
+    private readonly CancellationTokenSource _disposeCancellation = new();
     private int _disposed;
 
     /// <summary>
@@ -64,15 +66,8 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         _requestTimeout = options.Timeout;
         _userAgent = options.UserAgent;
 
-        _sdkHttp = new HttpClient(
-            new AuthenticatedSdkHttpMessageHandler(_http, ApplyHttpAuthenticationAsync),
-            disposeHandler: true)
-        {
-            BaseAddress = options.BaseUri,
-            Timeout = options.Timeout,
-        };
-        _sdkHttp.DefaultRequestHeaders.UserAgent.Clear();
-        _sdkHttp.DefaultRequestHeaders.UserAgent.Add(options.UserAgent);
+        _sdkHttp = CreateSdkHttpClient(HttpCompletionOption.ResponseContentRead);
+        _streamingSdkHttp = CreateSdkHttpClient(HttpCompletionOption.ResponseHeadersRead);
 
         _featureServerClient = new HonuaFeatureServerClient(_sdkHttp);
         _ogcFeaturesClient = new HonuaOgcFeaturesClient(_sdkHttp);
@@ -134,11 +129,15 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             return;
         }
 
+        _disposeCancellation.Cancel();
+        _disposeCancellation.Dispose();
+
         if (_grpcClient.IsValueCreated)
         {
             _grpcClient.Value.Dispose();
         }
 
+        _streamingSdkHttp.Dispose();
         _sdkHttp.Dispose();
     }
 
@@ -179,17 +178,47 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
             ex.ResponseBody);
 
+    private CancellationTokenSource CreateStreamingRequestDeadline(CancellationToken ct)
+    {
+        // HttpClient.Timeout ends at headers for streamed responses. Keep the shorter
+        // configured deadline active through the SDK's read of the response body.
+        var timeout = _requestTimeout;
+        var transportTimeout = _http.Timeout;
+        if (transportTimeout != Timeout.InfiniteTimeSpan && (timeout == Timeout.InfiniteTimeSpan || transportTimeout < timeout))
+        {
+            timeout = transportTimeout;
+        }
+
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCancellation.Token);
+        deadline.CancelAfter(timeout);
+        return deadline;
+    }
+
+    private HttpClient CreateSdkHttpClient(HttpCompletionOption completionOption)
+    {
+        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, ApplyHttpAuthenticationAsync, completionOption))
+        {
+            BaseAddress = _baseUri,
+            Timeout = _requestTimeout,
+        };
+        client.DefaultRequestHeaders.UserAgent.Add(_userAgent);
+        return client;
+    }
+
     private sealed class AuthenticatedSdkHttpMessageHandler : HttpMessageHandler
     {
         private readonly HttpClient _inner;
+        private readonly HttpCompletionOption _completionOption;
         private readonly Func<HttpRequestMessage, CancellationToken, ValueTask> _authenticate;
 
         public AuthenticatedSdkHttpMessageHandler(
             HttpClient inner,
-            Func<HttpRequestMessage, CancellationToken, ValueTask> authenticate)
+            Func<HttpRequestMessage, CancellationToken, ValueTask> authenticate,
+            HttpCompletionOption completionOption)
         {
             _inner = inner;
             _authenticate = authenticate;
+            _completionOption = completionOption;
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -198,7 +227,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             // uploads) are not buffered into a byte[] before being sent.
             using var forwarded = CloneRequestForForwarding(request);
             await _authenticate(forwarded, cancellationToken).ConfigureAwait(false);
-            return await _inner.SendAsync(forwarded, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            return await _inner.SendAsync(forwarded, _completionOption, cancellationToken).ConfigureAwait(false);
         }
 
         private static HttpRequestMessage CloneRequestForForwarding(HttpRequestMessage request)

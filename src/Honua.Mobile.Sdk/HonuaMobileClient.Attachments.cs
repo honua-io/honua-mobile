@@ -41,17 +41,20 @@ public sealed partial class HonuaMobileClient
         {
             try
             {
-                return await _featureServerClient.ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var featureClient = new HonuaFeatureServerClient(_streamingSdkHttp);
+                return await featureClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
             catch (HonuaFeatureServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
                 ct.ThrowIfCancellationRequested();
                 // The legacy layer query is rooted at the server origin even when the per-feature URL has a prefix.
-                var layerClient = new HonuaFeatureServerClient(_sdkHttp, new HonuaFeatureServerClientOptions
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var layerClient = new HonuaFeatureServerClient(_streamingSdkHttp, new HonuaFeatureServerClientOptions
                 {
                     RootAddress = new Uri(_baseUri, "/"),
                 });
-                return await layerClient.QueryAttachmentsAsync(request, ct).ConfigureAwait(false);
+                return await layerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
         }
         catch (HonuaFeatureServerException ex)
