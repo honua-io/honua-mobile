@@ -32,11 +32,13 @@ The reference `Honua.Mobile.App` and field collector template remain SDK example
 Distribution workflows target that reference app only. Historical UI sketches
 under `docs/design-handoff` describe the retired app.
 
-## Remaining M1 acceptance
+## M1 adoption and founder acceptance
 
-- Adopt one published offline store and sync engine in the native MAUI Field app
-  while preserving its tested form runtime. [Honua Field #173](https://github.com/honua-io/honua-field/issues/173)
-- Verify encrypted native storage, key lifecycle and recovery on both platforms.
+The native MAUI Field app adopted the published encrypted offline store and
+shared sync engine while retaining its form runtime. Installed Android and iOS
+builds recovered saved drafts and queued submissions. [Store migration](https://github.com/honua-io/honua-field/pull/201) · [Public package adoption](https://github.com/honua-io/honua-field/pull/218) · [Device evidence](https://github.com/honua-io/honua-field/issues/173)
+
+The remaining founder check uses a fresh install.
 - Fresh-install signed Honua Field on the founder’s iPhone. Download a published
   offline-enabled form, disconnect, save a disposable draft and reopen it
   after restarting Field. Record the model,
