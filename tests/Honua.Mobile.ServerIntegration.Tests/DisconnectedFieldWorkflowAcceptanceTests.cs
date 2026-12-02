@@ -1836,8 +1836,8 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             {
                 Source = _source,
                 ObjectIds = [Rows.DeleteId],
-                OutFields = ["objectid"],
-                ReturnGeometry = false,
+                Fields = ["objectid"],
+                IncludeGeometry = false,
             });
             return (owned.Features.Count(f => f.Attributes["notes"].GetString() == Rows.ResultMarker),
                 deleteTarget.Features.Count > 0);
@@ -1863,8 +1863,8 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             {
                 Source = _source,
                 Filter = $"globalid IN ('{string.Join("','", globalIds)}')",
-                OutFields = ["objectid", "globalid", "status", "notes"],
-                ReturnGeometry = false,
+                Fields = ["objectid", "globalid", "status", "notes"],
+                IncludeGeometry = false,
                 Limit = 10,
             });
             Assert.All(owned.Features, f => Assert.Contains(f.Attributes["globalid"].GetString(), globalIds));
