@@ -22,6 +22,12 @@ public static class HonuaCertificatePinning
     private const string Sha256Prefix = "sha256/";
 
     /// <summary>
+    /// Default connection lifetime applied by <see cref="CreatePinnedSocketsHttpHandler"/> so
+    /// long-lived singleton clients recycle pooled connections across DNS and mobile network transitions.
+    /// </summary>
+    public static readonly TimeSpan DefaultPooledConnectionLifetime = TimeSpan.FromMinutes(2);
+
+    /// <summary>
     /// Computes the Base64-encoded SHA-256 digest of <paramref name="certificate"/>'s
     /// SubjectPublicKeyInfo (RFC 7469 SPKI pin form, without the <c>sha256/</c> prefix).
     /// </summary>
@@ -91,8 +97,42 @@ public static class HonuaCertificatePinning
             return null;
         }
 
-        var pinned = pins.ToArray();
-        return (_, certificate, _, errors) => IsTrusted(certificate, errors, pinned);
+        var normalizedPins = NormalizePins(pins);
+        return (_, certificate, _, errors) => IsTrustedNormalized(certificate, errors, normalizedPins);
+    }
+
+    /// <summary>
+    /// Builds a <see cref="RemoteCertificateValidationCallback"/> suitable for
+    /// <see cref="SslClientAuthenticationOptions.RemoteCertificateValidationCallback"/> on
+    /// <see cref="SocketsHttpHandler"/>, or returns <see langword="null"/> when <paramref name="pins"/> is empty.
+    /// </summary>
+    /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
+    /// <returns>A validation callback, or <see langword="null"/> when pinning is disabled.</returns>
+    public static RemoteCertificateValidationCallback? CreateRemoteCertificateValidationCallback(
+        IReadOnlyCollection<string> pins)
+    {
+        ArgumentNullException.ThrowIfNull(pins);
+        if (pins.Count == 0)
+        {
+            return null;
+        }
+
+        var normalizedPins = NormalizePins(pins);
+        return (_, certificate, _, errors) =>
+        {
+            if (certificate is X509Certificate2 cert2)
+            {
+                return IsTrustedNormalized(cert2, errors, normalizedPins);
+            }
+
+            if (certificate is null)
+            {
+                return IsTrustedNormalized(null, errors, normalizedPins);
+            }
+
+            using var converted = new X509Certificate2(certificate);
+            return IsTrustedNormalized(converted, errors, normalizedPins);
+        };
     }
 
     /// <summary>
@@ -113,6 +153,78 @@ public static class HonuaCertificatePinning
         }
 
         return handler;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="SocketsHttpHandler"/> configured with a bounded
+    /// <see cref="SocketsHttpHandler.PooledConnectionLifetime"/> and SPKI certificate pinning when
+    /// <paramref name="pins"/> is non-empty.
+    /// </summary>
+    /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
+    /// <param name="pooledConnectionLifetime">
+    /// Optional lifetime for pooled connections. Defaults to <see cref="DefaultPooledConnectionLifetime"/>.
+    /// </param>
+    /// <returns>A configured <see cref="SocketsHttpHandler"/>.</returns>
+    public static SocketsHttpHandler CreatePinnedSocketsHttpHandler(
+        IReadOnlyCollection<string> pins,
+        TimeSpan? pooledConnectionLifetime = null)
+    {
+        ArgumentNullException.ThrowIfNull(pins);
+
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = pooledConnectionLifetime ?? DefaultPooledConnectionLifetime,
+        };
+
+        var callback = CreateRemoteCertificateValidationCallback(pins);
+        if (callback is not null)
+        {
+            handler.SslOptions.RemoteCertificateValidationCallback = callback;
+        }
+
+        return handler;
+    }
+
+    private static bool IsTrustedNormalized(
+        X509Certificate2? leaf,
+        SslPolicyErrors errors,
+        string[] normalizedPins)
+    {
+        if (errors != SslPolicyErrors.None)
+        {
+            return false;
+        }
+
+        if (leaf is null || normalizedPins.Length == 0)
+        {
+            return false;
+        }
+
+        var presented = ComputeSpkiPin(leaf);
+        foreach (var pin in normalizedPins)
+        {
+            if (string.Equals(pin, presented, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string[] NormalizePins(IReadOnlyCollection<string> pins)
+    {
+        var list = new List<string>(pins.Count);
+        foreach (var pin in pins)
+        {
+            var normalized = NormalizePin(pin);
+            if (!string.IsNullOrEmpty(normalized))
+            {
+                list.Add(normalized);
+            }
+        }
+
+        return list.ToArray();
     }
 
     private static string? NormalizePin(string? pin)

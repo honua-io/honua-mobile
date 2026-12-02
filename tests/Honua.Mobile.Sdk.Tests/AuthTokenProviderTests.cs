@@ -290,7 +290,39 @@ public sealed class AuthTokenProviderTests
     [Theory]
     [InlineData("http://localhost:5000/token/refresh")]
     [InlineData("http://127.0.0.1:5000/token/refresh")]
-    public async Task RefreshTokenAsync_WithLoopbackHttpRefreshEndpoint_SendsRequest(string refreshEndpoint)
+    [InlineData("http://10.0.2.2:5000/token/refresh")]
+    public async Task RefreshTokenAsync_WithLoopbackHttpRefreshEndpoint_ThrowsByDefault(string refreshEndpoint)
+    {
+        var refreshCalls = 0;
+        var store = new InMemoryAuthTokenStore();
+        await store.WriteAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer,
+            "expired-token",
+            "refresh-token",
+            DateTimeOffset.UtcNow.AddMinutes(-5)));
+        var provider = new RefreshingAuthTokenProvider(
+            store,
+            new HttpClient(new StubHttpMessageHandler(_ =>
+            {
+                refreshCalls++;
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            })),
+            new RefreshingAuthTokenProviderOptions
+            {
+                RefreshEndpoint = new Uri(refreshEndpoint),
+            });
+
+        var exception = await Assert.ThrowsAsync<HonuaMobileAuthException>(async () => await provider.RefreshTokenAsync());
+
+        var inner = Assert.IsType<InvalidOperationException>(exception.InnerException);
+        Assert.Contains("must use HTTPS", inner.Message);
+        Assert.Equal(0, refreshCalls);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5000/token/refresh")]
+    [InlineData("http://127.0.0.1:5000/token/refresh")]
+    public async Task RefreshTokenAsync_WithLoopbackHttpRefreshEndpoint_SendsRequestWhenOptedIn(string refreshEndpoint)
     {
         var refreshCalls = 0;
         var store = new InMemoryAuthTokenStore();
@@ -322,12 +354,147 @@ public sealed class AuthTokenProviderTests
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri(refreshEndpoint),
+                AllowDevelopmentLoopbackHttp = true,
             });
 
         var token = await provider.RefreshTokenAsync();
 
         Assert.Equal("fresh-token", token?.AccessToken);
         Assert.Equal(1, refreshCalls);
+    }
+
+    [Fact]
+    public async Task QueryAsync_WithBearerProviderAndStaticApiKey_NeverSendsApiKeyAndFailsClosedOnExpiration()
+    {
+        var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var store = new InMemoryAuthTokenStore();
+        await store.WriteAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer,
+            "active-bearer",
+            expiresAtUtc: now.AddMinutes(30)));
+
+        var provider = new RefreshingAuthTokenProvider(
+            store,
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
+
+        var seen = new List<(string? Auth, string? ApiKey)>();
+        using var client = CreateClient(request =>
+        {
+            seen.Add((
+                request.Headers.Authorization?.ToString(),
+                request.Headers.TryGetValues("X-API-Key", out var values) ? values.FirstOrDefault() : null));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"features":[]}""", Encoding.UTF8, "application/json"),
+            };
+        }, provider, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            ApiKey = "fallback-api-key",
+            BearerToken = "static-bearer-fallback",
+            PreferGrpcForFeatureQueries = false,
+            PreferGrpcForFeatureEdits = false,
+            TimeProvider = new FixedTimeProvider(now),
+        });
+
+        var query = new FeatureQueryRequest { Source = new FeatureSource { ServiceId = "assets", LayerId = 0 } };
+
+        // 1. Live bearer token: sends ONLY Bearer, never X-API-Key.
+        await client.QueryAsync(query);
+
+        // 2. Expired bearer token (no refresh endpoint): fails closed with neither header.
+        await provider.StoreTokenAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer,
+            "expired-bearer",
+            expiresAtUtc: now.AddMinutes(-1)));
+        await client.QueryAsync(query);
+
+        // 3. Cleared/lapsed session: still fails closed without falling back to static credentials.
+        await provider.ClearTokenAsync();
+        await client.QueryAsync(query);
+
+        // 4. Explicit sign-out reset re-enables static credentials (single credential: Bearer only).
+        client.ResetObservedSession();
+        await client.QueryAsync(query);
+
+        Assert.Equal(("Bearer active-bearer", null), seen[0]);
+        Assert.Equal((null, null), seen[1]);
+        Assert.Equal((null, null), seen[2]);
+        Assert.Equal(("Bearer static-bearer-fallback", null), seen[3]);
+    }
+
+    [Fact]
+    public async Task BuildGrpcClientOptions_WithBearerProviderAndStaticApiKey_FailsClosedAndNeverSendsDualCredentials()
+    {
+        var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var store = new InMemoryAuthTokenStore();
+        await store.WriteAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer,
+            "grpc-live-bearer",
+            expiresAtUtc: now.AddMinutes(30)));
+
+        var provider = new RefreshingAuthTokenProvider(
+            store,
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
+
+        using var client = CreateClient(
+            _ => new HttpResponseMessage(HttpStatusCode.OK),
+            provider,
+            new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                ApiKey = "fallback-api-key",
+                BearerToken = "static-bearer-fallback",
+                TimeProvider = new FixedTimeProvider(now),
+            });
+
+        var grpcOptions = client.BuildGrpcClientOptions();
+        Assert.Null(grpcOptions.ApiKey);
+        Assert.Null(grpcOptions.BearerToken);
+        Assert.NotNull(grpcOptions.ApiKeyProvider);
+        Assert.NotNull(grpcOptions.BearerTokenProvider);
+
+        // 1. Live bearer session: bearer only, no API key.
+        Assert.Null(await grpcOptions.ApiKeyProvider!(CancellationToken.None));
+        Assert.Equal("grpc-live-bearer", await grpcOptions.BearerTokenProvider!(CancellationToken.None));
+
+        // 2. Expired bearer token: fails closed on both providers.
+        await provider.StoreTokenAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer,
+            "grpc-expired-bearer",
+            expiresAtUtc: now.AddMinutes(-1)));
+        Assert.Null(await grpcOptions.ApiKeyProvider!(CancellationToken.None));
+        Assert.Null(await grpcOptions.BearerTokenProvider!(CancellationToken.None));
+
+        // 3. Lapsed/cleared bearer session: fails closed on both providers.
+        await provider.ClearTokenAsync();
+        Assert.Null(await grpcOptions.ApiKeyProvider!(CancellationToken.None));
+        Assert.Null(await grpcOptions.BearerTokenProvider!(CancellationToken.None));
+
+        // 4. Resetting observed session allows static credential (single credential: Bearer only).
+        client.ResetObservedSession();
+        Assert.Null(await grpcOptions.ApiKeyProvider!(CancellationToken.None));
+        Assert.Equal("static-bearer-fallback", await grpcOptions.BearerTokenProvider!(CancellationToken.None));
+    }
+
+    [Fact]
+    public void BuildGrpcClientOptions_WithStaticApiKeyAndBearerToken_PrefersBearerOnly()
+    {
+        using var client = new HonuaMobileClient(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                ApiKey = "static-api-key",
+                BearerToken = "static-bearer",
+            });
+
+        var grpcOptions = client.BuildGrpcClientOptions();
+
+        Assert.Null(grpcOptions.ApiKey);
+        Assert.Equal("static-bearer", grpcOptions.BearerToken);
     }
 
     [Fact]

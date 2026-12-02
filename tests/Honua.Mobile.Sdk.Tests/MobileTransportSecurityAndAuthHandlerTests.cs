@@ -51,7 +51,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
     }
 
     [Fact]
-    public async Task RefreshingAuthTokenProvider_AllowsAndroidEmulatorLoopbackHttp()
+    public async Task RefreshingAuthTokenProvider_RejectsAndroidEmulatorLoopbackHttpByDefault_AndAllowsWhenOptedIn()
     {
         var refreshed = false;
         var store = new InMemoryAuthTokenStore();
@@ -61,7 +61,23 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
             "refresh-token",
             DateTimeOffset.UtcNow.AddMinutes(-5)));
 
-        var provider = new RefreshingAuthTokenProvider(
+        var defaultProvider = new RefreshingAuthTokenProvider(
+            store,
+            new HttpClient(new StubHttpMessageHandler(_ =>
+            {
+                refreshed = true;
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            })),
+            new RefreshingAuthTokenProviderOptions
+            {
+                RefreshEndpoint = new Uri("http://10.0.2.2:8080/token/refresh"),
+            });
+
+        var ex = await Assert.ThrowsAsync<HonuaMobileAuthException>(async () => await defaultProvider.GetTokenAsync());
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.False(refreshed);
+
+        var devProvider = new RefreshingAuthTokenProvider(
             store,
             new HttpClient(new StubHttpMessageHandler(_ =>
             {
@@ -77,9 +93,10 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("http://10.0.2.2:8080/token/refresh"),
+                AllowDevelopmentLoopbackHttp = true,
             });
 
-        var token = await provider.GetTokenAsync();
+        var token = await devProvider.GetTokenAsync();
 
         Assert.True(refreshed);
         Assert.Equal("emu-fresh-token", token?.AccessToken);
@@ -119,6 +136,17 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         using var pinnedHandler = HonuaCertificatePinning.CreatePinnedHttpClientHandler([pin]);
         Assert.NotNull(pinnedHandler.ServerCertificateCustomValidationCallback);
+
+        using var unpinnedSockets = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([]);
+        Assert.Equal(HonuaCertificatePinning.DefaultPooledConnectionLifetime, unpinnedSockets.PooledConnectionLifetime);
+        Assert.Null(unpinnedSockets.SslOptions.RemoteCertificateValidationCallback);
+
+        using var pinnedSockets = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([prefixedPin], TimeSpan.FromMinutes(3));
+        Assert.Equal(TimeSpan.FromMinutes(3), pinnedSockets.PooledConnectionLifetime);
+        Assert.NotNull(pinnedSockets.SslOptions.RemoteCertificateValidationCallback);
+        Assert.True(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), trustedCert, null, SslPolicyErrors.None));
+        Assert.False(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), rogueCert, null, SslPolicyErrors.None));
+        Assert.False(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), trustedCert, null, SslPolicyErrors.RemoteCertificateChainErrors));
     }
 
     [Fact]

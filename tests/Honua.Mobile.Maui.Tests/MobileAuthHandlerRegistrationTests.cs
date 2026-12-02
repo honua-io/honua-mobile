@@ -3,8 +3,11 @@
 
 using System.Net;
 using Honua.Mobile.Maui;
+using Honua.Mobile.Maui.Diagnostics;
+using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Mobile.Sdk.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -44,6 +47,116 @@ public sealed class MobileAuthHandlerRegistrationTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("Bearer maui-di-token", capturedAuth);
+    }
+
+    [Theory]
+    [InlineData("HonuaMobile")]
+    [InlineData("HonuaMobileAuth")]
+    [InlineData("HonuaMobileExceptionReportUploader")]
+    [InlineData("HonuaMapArea")]
+    [InlineData("HonuaScenePackage")]
+    public async Task AllNamedHttpClients_WireCertificatePinsAndBoundedPooledConnectionLifetime(string clientName)
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), $"honua-pin-di-{Guid.NewGuid():N}.gpkg");
+        try
+        {
+            var services = new ServiceCollection();
+            services
+                .AddHonuaMobileAuth()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://api.honua.test"),
+                    CertificatePins = ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="],
+                })
+                .AddHonuaMobileExceptionReporting(new MobileExceptionReportingOptions
+                {
+                    Mode = MobileExceptionReportingMode.ServerUpload,
+                    UploadEndpoint = new Uri("https://telemetry.honua.test/ingest"),
+                })
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddHonuaMapAreaDownload()
+                .AddHonuaScenePackageDownload();
+
+            await using var provider = services.BuildServiceProvider();
+            var handlerFactory = provider.GetRequiredService<IHttpMessageHandlerFactory>();
+            using var pipeline = handlerFactory.CreateHandler(clientName);
+
+            var socketsHandler = UnwrapInnermostHandler(pipeline);
+            var typed = Assert.IsType<SocketsHttpHandler>(socketsHandler);
+            Assert.Equal(HonuaCertificatePinning.DefaultPooledConnectionLifetime, typed.PooledConnectionLifetime);
+            Assert.NotNull(typed.SslOptions.RemoteCertificateValidationCallback);
+        }
+        finally
+        {
+            if (File.Exists(storePath))
+            {
+                File.Delete(storePath);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("HonuaMapArea")]
+    [InlineData("HonuaScenePackage")]
+    public async Task DownloaderNamedHttpClients_AttachHonuaAuthHttpMessageHandler(string clientName)
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), $"honua-auth-dl-{Guid.NewGuid():N}.gpkg");
+        string? capturedAuth = null;
+        string? capturedApiKey = null;
+        try
+        {
+            var services = new ServiceCollection();
+            services
+                .AddHonuaMobileAuth()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://api.honua.test"),
+                    ApiKey = "fallback-api-key",
+                })
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddHonuaMapAreaDownload()
+                .AddHonuaScenePackageDownload();
+
+            services.AddHttpClient(clientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                {
+                    capturedAuth = req.Headers.Authorization?.ToString();
+                    capturedApiKey = req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values)
+                        ? values.FirstOrDefault()
+                        : null;
+                    return new HttpResponseMessage(HttpStatusCode.OK);
+                }));
+
+            await using var provider = services.BuildServiceProvider();
+            var auth = provider.GetRequiredService<IAuthTokenProvider>();
+            await auth.StoreTokenAsync(new HonuaAuthToken(HonuaAuthScheme.Bearer, "downloader-token"));
+
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            using var client = factory.CreateClient(clientName);
+            using var response = await client.GetAsync("https://api.honua.test/assets/tile.bin");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("Bearer downloader-token", capturedAuth);
+            Assert.Null(capturedApiKey);
+        }
+        finally
+        {
+            if (File.Exists(storePath))
+            {
+                File.Delete(storePath);
+            }
+        }
+    }
+
+    private static HttpMessageHandler UnwrapInnermostHandler(HttpMessageHandler handler)
+    {
+        var current = handler;
+        while (current is DelegatingHandler delegating && delegating.InnerHandler is not null)
+        {
+            current = delegating.InnerHandler;
+        }
+
+        return current;
     }
 
     private sealed class StubHandler : HttpMessageHandler

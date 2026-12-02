@@ -39,14 +39,17 @@ public sealed partial class HonuaMobileClient
         // Apply per-request timeout via a linked cancellation token so the caller's
         // HttpClient (potentially owned by IHttpClientFactory) is not mutated.
         using var timeoutCts = new CancellationTokenSource(_requestTimeout);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var linkedCts = CreateLinkedDisposeCancellation(ct, timeoutCts.Token);
 
         HttpResponseMessage response;
         try
         {
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (
+            timeoutCts.IsCancellationRequested &&
+            !ct.IsCancellationRequested &&
+            Volatile.Read(ref _disposed) == 0)
         {
             throw new TaskCanceledException("Honua mobile request timed out.");
         }
@@ -104,52 +107,104 @@ public sealed partial class HonuaMobileClient
         }
     }
 
+    internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)
+    {
+        public static ResolvedMobileCredential None => default;
+
+        public bool HasCredential => Scheme.HasValue && !string.IsNullOrWhiteSpace(Value);
+    }
+
     private async ValueTask ApplyHttpAuthenticationAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        var apiKey = _options.ApiKey;
-        var token = _options.BearerToken;
-        var providerToken = await ResolveProviderTokenAsync(ct).ConfigureAwait(false);
-        if (providerToken is { Scheme: HonuaAuthScheme.ApiKey })
+        // An explicit Authorization header supplied by the caller always wins,
+        // while still enforcing the transport-security policy.
+        if (request.Headers.Authorization is not null)
         {
-            apiKey = providerToken.AccessToken;
-        }
-        else if (providerToken is { Scheme: HonuaAuthScheme.Bearer })
-        {
-            token = providerToken.AccessToken;
-        }
-        else
-        {
-            token = await ResolveBearerTokenAsync(ct).ConfigureAwait(false);
+            EnsureSecureTransport(ResolveAbsoluteRequestUri(request));
+            return;
         }
 
-        var hasApiKey = !string.IsNullOrWhiteSpace(apiKey);
-        var hasBearerToken = !string.IsNullOrWhiteSpace(token);
+        var credential = await ResolveAuthCredentialAsync(ct).ConfigureAwait(false);
+        if (credential.HasCredential)
+        {
+            EnsureSecureTransport(ResolveAbsoluteRequestUri(request));
 
-        if (hasApiKey || hasBearerToken)
+            if (credential.Scheme == HonuaAuthScheme.Bearer)
+            {
+                request.Headers.Remove(HonuaAuthHttpMessageHandler.ApiKeyHeader);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential.Value);
+                return;
+            }
+
+            if (credential.Scheme == HonuaAuthScheme.ApiKey &&
+                !request.Headers.Contains(HonuaAuthHttpMessageHandler.ApiKeyHeader))
+            {
+                request.Headers.TryAddWithoutValidation(HonuaAuthHttpMessageHandler.ApiKeyHeader, credential.Value);
+            }
+
+            return;
+        }
+
+        if (request.Headers.Contains(HonuaAuthHttpMessageHandler.ApiKeyHeader))
         {
             EnsureSecureTransport(ResolveAbsoluteRequestUri(request));
         }
-
-        if (hasApiKey)
-        {
-            request.Headers.TryAddWithoutValidation("X-API-Key", apiKey);
-        }
-
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
     }
 
-    private async ValueTask<string?> ResolveBearerTokenAsync(CancellationToken ct)
+    internal async ValueTask<ResolvedMobileCredential> ResolveAuthCredentialAsync(CancellationToken ct)
     {
-        var token = _options.BearerToken;
-        if (_options.AccessTokenProvider is not null)
+        var providerToken = await ResolveProviderTokenAsync(ct).ConfigureAwait(false);
+        if (providerToken is { Scheme: HonuaAuthScheme.Bearer })
         {
-            token = await _options.AccessTokenProvider(ct).ConfigureAwait(false) ?? token;
+            Interlocked.Exchange(ref _hasObservedBearerSession, 1);
+
+            if (providerToken.IsExpired(_options.TimeProvider.GetUtcNow()))
+            {
+                // Fail closed: do not send an expired bearer token and do not silently
+                // downgrade to static credentials.
+                return ResolvedMobileCredential.None;
+            }
+
+            return new ResolvedMobileCredential(HonuaAuthScheme.Bearer, providerToken.AccessToken);
         }
 
-        return token;
+        if (providerToken is { Scheme: HonuaAuthScheme.ApiKey })
+        {
+            return new ResolvedMobileCredential(HonuaAuthScheme.ApiKey, providerToken.AccessToken);
+        }
+
+        // Always consult AccessTokenProvider before treating a prior bearer session as lapsed;
+        // the observed-session latch only suppresses static/fallback credentials once no live
+        // dynamic token is available.
+        if (_options.AccessTokenProvider is not null)
+        {
+            var dynamicToken = await _options.AccessTokenProvider(ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(dynamicToken))
+            {
+                Interlocked.Exchange(ref _hasObservedBearerSession, 1);
+                return new ResolvedMobileCredential(HonuaAuthScheme.Bearer, dynamicToken);
+            }
+        }
+
+        // Neither AuthTokenProvider nor AccessTokenProvider yielded a live token: if a bearer
+        // session was previously active, fail closed instead of downgrading to static credentials.
+        if (Volatile.Read(ref _hasObservedBearerSession) != 0)
+        {
+            return ResolvedMobileCredential.None;
+        }
+
+        // Single-credential rule: prefer BearerToken over ApiKey and never attach both.
+        if (!string.IsNullOrWhiteSpace(_options.BearerToken))
+        {
+            return new ResolvedMobileCredential(HonuaAuthScheme.Bearer, _options.BearerToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.ApiKey))
+        {
+            return new ResolvedMobileCredential(HonuaAuthScheme.ApiKey, _options.ApiKey);
+        }
+
+        return ResolvedMobileCredential.None;
     }
 
     private async ValueTask<HonuaAuthToken?> ResolveProviderTokenAsync(CancellationToken ct)

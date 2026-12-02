@@ -226,6 +226,54 @@ public sealed class LocalMobileExceptionReporterTests
         reporter.AllowReportToComplete();
     }
 
+    [Fact]
+    public async Task FileMobileExceptionReportQueue_WritesAtomicallyAndLeavesNoTempFiles()
+    {
+        var queueDirectory = CreateQueueDirectoryPath();
+        try
+        {
+            var queue = new FileMobileExceptionReportQueue(new MobileExceptionReportingOptions
+            {
+                Mode = MobileExceptionReportingMode.LocalOnly,
+                QueueDirectory = queueDirectory,
+                MaxQueuedReports = 50,
+            });
+
+            var writeTasks = Enumerable.Range(0, 12)
+                .Select(i => queue.EnqueueAsync(new MobileExceptionReport
+                {
+                    Id = $"atomic-{i:D2}",
+                    OccurredAtUtc = DateTimeOffset.UtcNow.AddMilliseconds(i),
+                    Source = "unit-test",
+                    ExceptionType = typeof(InvalidOperationException).FullName!,
+                    Message = $"report-{i}",
+                    Fingerprint = $"fp-{i}",
+                }))
+                .ToArray();
+
+            var readTask = Task.Run(async () =>
+            {
+                for (var round = 0; round < 5; round++)
+                {
+                    await foreach (var _ in queue.ReadPendingAsync())
+                    {
+                    }
+                }
+            });
+
+            await Task.WhenAll(writeTasks);
+            await readTask;
+
+            var reports = await ReadReportsAsync(queue);
+            Assert.Equal(12, reports.Count);
+            Assert.Empty(Directory.EnumerateFiles(queueDirectory, "*.tmp"));
+        }
+        finally
+        {
+            DeleteDirectory(queueDirectory);
+        }
+    }
+
     private static async Task<List<MobileExceptionReport>> ReadReportsAsync(IMobileExceptionReportQueue queue)
     {
         var reports = new List<MobileExceptionReport>();

@@ -145,6 +145,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             }
 
             EnsureSecureTransport(request);
+            request.Headers.Remove(ApiKeyHeader);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", providerToken.AccessToken);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -170,6 +171,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
             {
                 Interlocked.Exchange(ref _hasObservedBearerSession, 1);
                 EnsureSecureTransport(request);
+                request.Headers.Remove(ApiKeyHeader);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dynamicToken);
                 return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
@@ -184,6 +186,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         if (!sessionLapsed && !string.IsNullOrWhiteSpace(_options.BearerToken))
         {
             EnsureSecureTransport(request);
+            request.Headers.Remove(ApiKeyHeader);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.BearerToken);
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }

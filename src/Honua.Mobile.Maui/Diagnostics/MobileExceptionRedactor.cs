@@ -26,10 +26,20 @@ public static partial class MobileExceptionRedactor
         }
 
         var redacted = UrlUserInfoRegex().Replace(value, "${scheme}[redacted]@");
-        redacted = AuthorizationHeaderRegex().Replace(redacted, "${prefix}${scheme} [redacted]");
+        redacted = AuthorizationHeaderRegex().Replace(redacted, static match =>
+        {
+            var prefix = match.Groups["prefix"].Value;
+            var valQuote = match.Groups["valQuote"].Value;
+            var scheme = match.Groups["scheme"].Value;
+            return string.IsNullOrEmpty(scheme)
+                ? $"{prefix}{valQuote}[redacted]{valQuote}"
+                : $"{prefix}{valQuote}{scheme} [redacted]{valQuote}";
+        });
         redacted = BearerOrBasicRegex().Replace(redacted, "${scheme} [redacted]");
-        redacted = SensitiveKeyValueRegex().Replace(redacted, "${key}=${quote}[redacted]${quote}");
+        redacted = CookieHeaderRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
+        redacted = SensitiveKeyValueRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
         redacted = SensitiveQueryStringRegex().Replace(redacted, "${prefix}[redacted]");
+        redacted = BareJwtRegex().Replace(redacted, RedactedValue);
 
         if (!options.IncludePreciseLocation)
         {
@@ -130,6 +140,7 @@ public static partial class MobileExceptionRedactor
             normalized.Contains("apikey", StringComparison.Ordinal) ||
             normalized.Contains("accesskey", StringComparison.Ordinal) ||
             normalized.Contains("authorization", StringComparison.Ordinal) ||
+            normalized.Contains("cookie", StringComparison.Ordinal) ||
             normalized.Contains("credential", StringComparison.Ordinal) ||
             normalized.Contains("password", StringComparison.Ordinal) ||
             normalized.Contains("passwd", StringComparison.Ordinal) ||
@@ -176,17 +187,23 @@ public static partial class MobileExceptionRedactor
     [GeneratedRegex(@"(?<scheme>https?://)(?<userinfo>[^/?#\s@]+@)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex UrlUserInfoRegex();
 
-    [GeneratedRegex(@"(?<prefix>\bauthorization\s*[:=]\s*)(?<scheme>bearer|basic)?\s*[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<prefix>(?<keyQuote>[""']?)\bauthorization\b\k<keyQuote>\s*[:=]\s*)(?:(?<valQuote>[""'])(?:(?<scheme>bearer|basic)\s+)?[^""']*\k<valQuote>|(?:(?<scheme>bearer|basic)\s+)?[A-Za-z0-9._~+/=-]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex AuthorizationHeaderRegex();
 
     [GeneratedRegex(@"\b(?<scheme>bearer|basic)\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex BearerOrBasicRegex();
 
-    [GeneratedRegex(@"\b(?<key>access[_-]?token|refresh[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|passwd|secret|client[_-]?secret|credential)\b\s*[:=]\s*(?<quote>[""']?)[^\s,;&""']+(?<quote2>[""']?)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>(?:set[_-])?cookie)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>[""'])[^""']*\k<quote>|[^\r\n]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    private static partial Regex CookieHeaderRegex();
+
+    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>access[_-]?token|refresh[_-]?token|id[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|passwd|secret|client[_-]?secret|credential)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>[""'])[^""']*\k<quote>|[^\s,;&""'}\]]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex SensitiveKeyValueRegex();
 
     [GeneratedRegex(@"(?<prefix>[?&;](?:access[_-]?token|refresh[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|secret|client[_-]?secret|sig|signature|code|key)=)[^&#\s]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex SensitiveQueryStringRegex();
+
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*", RegexOptions.None, matchTimeoutMilliseconds: 250)]
+    private static partial Regex BareJwtRegex();
 
     [GeneratedRegex(@"\b(?<key>lat(?:itude)?|lon(?:gitude)?|lng)\s*[:=]\s*-?\d{1,3}(?:\.\d+)?\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex PreciseLocationTextRegex();

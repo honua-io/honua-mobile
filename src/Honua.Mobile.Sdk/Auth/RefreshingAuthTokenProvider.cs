@@ -28,6 +28,19 @@ public sealed class RefreshingAuthTokenProviderOptions
     /// Time before expiration when a bearer token should be refreshed. Defaults to 2 minutes.
     /// </summary>
     public TimeSpan RefreshSkew { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// When <see langword="true"/>, permits sending token refresh requests over <c>http://</c> to
+    /// local-development loopback hosts (including Android emulator <c>10.0.2.2</c>).
+    /// Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool AllowDevelopmentLoopbackHttp { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/>, permits sending token refresh requests over any plain HTTP endpoint.
+    /// Use only for local development; never in production.
+    /// </summary>
+    public bool AllowInsecureTransportForDevelopment { get; init; }
 }
 
 /// <summary>
@@ -47,7 +60,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
     // In-memory copy of the persisted token so the secure keystore is read once at
     // startup and only on a cache miss or rotation, rather than on every request.
     private HonuaAuthToken? _cached;
-    private bool _cacheLoaded;
+    private volatile bool _cacheLoaded;
 
     /// <summary>
     /// Initializes a new <see cref="RefreshingAuthTokenProvider"/>.
@@ -71,13 +84,16 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
         try
         {
             // Fast path: serve a still-valid cached token without touching the
-            // keystore or taking the lock.
-            var cached = Volatile.Read(ref _cached);
-            if (_cacheLoaded &&
-                cached is not null &&
-                !cached.ShouldRefresh(_options.TimeProvider.GetUtcNow(), _options.RefreshSkew))
+            // keystore or taking the lock. Read _cacheLoaded (acquire) before _cached
+            // so ARM64 cannot reorder the two loads across the release-publish below.
+            if (_cacheLoaded)
             {
-                return cached;
+                var cached = Volatile.Read(ref _cached);
+                if (cached is not null &&
+                    !cached.ShouldRefresh(_options.TimeProvider.GetUtcNow(), _options.RefreshSkew))
+                {
+                    return cached;
+                }
             }
 
             await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -174,7 +190,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
                 ct).ConfigureAwait(false);
             var refreshed = ParseRefreshResponse(payload, current, _options.TimeProvider.GetUtcNow());
             await _store.WriteAsync(refreshed, ct).ConfigureAwait(false);
-            _cached = refreshed;
+            Volatile.Write(ref _cached, refreshed);
             _cacheLoaded = true;
 
             MobileAuthTelemetry.RecordTokenRefresh("success");
@@ -211,7 +227,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
             try
             {
                 await _store.WriteAsync(token, ct).ConfigureAwait(false);
-                _cached = token;
+                Volatile.Write(ref _cached, token);
                 _cacheLoaded = true;
             }
             finally
@@ -238,7 +254,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
             try
             {
                 await _store.ClearAsync(ct).ConfigureAwait(false);
-                _cached = null;
+                Volatile.Write(ref _cached, null);
                 _cacheLoaded = true;
             }
             finally
@@ -262,12 +278,13 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
     {
         if (_cacheLoaded)
         {
-            return _cached;
+            return Volatile.Read(ref _cached);
         }
 
-        _cached = await _store.ReadAsync(ct).ConfigureAwait(false);
+        var loaded = await _store.ReadAsync(ct).ConfigureAwait(false);
+        Volatile.Write(ref _cached, loaded);
         _cacheLoaded = true;
-        return _cached;
+        return loaded;
     }
 
     private static HonuaAuthToken ParseRefreshResponse(
@@ -337,15 +354,18 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
         return new Uri(_http.BaseAddress, refreshEndpoint);
     }
 
-    private static void EnsureAllowedRefreshEndpoint(Uri refreshEndpoint)
+    private void EnsureAllowedRefreshEndpoint(Uri refreshEndpoint)
     {
-        if (HonuaEndpointSecurity.IsTransportSecure(refreshEndpoint, allowDevelopmentLoopback: true))
+        if (_options.AllowInsecureTransportForDevelopment ||
+            HonuaEndpointSecurity.IsTransportSecure(
+                refreshEndpoint,
+                allowDevelopmentLoopback: _options.AllowDevelopmentLoopbackHttp))
         {
             return;
         }
 
         throw new InvalidOperationException(
-            "The Honua auth refresh endpoint must use HTTPS unless it points to a loopback HTTP development endpoint.");
+            "The Honua auth refresh endpoint must use HTTPS unless AllowDevelopmentLoopbackHttp or AllowInsecureTransportForDevelopment is explicitly enabled for local development.");
     }
 }
 
