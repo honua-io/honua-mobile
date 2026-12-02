@@ -27,6 +27,16 @@ public sealed record AssignedAssetSummary(string AssetId, long? Revision, JsonEl
 /// <summary>References to captured files managed by the caller's offline attachment store.</summary>
 public sealed record AssignedAttachmentReference(string LocalId);
 
+/// <summary>Stages the owning account's captured files and binds the persisted server IDs to a completion.</summary>
+public interface IAssignedWorkAttachmentClient
+{
+    /// <summary>Uploads the referenced file for this task and returns the server's staged identifier.</summary>
+    Task<Guid> StageAsync(Guid taskId, AssignedAttachmentReference attachment, CancellationToken ct);
+
+    /// <summary>Submits the frozen completion with its ordered, checkpointed attachment identifiers.</summary>
+    Task<WorkTaskReceipt> CompleteAsync(AssignedCommand command, CancellationToken ct);
+}
+
 /// <summary>A queued command and any authoritative replay evidence.</summary>
 public sealed record AssignedCommand(
     Guid TaskId,
@@ -44,6 +54,9 @@ public sealed record AssignedCommand(
 
     /// <summary>Local evidence references retained independently of the server receipt.</summary>
     public IReadOnlyList<AssignedAttachmentReference> Attachments { get; init; } = [];
+
+    /// <summary>Server identifiers in capture order, persisted before submitting the completion.</summary>
+    public IReadOnlyList<Guid> StagedAttachmentIds { get; init; } = [];
 }
 
 /// <summary>The last fully downloaded assignment list and the local command journal.</summary>
@@ -270,7 +283,7 @@ public sealed class OfflineAssignedWork
                 var original = existing with
                 {
                     Status = AssignedCommandStatus.Pending, Receipt = null, HttpStatus = null,
-                    CurrentVersion = null, Reason = null
+                    CurrentVersion = null, Reason = null, StagedAttachmentIds = []
                 };
                 if (Serialize(original) != Serialize(command))
                     throw new InvalidOperationException("The command ID is already bound to a different request.");
@@ -299,19 +312,40 @@ public sealed class OfflineAssignedWork
     }
 
     /// <summary>Uploads pending commands with their original IDs and payloads.</summary>
-    public async Task ReplayAsync(CancellationToken ct = default)
+    public Task ReplayAsync(CancellationToken ct = default) => ReplayCoreAsync(null, ct);
+
+    /// <summary>Also replays captured evidence using the owning account's file store and task client.</summary>
+    public Task ReplayWithAttachmentsAsync(IAssignedWorkAttachmentClient attachments, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(attachments);
+        return ReplayCoreAsync(attachments, ct);
+    }
+
+    private async Task ReplayCoreAsync(IAssignedWorkAttachmentClient? attachments, CancellationToken ct)
     {
         var state = await ReadAsync(ct).ConfigureAwait(false);
-        foreach (var command in state.Commands.Where(item => item.Status == AssignedCommandStatus.Pending))
+        foreach (var pending in state.Commands.Where(item => item.Status == AssignedCommandStatus.Pending))
         {
             ct.ThrowIfCancellationRequested();
+            var command = pending;
+            if (command.Attachments.Count > 0 && attachments is null)
+                continue;
+
             AssignedCommand outcome;
             try
             {
+                if (command.Attachments.Count > 0)
+                {
+                    command = await StageAttachmentsAsync(command, attachments!, ct).ConfigureAwait(false);
+                    if (command.Status != AssignedCommandStatus.Pending)
+                        continue;
+                }
+
                 var receipt = command switch
                 {
                     { AssetRequest: { } request } => await _client.CreateAssetRequestAsync(request, ct).ConfigureAwait(false),
                     { Transition: { } transition } => await _client.TransitionAsync(command.TaskId, transition, ct).ConfigureAwait(false),
+                    { Completion: not null, Attachments.Count: > 0 } => await attachments!.CompleteAsync(command, ct).ConfigureAwait(false),
                     { Completion: { } completion } => await _client.CompleteAsync(command.TaskId, completion, ct).ConfigureAwait(false),
                     _ => throw new InvalidDataException("The queued command has no request.")
                 };
@@ -340,6 +374,34 @@ public sealed class OfflineAssignedWork
         }
     }
 
+    private async Task<AssignedCommand> StageAttachmentsAsync(AssignedCommand command,
+        IAssignedWorkAttachmentClient attachments, CancellationToken ct)
+    {
+        while (command.Status == AssignedCommandStatus.Pending && command.StagedAttachmentIds.Count < command.Attachments.Count)
+        {
+            var index = command.StagedAttachmentIds.Count;
+            var id = await attachments.StageAsync(command.TaskId, command.Attachments[index], ct).ConfigureAwait(false);
+            if (id == Guid.Empty)
+                throw new InvalidDataException("The server returned an empty staged attachment identifier.");
+
+            // A second worker may already have staged the same capture. The first committed ID
+            // wins so every retry submits the same payload for this command, including after restart.
+            await UpdateAsync(latest =>
+            {
+                var current = latest.Commands.Single(item => item.CommandId == command.CommandId);
+                if (current.Status != AssignedCommandStatus.Pending || current.StagedAttachmentIds.Count != index)
+                    return null;
+                var checkpoint = current with { StagedAttachmentIds = [.. current.StagedAttachmentIds, id] };
+                return latest with { Commands = latest.Commands.Select(item => item.CommandId == command.CommandId ? checkpoint : item).ToArray() };
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            var state = await ReadAsync(ct).ConfigureAwait(false);
+            command = state.Commands.Single(item => item.CommandId == command.CommandId);
+        }
+
+        return command;
+    }
+
     private AssignedWorkSnapshot? ApplyOutcome(AssignedWorkSnapshot state, AssignedCommand outcome)
     {
         if (!state.Commands.Any(item => item.CommandId == outcome.CommandId && item.Status == AssignedCommandStatus.Pending))
@@ -347,7 +409,7 @@ public sealed class OfflineAssignedWork
 
         var next = state with
         {
-            Commands = state.Commands.Select(item => item.CommandId == outcome.CommandId ? outcome : item).ToArray()
+            Commands = state.Commands.Select(item => item.CommandId == outcome.CommandId ? outcome with { StagedAttachmentIds = item.StagedAttachmentIds } : item).ToArray()
         };
         // A receipt may represent an older assignment after a refresh or duplicate replay.
         var cached = state.Tasks.FirstOrDefault(task => task.TaskId == outcome.TaskId);

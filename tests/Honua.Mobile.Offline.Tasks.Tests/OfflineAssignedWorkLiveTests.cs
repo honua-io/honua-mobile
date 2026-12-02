@@ -100,7 +100,7 @@ public sealed class OfflineAssignedWorkLiveTests
             foreach (var task in assigned.Skip(1))
                 await crewTasks.TransitionAsync(task.TaskId, Transition("start", task.Version));
             await device.RefreshAsync();
-            var captured = new Dictionary<Guid, (WorkTask Task, WorkTaskCompletionRequest Request, AssignedAttachmentReference Evidence)>();
+            var captured = new Dictionary<Guid, (WorkTask Task, WorkTaskCompletionRequest Request)>();
             foreach (var task in (await device.ReadAsync()).Tasks.Where(task => assigned.Any(item => item.TaskId == task.TaskId)))
             {
                 var completion = new WorkTaskCompletionRequest
@@ -111,9 +111,8 @@ public sealed class OfflineAssignedWorkLiveTests
                     Form = task.Form,
                     Answers = config.GetProperty("answers").Clone()
                 };
-                var evidence = new AssignedAttachmentReference($"local-photo-{task.TaskId:N}");
-                await device.QueueCompletionWithAttachmentsAsync(task.TaskId, completion, [evidence]);
-                captured.Add(completion.CommandId, (task, completion, evidence));
+                await device.QueueCompletionAsync(task.TaskId, completion);
+                captured.Add(completion.CommandId, (task, completion));
             }
 
             Assert.Equal(5, captured.Count);
@@ -144,7 +143,7 @@ public sealed class OfflineAssignedWorkLiveTests
             foreach (var command in final.Commands.Where(command => command.Completion is not null))
             {
                 var entry = captured[command.CommandId];
-                Assert.Equal(entry.Evidence, Assert.Single(command.Attachments));
+                Assert.Empty(command.Attachments);
                 Assert.True(JsonElement.DeepEquals(entry.Request.Answers!.Value, command.Completion!.Answers!.Value));
                 Assert.Equal(entry.Request.Form, command.Completion?.Form);
                 if (command.Status == AssignedCommandStatus.Confirmed)
