@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.OgcFeatures;
 using Honua.Sdk.OgcFeatures.Exceptions;
 
 namespace Honua.Mobile.Sdk;
@@ -129,7 +130,9 @@ public sealed partial class HonuaMobileClient
 
         try
         {
-            return await _ogcFeaturesClient.PatchItemDocumentAsync(request, ct).ConfigureAwait(false);
+            using var deadline = CreateStreamingRequestDeadline(ct);
+            var client = new HonuaOgcFeaturesClient(_streamingSdkHttp);
+            return await client.PatchItemDocumentAsync(request, deadline.Token).ConfigureAwait(false);
         }
         catch (HonuaOgcFeaturesException ex)
         {
