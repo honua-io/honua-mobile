@@ -78,17 +78,24 @@ public static class HonuaMobileServiceCollectionExtensions
         services.TryAddTransient(sp =>
         {
             var options = sp.GetService<HonuaMobileClientOptions>();
-            var authTokenProvider = sp.GetService<IAuthTokenProvider>() ?? options?.AuthTokenProvider;
+            if (options is null)
+            {
+                // Without HonuaMobileClientOptions no trusted Honua origin allowlist is configured,
+                // so never attach stored credentials to arbitrary download/request hosts.
+                return new HonuaAuthHttpMessageHandler(new HonuaAuthHttpMessageHandlerOptions());
+            }
+
+            var authTokenProvider = sp.GetService<IAuthTokenProvider>() ?? options.AuthTokenProvider;
             return new HonuaAuthHttpMessageHandler(new HonuaAuthHttpMessageHandlerOptions
             {
-                BaseUri = options?.BaseUri,
+                BaseUri = options.BaseUri,
                 AuthTokenProvider = authTokenProvider,
-                AccessTokenProvider = options?.AccessTokenProvider,
-                BearerToken = options?.BearerToken,
-                FallbackApiKey = options?.ApiKey,
-                AllowInsecureTransportForDevelopment = options?.AllowInsecureTransportForDevelopment ?? false,
-                TimeProvider = options?.TimeProvider ?? TimeProvider.System,
-                CredentialOrigins = options is null ? [] : HonuaMobileClient.GetHonuaOrigins(options),
+                AccessTokenProvider = options.AccessTokenProvider,
+                BearerToken = options.BearerToken,
+                FallbackApiKey = options.ApiKey,
+                AllowInsecureTransportForDevelopment = options.AllowInsecureTransportForDevelopment,
+                TimeProvider = options.TimeProvider,
+                CredentialOrigins = HonuaMobileClient.GetHonuaOrigins(options),
             });
         });
 

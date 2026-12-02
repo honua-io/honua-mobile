@@ -234,6 +234,53 @@ public sealed class MobileAuthHandlerRegistrationTests
         }
     }
 
+    [Theory]
+    [InlineData("HonuaMapArea")]
+    [InlineData("HonuaScenePackage")]
+    public async Task DownloaderNamedHttpClients_WithoutMobileSdkOptions_DoNotLeakAuthProviderTokensToArbitraryHosts(string clientName)
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), $"honua-no-sdk-dl-{Guid.NewGuid():N}.gpkg");
+        string? capturedAuth = null;
+        string? capturedApiKey = null;
+        try
+        {
+            var services = new ServiceCollection();
+            services
+                .AddHonuaMobileAuth()
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddHonuaMapAreaDownload()
+                .AddHonuaScenePackageDownload();
+
+            services.AddHttpClient(clientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                {
+                    capturedAuth = req.Headers.Authorization?.ToString();
+                    capturedApiKey = req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values)
+                        ? values.FirstOrDefault()
+                        : null;
+                    return new HttpResponseMessage(HttpStatusCode.OK);
+                }));
+
+            await using var provider = services.BuildServiceProvider();
+            await provider.GetRequiredService<IAuthTokenProvider>()
+                .StoreTokenAsync(new HonuaAuthToken(HonuaAuthScheme.Bearer, "secret-token"));
+
+            using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(clientName);
+            using var response = await client.GetAsync("https://tiles.example.com/10/5/7.png");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Null(capturedAuth);
+            Assert.Null(capturedApiKey);
+        }
+        finally
+        {
+            if (File.Exists(storePath))
+            {
+                File.Delete(storePath);
+            }
+        }
+    }
+
     private static HttpResponseMessage Redirect(string location)
     {
         var response = new HttpResponseMessage(HttpStatusCode.Found);
