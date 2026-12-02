@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- Private SDK candidate for persisted OGC patch acceptance. Populate release provenance when published. -->
-    <HonuaSdkDotNetTrainVersion>6.3.0-preview.665.3</HonuaSdkDotNetTrainVersion>
+    <HonuaSdkDotNetTrainVersion>6.3.0-preview.665.4</HonuaSdkDotNetTrainVersion>
     <HonuaSdkDotNetTrainTag></HonuaSdkDotNetTrainTag>
     <HonuaSdkDotNetTrainRepository>honua-io/honua-sdk-dotnet</HonuaSdkDotNetTrainRepository>
     <HonuaSdkDotNetTrainReleaseUrl></HonuaSdkDotNetTrainReleaseUrl>
@@ -9,7 +9,7 @@
     <HonuaSdkDotNetTrainReleaseCommit></HonuaSdkDotNetTrainReleaseCommit>
     <HonuaSdkDotNetTrainReleasePublishedAt></HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact Honua.Sdk.Field version used by the assigned-work adapter. -->
-    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.3.0-preview.665.3</HonuaWorkTasksSdkVersion>
+    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.3.0-preview.665.4</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--

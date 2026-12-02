@@ -269,12 +269,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             throw new InvalidOperationException("An offline merge patch requires an OGC collection, a feature identifier and a document.");
         }
 
-        var featureId = entry.Feature?.Id ?? entry.DeleteIds.FirstOrDefault();
-        if (patch is not null)
-        {
-            featureId = string.IsNullOrWhiteSpace(patch.Id) ? patch.ObjectId?.ToString(CultureInfo.InvariantCulture) : patch.Id;
-        }
-
         return new OfflineOperationPayload
         {
             PackageId = entry.PackageId,
@@ -284,7 +278,8 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             ServiceId = entry.Source.ServiceId,
             LayerId = entry.Source.LayerId,
             CollectionId = entry.Source.CollectionId,
-            FeatureId = featureId,
+            FeatureId = patch is null ? entry.Feature?.Id ?? entry.DeleteIds.FirstOrDefault() : patch.Id,
+            PatchObjectId = patch?.ObjectId,
             Patch = patch?.Patch,
             Feature = patch is not null || entry.Feature is null
                 ? null
@@ -338,30 +333,42 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             return null;
         }
 
+        var isOgc = string.Equals(payload.Protocol, "ogcfeatures", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(payload.Protocol, "ogc", StringComparison.OrdinalIgnoreCase);
+        if (operation.OperationType == OfflineOperationType.Update &&
+            (!isOgc || string.IsNullOrWhiteSpace(payload.FeatureId) || !payload.Patch.HasValue))
+        {
+            return null;
+        }
+
         JsonElement document;
         if (payload.Patch is { } saved)
         {
             document = saved;
         }
-        else if (operation.OperationType == OfflineOperationType.Patch)
+        else
         {
             // A JSON null is a valid merge document and deserializes as a nullable element.
             using var raw = JsonDocument.Parse(operation.PayloadJson);
-            document = raw.RootElement.GetProperty("patch").Clone();
-        }
-        else
-        {
-            return null;
+            var value = raw.RootElement.EnumerateObject()
+                .Where(p => string.Equals(p.Name, "patch", StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Value)
+                .LastOrDefault();
+            if (value.ValueKind == JsonValueKind.Undefined)
+            {
+                throw new InvalidOperationException("A queued merge patch requires a document.");
+            }
+
+            document = value.Clone();
         }
 
-        if ((!string.Equals(payload.Protocol, "ogcfeatures", StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(payload.Protocol, "ogc", StringComparison.OrdinalIgnoreCase)) ||
-            string.IsNullOrWhiteSpace(payload.CollectionId) || string.IsNullOrWhiteSpace(payload.FeatureId))
+        if (!isOgc || string.IsNullOrWhiteSpace(payload.CollectionId) ||
+            (string.IsNullOrWhiteSpace(payload.FeatureId) && !payload.PatchObjectId.HasValue))
         {
             throw new InvalidOperationException("A queued merge patch requires an OGC collection and a feature identifier.");
         }
 
-        return new FeatureEditPatch { Id = payload.FeatureId, Patch = document };
+        return new FeatureEditPatch { Id = payload.FeatureId, ObjectId = payload.PatchObjectId, Patch = document };
     }
 
     private static OfflineOperationPayload DeserializePayload(string payloadJson)
