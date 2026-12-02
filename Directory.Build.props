@@ -5,9 +5,8 @@
     <HonuaSdkDotNetTrainTag>dotnet-sdk-v6.2.0</HonuaSdkDotNetTrainTag>
     <HonuaSdkDotNetTrainRepository>honua-io/honua-sdk-dotnet</HonuaSdkDotNetTrainRepository>
     <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v6.2.0</HonuaSdkDotNetTrainReleaseUrl>
-    <!-- Fill both provenance fields from the published tag before merging. -->
-    <HonuaSdkDotNetTrainReleaseCommit></HonuaSdkDotNetTrainReleaseCommit>
-    <HonuaSdkDotNetTrainReleasePublishedAt></HonuaSdkDotNetTrainReleasePublishedAt>
+    <HonuaSdkDotNetTrainReleaseCommit>f8cce291771362d62302bb76a0194d57a0ef33a8</HonuaSdkDotNetTrainReleaseCommit>
+    <HonuaSdkDotNetTrainReleasePublishedAt>2026-12-02T00:08:59Z</HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
     <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.2.0</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
