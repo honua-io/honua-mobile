@@ -165,6 +165,79 @@ public sealed class OfflineAssignedWorkTests : IDisposable
     }
 
     [Fact]
+    public async Task StagedPhotoIdsSurvivePartialUploadAndLostCompletionReceipt()
+    {
+        var task = MakeTask(Guid.NewGuid());
+        var completion = new WorkTaskCompletionRequest { CommandId = Guid.NewGuid(), ExpectedVersion = task.Version };
+        var first = new AssignedAttachmentReference("inspection-first");
+        var second = new AssignedAttachmentReference("inspection-second");
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        var inspectionId = Guid.NewGuid();
+        var stages = new List<string>();
+        var submissions = new List<Guid[]>();
+        using var http = CreateClient(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            return Task.FromResult(Ok(new WorkTaskPage { Items = [task] }));
+        });
+        var client = new AttachmentClient((id, capture, _) =>
+        {
+            Assert.Equal(task.TaskId, id);
+            stages.Add(capture.LocalId);
+            if (stages.Count == 2)
+                throw new HttpRequestException("Lost second photo upload.");
+            return Task.FromResult(capture == first ? firstId : secondId);
+        }, (command, _) =>
+        {
+            Assert.Equal(task.TaskId, command.TaskId);
+            Assert.Equal(completion.CommandId, command.CommandId);
+            submissions.Add(command.StagedAttachmentIds.ToArray());
+            if (submissions.Count == 1)
+                throw new HttpRequestException("Lost acknowledgement after inspection commit.");
+            return Task.FromResult(new WorkTaskReceipt
+            {
+                CommandId = completion.CommandId, InspectionId = inspectionId, Outcome = "duplicate",
+                Task = task with { Status = "completed", Version = 4 }
+            });
+        });
+
+        var work = await OpenAsync(http, Scope);
+        await work.RefreshAsync();
+        await work.QueueCompletionWithAttachmentsAsync(task.TaskId, completion, [first, second]);
+        await work.ReplayAsync();
+        Assert.Equal(AssignedCommandStatus.Pending, Assert.Single((await work.ReadAsync()).Commands).Status);
+        await Assert.ThrowsAsync<HttpRequestException>(() => work.ReplayWithAttachmentsAsync(client));
+
+        work = await OpenAsync(http, Scope);
+        Assert.Equal(firstId, Assert.Single(Assert.Single((await work.ReadAsync()).Commands).StagedAttachmentIds));
+        await Assert.ThrowsAsync<HttpRequestException>(() => work.ReplayWithAttachmentsAsync(client));
+        work = await OpenAsync(http, Scope);
+        await work.QueueCompletionWithAttachmentsAsync(task.TaskId, completion, [first, second]);
+        await work.ReplayWithAttachmentsAsync(client);
+        await work.ReplayWithAttachmentsAsync(client);
+
+        var saved = Assert.Single((await work.ReadAsync()).Commands);
+        Assert.Equal(AssignedCommandStatus.Confirmed, saved.Status);
+        Assert.Equal(inspectionId, saved.Receipt?.InspectionId);
+        Assert.Equal(new[] { first.LocalId, second.LocalId, second.LocalId }, stages);
+        Assert.Equal(2, submissions.Count);
+        Assert.Equal(new[] { firstId, secondId }, submissions[0]);
+        Assert.Equal(submissions[0], submissions[1]);
+    }
+
+    private sealed class AttachmentClient(
+        Func<Guid, AssignedAttachmentReference, CancellationToken, Task<Guid>> stage,
+        Func<AssignedCommand, CancellationToken, Task<WorkTaskReceipt>> complete) : IAssignedWorkAttachmentClient
+    {
+        public Task<Guid> StageAsync(Guid taskId, AssignedAttachmentReference attachment, CancellationToken ct) =>
+            stage(taskId, attachment, ct);
+
+        public Task<WorkTaskReceipt> CompleteAsync(AssignedCommand command, CancellationToken ct) =>
+            complete(command, ct);
+    }
+
+    [Fact]
     public async Task ConflictForAnotherCommandStaysPendingAcrossReopen()
     {
         var task = MakeTask(Guid.NewGuid());
@@ -376,7 +449,12 @@ public sealed class OfflineAssignedWorkTests : IDisposable
 
         disposition = accessChange;
         if (accessChange == "replay-forbidden")
-            await adapter.ReplayAsync();
+        {
+            var client = new WorkTaskClient(http);
+            await adapter.ReplayWithAttachmentsAsync(new AttachmentClient(
+                (_, _, _) => Task.FromResult(Guid.NewGuid()),
+                (command, token) => client.CompleteAsync(command.TaskId, command.Completion!, token)));
+        }
         else if (accessChange == "list-forbidden")
             await Assert.ThrowsAsync<WorkTaskApiException>(() => adapter.RefreshWithAssetsAsync(ReadAsset));
         else
