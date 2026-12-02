@@ -73,11 +73,17 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
         }
 
         var packagePath = BuildPackagePath(request.OutputDirectory, request.AreaId);
-        var migrationKey = _encryptionKey ?? (_syncStore as GeoPackageSyncStore)?.PackageEncryptionKey;
-        if (migrationKey is not null && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(packagePath))
+        if (_encryptionKey is not null)
         {
-            // Encrypt a package left in plaintext by an earlier download before writing new layers into it.
-            await OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(packagePath, migrationKey, ct).ConfigureAwait(false);
+            if (OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(packagePath))
+            {
+                // Encrypt a package left in plaintext by an earlier download before writing new layers into it.
+                await OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(packagePath, _encryptionKey, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            await _syncStore.PreparePackageForWriteAsync(packagePath, ct).ConfigureAwait(false);
         }
 
         await using var packageConnection = OpenPackageConnection(packagePath);

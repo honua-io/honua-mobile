@@ -182,6 +182,8 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
     /// <summary>
     /// Clears cached map area and scene package catalog entries and closes any pooled read-only
     /// map-area GeoPackage connections so subsequent requests observe catalog changes immediately.
+    /// Call this before re-downloading or replacing an active map area package file (especially on Windows,
+    /// where open read handles prevent replacing the file in place).
     /// </summary>
     public void InvalidateCatalogCache()
     {

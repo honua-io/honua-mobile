@@ -63,8 +63,6 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
 
     internal OfflineSqliteConnectionFactory ConnectionFactory => _connectionFactory;
 
-    internal string? PackageEncryptionKey => _connectionFactory.Options.EncryptionKey;
-
     /// <inheritdoc />
     /// <remarks>
     /// Read-only connections to map area packages downloaded in plaintext before package encryption was
@@ -79,6 +77,18 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         }
 
         return OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, key, readOnly);
+    }
+
+    /// <inheritdoc />
+    public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+    {
+        var key = _connectionFactory.Options.EncryptionKey;
+        if (key is not null && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
+        {
+            return OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(databasePath, key, ct);
+        }
+
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc />

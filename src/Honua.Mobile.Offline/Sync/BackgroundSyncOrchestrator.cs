@@ -116,6 +116,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (!_connectivity.IsOnline)
             {
                 return null;
@@ -158,6 +159,10 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
         {
             _lifecycleLock.Release();
         }
+
+        // Wait for any in-flight external RunOnceIfOnlineAsync caller to finish before disposing _runLock.
+        await _runLock.WaitAsync().ConfigureAwait(false);
+        _runLock.Release();
 
         _lifecycleLock.Dispose();
         _runLock.Dispose();

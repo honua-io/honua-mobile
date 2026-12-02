@@ -226,6 +226,30 @@ public sealed class BackgroundSyncOrchestratorTests
         Assert.Equal(1, runner.CallCount);
     }
 
+    [Fact]
+    public async Task DisposeAsync_WaitsForInFlightExternalRunOnceBeforeDisposingRunLock()
+    {
+        var enteredSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new GatedSyncRunner(enteredSync, releaseSync);
+        var connectivity = new ToggleConnectivityProvider { IsOnline = true };
+        var orchestrator = new BackgroundSyncOrchestrator(runner, connectivity);
+
+        var inFlightRun = orchestrator.RunOnceIfOnlineAsync();
+        await enteredSync.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disposeTask = orchestrator.DisposeAsync().AsTask();
+        await Task.Delay(30);
+        Assert.False(disposeTask.IsCompleted);
+
+        releaseSync.SetResult();
+        var result = await inFlightRun;
+        await disposeTask;
+
+        Assert.NotNull(result);
+        Assert.Equal(1, runner.CallCount);
+    }
+
     private static SdkOfflineSyncRunner CreateSdkRunner(
         GeoPackageSdkOfflineStoreAdapter adapter,
         OfflinePackageManifest manifest,

@@ -335,6 +335,57 @@ public sealed class MapAreaDownloaderTests : IDisposable
         Assert.Empty(Directory.GetFiles(outputDirectory, "*.encrypting-*"));
     }
 
+    [Fact]
+    public async Task DownloadAsync_WithDecoratedEncryptedStore_MigratesLegacyPlaintextPackageWithoutConcreteCast()
+    {
+        const string key = "decorated-upgrade-key";
+        var outputDirectory = Path.Combine(_rootDirectory, "decorated-legacy-packages");
+
+        MapAreaDownloadRequest Request(string layerKey) => new()
+        {
+            AreaId = "decorated-area",
+            Name = "Decorated Area",
+            BoundingBox = new BoundingBox(-158.30, 21.20, -157.60, 21.60),
+            OutputDirectory = outputDirectory,
+            MinZoom = 10,
+            MaxZoom = 14,
+            Layers = [new MapLayerDownloadSource { LayerKey = layerKey, SourceUrl = $"https://tiles.honua.test/{layerKey}" }],
+        };
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes($"decorated-payload:{request.RequestUri!.AbsolutePath}")),
+            })));
+
+        string packagePath;
+        await using (var plaintextStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_rootDirectory, "decorated-plain-store.gpkg"),
+        }))
+        {
+            packagePath = (await new MapAreaDownloader(httpClient, plaintextStore).DownloadAsync(Request("roads"))).GeoPackagePath;
+        }
+
+        Assert.True(OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(packagePath));
+
+        await using var innerEncryptedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_rootDirectory, "decorated-encrypted-store.gpkg"),
+            EncryptionKey = key,
+        });
+        var decoratedStore = new ForwardingGeoPackageSyncStoreDecorator(innerEncryptedStore);
+
+        Assert.Equal(1L, await CountLayerPayloadsAsync(decoratedStore, packagePath));
+
+        await new MapAreaDownloader(httpClient, decoratedStore).DownloadAsync(Request("parcels"));
+
+        Assert.False(OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(packagePath));
+        var diskBytes = await File.ReadAllBytesAsync(packagePath);
+        Assert.DoesNotContain("decorated-payload", Encoding.UTF8.GetString(diskBytes), StringComparison.Ordinal);
+        Assert.Equal(2L, await CountLayerPayloadsAsync(decoratedStore, packagePath));
+    }
+
     private static async Task<long> CountLayerPayloadsAsync(IGeoPackageSyncStore store, string packagePath)
     {
         await using var connection = store.CreatePackageConnection(packagePath, readOnly: true);
@@ -386,5 +437,54 @@ public sealed class MapAreaDownloaderTests : IDisposable
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => _handler(request, cancellationToken);
+    }
+
+    private sealed class ForwardingGeoPackageSyncStoreDecorator : IGeoPackageSyncStore
+    {
+        private readonly IGeoPackageSyncStore _inner;
+
+        public ForwardingGeoPackageSyncStoreDecorator(IGeoPackageSyncStore inner) => _inner = inner;
+
+        public bool IsEncrypted => _inner.IsEncrypted;
+
+        public SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
+            => _inner.CreatePackageConnection(databasePath, readOnly);
+
+        public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+            => _inner.PreparePackageForWriteAsync(databasePath, ct);
+
+        public Task InitializeAsync(CancellationToken ct = default) => _inner.InitializeAsync(ct);
+
+        public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => _inner.EnqueueAsync(operation, ct);
+
+        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => _inner.GetPendingAsync(maxCount, ct);
+
+        public Task<int> CountPendingAsync(CancellationToken ct = default) => _inner.CountPendingAsync(ct);
+
+        public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => _inner.MarkSucceededAsync(operationId, ct);
+
+        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => _inner.MarkPendingAsync(operationId, ct);
+
+        public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => _inner.MarkFailedAsync(operationId, failureReason, retryable, ct);
+
+        public Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default) => _inner.SetSyncCursorAsync(cursorKey, cursorValue, ct);
+
+        public Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default) => _inner.GetSyncCursorAsync(cursorKey, ct);
+
+        public Task UpsertMapAreaAsync(MapAreaPackage mapArea, CancellationToken ct = default) => _inner.UpsertMapAreaAsync(mapArea, ct);
+
+        public Task<IReadOnlyList<MapAreaPackage>> ListMapAreasAsync(CancellationToken ct = default) => _inner.ListMapAreasAsync(ct);
+
+        public Task UpsertScenePackageAsync(ScenePackageRecord scenePackage, CancellationToken ct = default) => _inner.UpsertScenePackageAsync(scenePackage, ct);
+
+        public Task<IReadOnlyList<ScenePackageRecord>> ListScenePackagesAsync(CancellationToken ct = default) => _inner.ListScenePackagesAsync(ct);
+
+        public Task DeleteScenePackageAsync(string packageId, CancellationToken ct = default) => _inner.DeleteScenePackageAsync(packageId, ct);
+
+        public Task UpsertFeatureAsync(string layerKey, string featureJson, CancellationToken ct = default) => _inner.UpsertFeatureAsync(layerKey, featureJson, ct);
+
+        public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default) => _inner.DeleteFeatureAsync(layerKey, objectId, ct);
+
+        public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default) => _inner.GetFeaturesAsync(layerKey, ct);
     }
 }

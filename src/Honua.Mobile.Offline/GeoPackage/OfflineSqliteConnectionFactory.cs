@@ -310,10 +310,23 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
-            File.Move(tempPath, fullPath, overwrite: true);
+            // Delete any plaintext WAL/SHM/journal side files after closing the plaintext handle
+            // and before replacing the main file so a crash cannot pair a plaintext WAL with the encrypted DB.
             foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
             {
                 File.Delete(fullPath + suffix);
+            }
+
+            try
+            {
+                File.Move(tempPath, fullPath, overwrite: true);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(
+                    $"Unable to replace '{fullPath}' while encrypting the map area package. "
+                    + "Ensure no read handles remain open on the package (for example, call HonuaVirtualResourceRouter.InvalidateCatalogCache() before re-downloading).",
+                    ex);
             }
         }
         finally
