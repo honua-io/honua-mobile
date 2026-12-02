@@ -88,6 +88,7 @@ public static class HonuaMobileServiceCollectionExtensions
                 FallbackApiKey = options?.ApiKey,
                 AllowInsecureTransportForDevelopment = options?.AllowInsecureTransportForDevelopment ?? false,
                 TimeProvider = options?.TimeProvider ?? TimeProvider.System,
+                CredentialOrigins = options is null ? [] : HonuaMobileClient.GetHonuaOrigins(options),
             });
         });
 
@@ -283,6 +284,12 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>Registers native feature writes and durable native replica downloads for whole layers.</summary>
+    /// <remarks>
+    /// The concrete <see cref="GeoPackageSyncStore"/> is registered as its own singleton. Apps that decorate
+    /// <see cref="IGeoPackageSyncStore"/> must wrap <c>sp.GetRequiredService&lt;GeoPackageSyncStore&gt;()</c>
+    /// rather than constructing a second store, so the native replica runner and the decorator share one
+    /// GeoPackage connection owner.
+    /// </remarks>
     /// <param name="services">The service collection.</param>
     /// <param name="storeOptions">GeoPackage store configuration. Use a separate file for each account.</param>
     /// <param name="manifest">The offline package manifest.</param>
@@ -479,14 +486,26 @@ public static class HonuaMobileServiceCollectionExtensions
         // Singleton services hold an HttpClient for the app lifetime. Using SocketsHttpHandler with
         // a bounded PooledConnectionLifetime and infinite handler lifetime keeps DNS and mobile
         // Wi-Fi <-> cellular transitions fresh while wiring SPKI certificate pins consistently.
+        // Pins apply only to the Honua hosts so third-party tile hosts, CDNs, presigned storage and
+        // external identity providers keep normal platform validation. Automatic redirects are
+        // disabled in favor of HonuaCredentialSafeRedirectHandler, which drops credentials whenever a
+        // redirect crosses origins.
         return builder
             .ConfigurePrimaryHttpMessageHandler(sp =>
             {
-                var pins = sp.GetService<HonuaMobileClientOptions>()?.CertificatePins ?? [];
-                return HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
+                var options = sp.GetService<HonuaMobileClientOptions>();
+                var pins = options?.CertificatePins ?? [];
+                var pinnedHosts = options is null
+                    ? null
+                    : HonuaMobileClient.GetHonuaOrigins(options).Select(origin => origin.Host).ToArray();
+                var handler = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
                     pins,
+                    pinnedHosts,
                     HonuaCertificatePinning.DefaultPooledConnectionLifetime);
+                handler.AllowAutoRedirect = false;
+                return handler;
             })
+            .AddHttpMessageHandler(() => new HonuaCredentialSafeRedirectHandler())
             .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
     }
 }

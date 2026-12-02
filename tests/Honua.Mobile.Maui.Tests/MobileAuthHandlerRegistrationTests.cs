@@ -85,6 +85,7 @@ public sealed class MobileAuthHandlerRegistrationTests
             var typed = Assert.IsType<SocketsHttpHandler>(socketsHandler);
             Assert.Equal(HonuaCertificatePinning.DefaultPooledConnectionLifetime, typed.PooledConnectionLifetime);
             Assert.NotNull(typed.SslOptions.RemoteCertificateValidationCallback);
+            Assert.False(typed.AllowAutoRedirect);
         }
         finally
         {
@@ -146,6 +147,98 @@ public sealed class MobileAuthHandlerRegistrationTests
                 File.Delete(storePath);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("HonuaMapArea")]
+    [InlineData("HonuaScenePackage")]
+    public async Task DownloaderNamedHttpClients_NeverSendCredentialsToForeignHostsOrAcrossRedirects(string clientName)
+    {
+        var storePath = Path.Combine(Path.GetTempPath(), $"honua-foreign-dl-{Guid.NewGuid():N}.gpkg");
+        var seen = new List<(string Url, string? Auth, string? ApiKey)>();
+        try
+        {
+            var services = new ServiceCollection();
+            services
+                .AddHonuaMobileAuth()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = new Uri("https://api.honua.test"),
+                })
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddHonuaMapAreaDownload()
+                .AddHonuaScenePackageDownload();
+
+            services.AddHttpClient(clientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                {
+                    var url = req.RequestUri!.ToString();
+                    seen.Add((
+                        url,
+                        req.Headers.Authorization?.ToString(),
+                        req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values) ? values.FirstOrDefault() : null));
+
+                    return url switch
+                    {
+                        "https://api.honua.test/packages/cross" => Redirect("https://cdn.example.com/signed/asset.bin?sig=abc"),
+                        "https://api.honua.test/packages/same" => Redirect("/packages/same-target"),
+                        "https://api.honua.test/packages/downgrade" => Redirect("http://api.honua.test/packages/plain"),
+                        _ => new HttpResponseMessage(HttpStatusCode.OK),
+                    };
+                }));
+
+            await using var provider = services.BuildServiceProvider();
+            await provider.GetRequiredService<IAuthTokenProvider>()
+                .StoreTokenAsync(new HonuaAuthToken(HonuaAuthScheme.Bearer, "downloader-token"));
+
+            using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(clientName);
+
+            // 1. Third-party host: no credentials.
+            using (var response = await client.GetAsync("https://tiles.example.com/10/5/7.png"))
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+
+            // 2. Honua -> foreign redirect: credentials only on the Honua hop.
+            using (var response = await client.GetAsync("https://api.honua.test/packages/cross"))
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+
+            // 3. Same-origin redirect: credentials re-attached on the next hop.
+            using (var response = await client.GetAsync("https://api.honua.test/packages/same"))
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+
+            // 4. HTTPS -> HTTP downgrade: never followed.
+            using (var response = await client.GetAsync("https://api.honua.test/packages/downgrade"))
+            {
+                Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+            }
+
+            Assert.Equal(("https://tiles.example.com/10/5/7.png", (string?)null, (string?)null), seen[0]);
+            Assert.Equal(("https://api.honua.test/packages/cross", "Bearer downloader-token", (string?)null), seen[1]);
+            Assert.Equal(("https://cdn.example.com/signed/asset.bin?sig=abc", (string?)null, (string?)null), seen[2]);
+            Assert.Equal(("https://api.honua.test/packages/same", "Bearer downloader-token", (string?)null), seen[3]);
+            Assert.Equal(("https://api.honua.test/packages/same-target", "Bearer downloader-token", (string?)null), seen[4]);
+            Assert.Equal(("https://api.honua.test/packages/downgrade", "Bearer downloader-token", (string?)null), seen[5]);
+            Assert.Equal(6, seen.Count);
+        }
+        finally
+        {
+            if (File.Exists(storePath))
+            {
+                File.Delete(storePath);
+            }
+        }
+    }
+
+    private static HttpResponseMessage Redirect(string location)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.Found);
+        response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return response;
     }
 
     private static HttpMessageHandler UnwrapInnermostHandler(HttpMessageHandler handler)

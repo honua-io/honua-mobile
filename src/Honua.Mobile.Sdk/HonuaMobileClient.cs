@@ -118,10 +118,25 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             FallbackApiKey = _options.ApiKey,
             AllowInsecureTransportForDevelopment = _options.AllowInsecureTransportForDevelopment,
             TimeProvider = _options.TimeProvider,
+            CredentialOrigins = GetHonuaOrigins(_options),
         };
 
         var primary = innerHandler ?? HonuaCertificatePinning.CreatePinnedHttpClientHandler(_options.CertificatePins);
         return new HonuaAuthHttpMessageHandler(handlerOptions, primary);
+    }
+
+    /// <summary>
+    /// Returns the Honua origins (REST base URI and optional gRPC endpoint) that may receive mobile
+    /// credentials and SPKI certificate pin enforcement.
+    /// </summary>
+    /// <param name="options">Client options.</param>
+    /// <returns>The distinct Honua origins.</returns>
+    public static IReadOnlyList<Uri> GetHonuaOrigins(HonuaMobileClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.GrpcEndpoint is null || options.GrpcEndpoint == options.BaseUri
+            ? [options.BaseUri]
+            : [options.BaseUri, options.GrpcEndpoint];
     }
 
     /// <summary>

@@ -254,6 +254,7 @@ public sealed class SdkServerIntegrationTests
             {
                 RefreshEndpoint = server.Uri("/oauth/token"),
                 RefreshSkew = TimeSpan.FromMinutes(2),
+                AllowDevelopmentLoopbackHttp = true,
             });
 
         var token = await provider.GetTokenAsync();
@@ -271,7 +272,6 @@ public sealed class SdkServerIntegrationTests
         {
             BaseUri = server.BaseUri,
             ApiKey = "integration-api-key",
-            BearerToken = "integration-bearer-token",
             AllowInsecureTransportForDevelopment = true,
             PreferGrpcForFeatureQueries = false,
             PreferGrpcForFeatureEdits = false,

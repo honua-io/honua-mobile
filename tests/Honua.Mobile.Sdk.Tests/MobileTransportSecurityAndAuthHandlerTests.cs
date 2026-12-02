@@ -141,12 +141,95 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         Assert.Equal(HonuaCertificatePinning.DefaultPooledConnectionLifetime, unpinnedSockets.PooledConnectionLifetime);
         Assert.Null(unpinnedSockets.SslOptions.RemoteCertificateValidationCallback);
 
-        using var pinnedSockets = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([prefixedPin], TimeSpan.FromMinutes(3));
+        using var pinnedSockets = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([prefixedPin], pooledConnectionLifetime: TimeSpan.FromMinutes(3));
         Assert.Equal(TimeSpan.FromMinutes(3), pinnedSockets.PooledConnectionLifetime);
         Assert.NotNull(pinnedSockets.SslOptions.RemoteCertificateValidationCallback);
         Assert.True(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), trustedCert, null, SslPolicyErrors.None));
         Assert.False(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), rogueCert, null, SslPolicyErrors.None));
         Assert.False(pinnedSockets.SslOptions.RemoteCertificateValidationCallback!(new object(), trustedCert, null, SslPolicyErrors.RemoteCertificateChainErrors));
+    }
+
+    [Fact]
+    public void HonuaCertificatePinning_HostScopedPins_EnforceOnlyForHonuaHosts()
+    {
+        using var trustedCert = CreateSelfSignedCert("CN=api.honua.test");
+        using var foreignCert = CreateSelfSignedCert("CN=tiles.example.com");
+        var pins = new[] { HonuaCertificatePinning.ComputeSpkiPin(trustedCert) };
+        var hosts = HonuaCertificatePinning.NormalizeHosts(["api.honua.test", "grpc.honua.test."]);
+
+        // Honua hosts: pin required.
+        Assert.True(HonuaCertificatePinning.IsTrustedForHost("api.honua.test", trustedCert, SslPolicyErrors.None, pins, hosts));
+        Assert.True(HonuaCertificatePinning.IsTrustedForHost("API.HONUA.TEST", trustedCert, SslPolicyErrors.None, pins, hosts));
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost("api.honua.test", foreignCert, SslPolicyErrors.None, pins, hosts));
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost("grpc.honua.test", foreignCert, SslPolicyErrors.None, pins, hosts));
+
+        // Foreign hosts with a valid platform chain: accepted without the Honua pin.
+        Assert.True(HonuaCertificatePinning.IsTrustedForHost("tiles.example.com", foreignCert, SslPolicyErrors.None, pins, hosts));
+
+        // Foreign hosts with platform errors: still rejected (pinning is never a downgrade).
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost("tiles.example.com", foreignCert, SslPolicyErrors.RemoteCertificateChainErrors, pins, hosts));
+
+        // Unknown target host: fail closed (pins enforced).
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost(null, foreignCert, SslPolicyErrors.None, pins, hosts));
+
+        // No host scope: pins enforced everywhere.
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost("tiles.example.com", foreignCert, SslPolicyErrors.None, pins, null));
+
+        // Callback with an SslStream sender whose target host is unknown fails closed.
+        var callback = HonuaCertificatePinning.CreateRemoteCertificateValidationCallback(pins, ["api.honua.test"]);
+        Assert.NotNull(callback);
+        using var sslStream = new SslStream(new MemoryStream());
+        Assert.False(callback!(sslStream, foreignCert, null, SslPolicyErrors.None));
+        Assert.True(callback!(sslStream, trustedCert, null, SslPolicyErrors.None));
+    }
+
+    [Fact]
+    public async Task HonuaAuthHttpMessageHandler_CredentialOrigins_NeverSendsCredentialsToForeignOrigins()
+    {
+        var seen = new List<(Uri? Uri, string? Auth, string? ApiKey)>();
+        using var handler = new HonuaAuthHttpMessageHandler(
+            new HonuaAuthHttpMessageHandlerOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                BearerToken = "honua-bearer",
+                CredentialOrigins = [new Uri("https://api.honua.test")],
+            },
+            new StubHttpMessageHandler(req =>
+            {
+                seen.Add((
+                    req.RequestUri,
+                    req.Headers.Authorization?.ToString(),
+                    req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values) ? values.FirstOrDefault() : null));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }));
+
+        using var client = new HttpClient(handler);
+        await client.GetAsync("https://api.honua.test/features");
+        await client.GetAsync("https://tiles.example.com/0/0/0.png");
+        await client.GetAsync("https://api.honua.test:8443/features");
+        await client.GetAsync("http://api.honua.test/features");
+
+        Assert.Equal("Bearer honua-bearer", seen[0].Auth);
+        Assert.All(seen.Skip(1), entry =>
+        {
+            Assert.Null(entry.Auth);
+            Assert.Null(entry.ApiKey);
+        });
+    }
+
+    [Fact]
+    public void HonuaMobileClient_GetHonuaOrigins_IncludesDistinctGrpcEndpoint()
+    {
+        Assert.Equal(
+            [new Uri("https://api.honua.test")],
+            HonuaMobileClient.GetHonuaOrigins(new HonuaMobileClientOptions { BaseUri = new Uri("https://api.honua.test") }));
+        Assert.Equal(
+            [new Uri("https://api.honua.test"), new Uri("https://grpc.honua.test")],
+            HonuaMobileClient.GetHonuaOrigins(new HonuaMobileClientOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                GrpcEndpoint = new Uri("https://grpc.honua.test"),
+            }));
     }
 
     [Fact]

@@ -107,9 +107,17 @@ public static class HonuaCertificatePinning
     /// <see cref="SocketsHttpHandler"/>, or returns <see langword="null"/> when <paramref name="pins"/> is empty.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
+    /// <param name="pinnedHosts">
+    /// Optional host names the pins apply to (for example the Honua API and gRPC hosts). When supplied, TLS
+    /// connections to other hosts (third-party tile hosts, CDNs, presigned storage, external identity
+    /// providers) receive normal platform validation only, so the Honua SPKI pins never break foreign hosts.
+    /// When <see langword="null"/>, pins are enforced for every host. A connection whose target host cannot
+    /// be determined is always pinned (fail closed).
+    /// </param>
     /// <returns>A validation callback, or <see langword="null"/> when pinning is disabled.</returns>
     public static RemoteCertificateValidationCallback? CreateRemoteCertificateValidationCallback(
-        IReadOnlyCollection<string> pins)
+        IReadOnlyCollection<string> pins,
+        IReadOnlyCollection<string>? pinnedHosts = null)
     {
         ArgumentNullException.ThrowIfNull(pins);
         if (pins.Count == 0)
@@ -118,20 +126,17 @@ public static class HonuaCertificatePinning
         }
 
         var normalizedPins = NormalizePins(pins);
-        return (_, certificate, _, errors) =>
+        var normalizedHosts = NormalizeHosts(pinnedHosts);
+        return (sender, certificate, _, errors) =>
         {
-            if (certificate is X509Certificate2 cert2)
+            var targetHost = (sender as SslStream)?.TargetHostName;
+            if (certificate is null or X509Certificate2)
             {
-                return IsTrustedNormalized(cert2, errors, normalizedPins);
-            }
-
-            if (certificate is null)
-            {
-                return IsTrustedNormalized(null, errors, normalizedPins);
+                return IsTrustedForHost(targetHost, certificate as X509Certificate2, errors, normalizedPins, normalizedHosts);
             }
 
             using var converted = new X509Certificate2(certificate);
-            return IsTrustedNormalized(converted, errors, normalizedPins);
+            return IsTrustedForHost(targetHost, converted, errors, normalizedPins, normalizedHosts);
         };
     }
 
@@ -161,12 +166,16 @@ public static class HonuaCertificatePinning
     /// <paramref name="pins"/> is non-empty.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
+    /// <param name="pinnedHosts">
+    /// Optional host names the pins apply to. See <see cref="CreateRemoteCertificateValidationCallback"/>.
+    /// </param>
     /// <param name="pooledConnectionLifetime">
     /// Optional lifetime for pooled connections. Defaults to <see cref="DefaultPooledConnectionLifetime"/>.
     /// </param>
     /// <returns>A configured <see cref="SocketsHttpHandler"/>.</returns>
     public static SocketsHttpHandler CreatePinnedSocketsHttpHandler(
         IReadOnlyCollection<string> pins,
+        IReadOnlyCollection<string>? pinnedHosts = null,
         TimeSpan? pooledConnectionLifetime = null)
     {
         ArgumentNullException.ThrowIfNull(pins);
@@ -176,13 +185,74 @@ public static class HonuaCertificatePinning
             PooledConnectionLifetime = pooledConnectionLifetime ?? DefaultPooledConnectionLifetime,
         };
 
-        var callback = CreateRemoteCertificateValidationCallback(pins);
+        var callback = CreateRemoteCertificateValidationCallback(pins, pinnedHosts);
         if (callback is not null)
         {
             handler.SslOptions.RemoteCertificateValidationCallback = callback;
         }
 
         return handler;
+    }
+
+    internal static bool IsTrustedForHost(
+        string? targetHost,
+        X509Certificate2? leaf,
+        SslPolicyErrors errors,
+        string[] normalizedPins,
+        HashSet<string>? normalizedPinnedHosts)
+    {
+        // Pinning is additive: platform chain/name errors always reject, for every host.
+        if (errors != SslPolicyErrors.None)
+        {
+            return false;
+        }
+
+        var host = NormalizeHost(targetHost);
+        if (normalizedPinnedHosts is not null &&
+            host is not null &&
+            !normalizedPinnedHosts.Contains(host))
+        {
+            // Not a Honua host: platform validation (already passed) governs.
+            return true;
+        }
+
+        return IsTrustedNormalized(leaf, errors, normalizedPins);
+    }
+
+    internal static HashSet<string>? NormalizeHosts(IReadOnlyCollection<string>? hosts)
+    {
+        if (hosts is null)
+        {
+            return null;
+        }
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in hosts)
+        {
+            var normalized = NormalizeHost(host);
+            if (normalized is not null)
+            {
+                set.Add(normalized);
+            }
+        }
+
+        return set;
+    }
+
+    private static string? NormalizeHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return null;
+        }
+
+        var trimmed = host.Trim().TrimEnd('.');
+        if (trimmed.Length > 2 && trimmed[0] == '[' && trimmed[^1] == ']')
+        {
+            trimmed = trimmed[1..^1];
+        }
+
+        return trimmed.Length == 0 ? null : trimmed;
     }
 
     private static bool IsTrustedNormalized(
