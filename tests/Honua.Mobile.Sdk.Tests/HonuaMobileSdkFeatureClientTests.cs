@@ -511,6 +511,53 @@ public sealed class HonuaMobileSdkFeatureClientTests
         Assert.Equal(cancelOnRequest, requests);
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.OK, false)]
+    [InlineData(false, HttpStatusCode.NotFound, true)]
+    [InlineData(true, HttpStatusCode.OK, true)]
+    [InlineData(true, HttpStatusCode.Forbidden, false)]
+    public async Task ListAttachmentsAsync_StalledResponseBodyHonorsRequestTimeout(
+        bool useFallback, HttpStatusCode stalledStatus, bool useTransportTimeout)
+    {
+        var body = new System.IO.Pipelines.Pipe();
+        var requests = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            requests++;
+            if (useFallback && requests == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(stalledStatus)
+            {
+                Content = new StreamContent(body.Reader.AsStream()),
+            });
+        });
+        var shortTimeout = TimeSpan.FromMilliseconds(250);
+        using var http = new HttpClient(handler)
+        {
+            Timeout = useTransportTimeout ? shortTimeout : Timeout.InfiniteTimeSpan,
+        };
+        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test"),
+            PreferGrpcForFeatureQueries = false,
+            Timeout = useTransportTimeout ? Timeout.InfiniteTimeSpan : shortTimeout,
+        });
+
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                mobile.ListAttachmentsAsync(AttachmentListRequest()).WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(useFallback ? 2 : 1, requests);
+        }
+        finally
+        {
+            await body.Writer.CompleteAsync();
+        }
+    }
+
     private static FeatureAttachmentListRequest AttachmentListRequest() => new()
     {
         Source = new FeatureSource { ServiceId = "Utilities/Assets", LayerId = 0 },

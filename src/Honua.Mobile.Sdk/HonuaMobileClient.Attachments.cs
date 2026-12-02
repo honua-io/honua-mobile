@@ -41,23 +41,42 @@ public sealed partial class HonuaMobileClient
         {
             try
             {
-                return await _featureServerClient.ListAttachmentsAsync(request, ct).ConfigureAwait(false);
+                using var deadline = CreateAttachmentMetadataDeadline(ct);
+                var featureClient = new HonuaFeatureServerClient(_attachmentMetadataHttp);
+                return await featureClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
             catch (HonuaFeatureServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
                 ct.ThrowIfCancellationRequested();
                 // The legacy layer query is rooted at the server origin even when the per-feature URL has a prefix.
-                var layerClient = new HonuaFeatureServerClient(_sdkHttp, new HonuaFeatureServerClientOptions
+                using var deadline = CreateAttachmentMetadataDeadline(ct);
+                var layerClient = new HonuaFeatureServerClient(_attachmentMetadataHttp, new HonuaFeatureServerClientOptions
                 {
                     RootAddress = new Uri(_baseUri, "/"),
                 });
-                return await layerClient.QueryAttachmentsAsync(request, ct).ConfigureAwait(false);
+                return await layerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
         }
         catch (HonuaFeatureServerException ex)
         {
             throw ToMobileApiException("FeatureServer attachments", ex);
         }
+    }
+
+    private CancellationTokenSource CreateAttachmentMetadataDeadline(CancellationToken ct)
+    {
+        // HttpClient.Timeout ends at headers for streamed responses. Keep the shorter
+        // configured deadline active through the SDK's bounded read of this response.
+        var timeout = _requestTimeout;
+        var transportTimeout = _http.Timeout;
+        if (transportTimeout != Timeout.InfiniteTimeSpan && (timeout == Timeout.InfiniteTimeSpan || transportTimeout < timeout))
+        {
+            timeout = transportTimeout;
+        }
+
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        return deadline;
     }
 
     /// <summary>
