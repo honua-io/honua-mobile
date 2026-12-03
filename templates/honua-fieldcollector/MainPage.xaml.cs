@@ -30,6 +30,8 @@ public partial class MainPage : ContentPage
 
     private HonuaDeviceLocation? _lastLocation;
     private int _recordsCollected;
+    private string? _pendingOperationId;
+    private long? _pendingObjectId;
 
     public MainPage(
         ILogger<MainPage> logger,
@@ -146,8 +148,8 @@ public partial class MainPage : ContentPage
         var notes = NotesEditor.Text?.Trim() ?? string.Empty;
         var coordinate = _lastLocation?.Coordinate ?? MapView.Center;
         var createdAt = DateTimeOffset.UtcNow;
-        var objectId = createdAt.ToUnixTimeMilliseconds();
-        var operationId = $"inspection-{Guid.NewGuid():N}";
+        var objectId = _pendingObjectId ??= createdAt.ToUnixTimeMilliseconds();
+        var operationId = _pendingOperationId ??= $"inspection-{Guid.NewGuid():N}";
         var inspectionDateIso = createdAt.ToString("O", CultureInfo.InvariantCulture);
 
         var featureAttributes = new Dictionary<string, JsonElement>
@@ -185,7 +187,8 @@ public partial class MainPage : ContentPage
         try
         {
             ShowLoading(true, "Saving offline record...");
-            await _syncStore.UpsertFeatureAsync(InspectionLayerKey, cachedPayload);
+            // Persist the durable upload journal entry before updating the local map cache so a crash
+            // or failed cache write never leaves an unjournaled feature row that a baseline sync could drop.
             await _changeJournal.EnqueueAsync(new OfflineChangeJournalEntry
             {
                 OperationId = operationId,
@@ -206,13 +209,28 @@ public partial class MainPage : ContentPage
                 CreatedAtUtc = createdAt,
             });
 
+            var cacheUpdated = true;
+            try
+            {
+                await _syncStore.UpsertFeatureAsync(InspectionLayerKey, cachedPayload);
+            }
+            catch (Exception ex)
+            {
+                cacheUpdated = false;
+                _logger.LogWarning(ex, "Inspection {OperationId} queued for upload, but local map cache update failed.", operationId);
+            }
+
+            _pendingOperationId = null;
+            _pendingObjectId = null;
             _recordsCollected++;
             SiteNameEntry.Text = string.Empty;
             NotesEditor.Text = string.Empty;
 
             await RefreshStatisticsAsync();
             AddActivity("Saved", $"Inspection #{_recordsCollected}", $"{siteName} ({status})");
-            SyncStatusLabel.Text = $"Saved '{siteName}' to offline queue";
+            SyncStatusLabel.Text = cacheUpdated
+                ? $"Saved '{siteName}' to offline queue"
+                : $"Queued '{siteName}' for upload (local cache preview pending)";
         }
         catch (Exception ex)
         {
