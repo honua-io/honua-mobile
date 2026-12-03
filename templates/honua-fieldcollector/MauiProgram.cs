@@ -29,7 +29,6 @@ public static class MauiProgram
 
         builder.Services
             .AddSingleton<MainPage>()
-            .AddHonuaDeviceLocation()
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("HONUA_SERVER_ENDPOINT"),
@@ -54,6 +53,10 @@ public static class MauiProgram
                 SyncInterval = TimeSpan.FromMinutes(5),
                 RunImmediately = false,
             });
+
+#if ANDROID || IOS || MACCATALYST
+        builder.Services.AddHonuaDeviceLocation();
+#endif
 
 #if DEBUG
         builder.Logging.AddDebug();

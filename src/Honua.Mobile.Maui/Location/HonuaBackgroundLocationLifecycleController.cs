@@ -48,6 +48,7 @@ public sealed class HonuaBackgroundLocationLifecycleController : IDisposable, IA
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             _requested = request;
 
             if (_batterySaverDeferralActive && AllowsBatterySaverDeferral(request))

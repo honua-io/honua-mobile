@@ -142,7 +142,7 @@ public sealed class InspectionArrivalSink : IHonuaGeofenceWorkflowEventSink
 
     public ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
     {
-        if (workflowEvent.SdkTransition == HonuaGeofenceTransition.Entered)
+        if (workflowEvent.SdkTransition == Honua.Sdk.Geometry.HonuaGeofenceTransition.Entered)
         {
             _arrivals.Add(workflowEvent);
         }

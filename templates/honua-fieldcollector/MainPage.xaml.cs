@@ -6,17 +6,25 @@ using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
+using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Extensions.Logging;
+using MobileSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace HonuaFieldCollector;
 
 public partial class MainPage : ContentPage
 {
-    private const string InspectionLayerKey = "mobile-offline-field-ops-v1:mobile_offline_demo/FeatureServer/68910";
+    private const string OfflinePackageId = "mobile-offline-field-ops-v1";
+    private const string InspectionSourceId = "mobile_offline_demo/FeatureServer/68910";
+    private const string InspectionServiceId = "mobile_offline_demo";
+    private const int InspectionLayerId = 68910;
+    private const string InspectionLayerKey = $"sdk-package:{OfflinePackageId}:{InspectionSourceId}";
 
     private readonly ILogger<MainPage> _logger;
     private readonly IGeoPackageSyncStore _syncStore;
-    private readonly IOfflineSyncRunner _syncRunner;
+    private readonly IOfflineChangeJournal _changeJournal;
+    private readonly MobileSyncRunner _syncRunner;
     private readonly HonuaDeviceLocationCoordinator? _locationCoordinator;
     private readonly ObservableCollection<ActivityItem> _recentActivity = [];
 
@@ -26,12 +34,14 @@ public partial class MainPage : ContentPage
     public MainPage(
         ILogger<MainPage> logger,
         IGeoPackageSyncStore syncStore,
-        IOfflineSyncRunner syncRunner,
+        IOfflineChangeJournal changeJournal,
+        MobileSyncRunner syncRunner,
         HonuaDeviceLocationCoordinator? locationCoordinator = null)
     {
         InitializeComponent();
         _logger = logger;
         _syncStore = syncStore;
+        _changeJournal = changeJournal;
         _syncRunner = syncRunner;
         _locationCoordinator = locationCoordinator;
 
@@ -135,10 +145,26 @@ public partial class MainPage : ContentPage
         var status = StatusPicker.SelectedItem as string ?? "Pass";
         var notes = NotesEditor.Text?.Trim() ?? string.Empty;
         var coordinate = _lastLocation?.Coordinate ?? MapView.Center;
-        var objectId = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var createdAt = DateTimeOffset.UtcNow;
+        var objectId = createdAt.ToUnixTimeMilliseconds();
         var operationId = $"inspection-{Guid.NewGuid():N}";
+        var inspectionDateIso = createdAt.ToString("O", CultureInfo.InvariantCulture);
 
-        var payload = JsonSerializer.Serialize(new
+        var featureAttributes = new Dictionary<string, JsonElement>
+        {
+            ["objectid"] = JsonSerializer.SerializeToElement(objectId),
+            ["site_name"] = JsonSerializer.SerializeToElement(siteName),
+            ["status"] = JsonSerializer.SerializeToElement(status),
+            ["notes"] = JsonSerializer.SerializeToElement(notes),
+            ["inspection_date"] = JsonSerializer.SerializeToElement(inspectionDateIso),
+        };
+        var geometryElement = JsonSerializer.SerializeToElement(new
+        {
+            x = coordinate.Longitude,
+            y = coordinate.Latitude,
+            spatialReference = new { wkid = 4326 },
+        });
+        var cachedPayload = JsonSerializer.Serialize(new
         {
             type = "Feature",
             properties = new
@@ -147,7 +173,7 @@ public partial class MainPage : ContentPage
                 site_name = siteName,
                 status,
                 notes,
-                inspection_date = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                inspection_date = inspectionDateIso,
             },
             geometry = new
             {
@@ -159,16 +185,26 @@ public partial class MainPage : ContentPage
         try
         {
             ShowLoading(true, "Saving offline record...");
-            await _syncStore.UpsertFeatureAndEnqueueAsync(
-                new OfflineEditOperation
+            await _syncStore.UpsertFeatureAsync(InspectionLayerKey, cachedPayload);
+            await _changeJournal.EnqueueAsync(new OfflineChangeJournalEntry
+            {
+                OperationId = operationId,
+                PackageId = OfflinePackageId,
+                SourceId = InspectionSourceId,
+                Source = new FeatureSource
                 {
-                    OperationId = operationId,
-                    LayerKey = InspectionLayerKey,
-                    TargetCollection = "mobile_offline_demo",
-                    OperationType = OfflineOperationType.Add,
-                    PayloadJson = payload,
+                    ServiceId = InspectionServiceId,
+                    LayerId = InspectionLayerId,
                 },
-                payload);
+                OperationKind = OfflineEditOperationKind.Add,
+                Feature = new FeatureEditFeature
+                {
+                    ObjectId = objectId,
+                    Attributes = featureAttributes,
+                    Geometry = geometryElement,
+                },
+                CreatedAtUtc = createdAt,
+            });
 
             _recordsCollected++;
             SiteNameEntry.Text = string.Empty;

@@ -442,7 +442,7 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
 
     internal static void ValidateSqlIdentifier(string identifier, string parameterName)
     {
-        if (!Regex.IsMatch(identifier, @"^[a-zA-Z_][a-zA-Z0-9_]*$"))
+        if (!Regex.IsMatch(identifier, @"^[a-zA-Z_][a-zA-Z0-9_]*\z"))
         {
             throw new ArgumentException($"Invalid SQL identifier: '{identifier}'", parameterName);
         }

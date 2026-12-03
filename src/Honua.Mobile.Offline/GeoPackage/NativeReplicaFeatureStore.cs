@@ -31,6 +31,7 @@ internal sealed record NativeReplicaCursor(string? Checkpoint, string? PageToken
 public sealed class NativeReplicaFeatureStore : IDisposable, IAsyncDisposable
 {
     private const int DefaultSrsId = 4326;
+    private const int MaxFeatureTableAttributeColumns = 256;
     private const string DefaultCrsIdentifier = "EPSG:4326";
     private const string Wgs84Definition = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
     private const string WebMercatorDefinition = "PROJCS[\"WGS 84 / Pseudo-Mercator\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]],PROJECTION[\"Mercator_1SP\"],PARAMETER[\"central_meridian\",0],PARAMETER[\"scale_factor\",1],PARAMETER[\"false_easting\",0],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1],AXIS[\"X\",EAST],AXIS[\"Y\",NORTH],AUTHORITY[\"EPSG\",\"3857\"]]";
@@ -55,6 +56,15 @@ CREATE TABLE IF NOT EXISTS honua_feature_layers (
     srs_id INTEGER NOT NULL DEFAULT 4326,
     updated_at_utc TEXT NOT NULL,
     CONSTRAINT fk_hfl_srs_id FOREIGN KEY (srs_id) REFERENCES gpkg_spatial_ref_sys(srs_id)
+);
+
+CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
+    layer_key TEXT NOT NULL,
+    property_name TEXT NOT NULL,
+    column_name TEXT NOT NULL,
+    sqlite_type TEXT NOT NULL,
+    PRIMARY KEY (layer_key, property_name),
+    UNIQUE (layer_key, column_name)
 );
 
 INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id)
@@ -166,6 +176,20 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
             await pragmaCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
+        await using (var createAttrMapCmd = connection.CreateCommand())
+        {
+            createAttrMapCmd.CommandText = @"
+CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
+    layer_key TEXT NOT NULL,
+    property_name TEXT NOT NULL,
+    column_name TEXT NOT NULL,
+    sqlite_type TEXT NOT NULL,
+    PRIMARY KEY (layer_key, property_name),
+    UNIQUE (layer_key, column_name)
+);";
+            await createAttrMapCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_feature_layers", "feature_table_name", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
@@ -257,25 +281,24 @@ LIMIT 1;
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
-            var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, parsed, ct).ConfigureAwait(false);
             var featureTableName = GetOgcFeatureTableName(layerKey);
+            var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, parsed, ct).ConfigureAwait(false);
             var batchGeometryType = ResolveBatchOgcGeometryTypeName(parsed);
-            var existingColumns = await EnsureOgcFeatureTableAsync(
+            var tableState = await EnsureOgcFeatureTableAsync(
                 connection,
                 layerKey,
                 featureTableName,
                 srsId,
                 batchGeometryType,
                 ct).ConfigureAwait(false);
+            await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, parsed, ct).ConfigureAwait(false);
 
             for (var i = 0; i < parsed.Length; i++)
             {
                 await WriteFeatureRowCoreAsync(
                     connection,
                     layerKey,
-                    featureTableName,
-                    srsId,
-                    existingColumns,
+                    tableState,
                     parsed[i],
                     featureJsons[i],
                     expiresAtUtc,
@@ -553,22 +576,47 @@ ORDER BY object_id ASC;
                         DELETE FROM honua_feature_layers WHERE layer_key = $layer;
                         """, ct, ("$layer", layerKey)).ConfigureAwait(false);
 
-                    await using var command = connection.CreateCommand();
-                    command.CommandText = "SELECT feature_json FROM honua_native_replica_staging WHERE cursor_key = $key ORDER BY object_id;";
-                    command.Parameters.AddWithValue("$key", scope);
-                    var wroteStaged = false;
-                    await using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+                    var stagedRows = new List<(string Json, FeatureCacheRecord Parsed)>();
+                    await using (var command = connection.CreateCommand())
                     {
+                        command.CommandText = "SELECT feature_json FROM honua_native_replica_staging WHERE cursor_key = $key ORDER BY object_id;";
+                        command.Parameters.AddWithValue("$key", scope);
+                        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                         while (await reader.ReadAsync(ct).ConfigureAwait(false))
                         {
                             var json = reader.GetString(0);
-                            await WriteFeatureCoreAsync(connection, layerKey, ParseFeatureCacheRecord(json, null),
-                                json, expiresAtUtc, ct, refreshBounds: false).ConfigureAwait(false);
-                            wroteStaged = true;
+                            stagedRows.Add((json, ParseFeatureCacheRecord(json, null)));
                         }
                     }
 
-                    if (wroteStaged)
+                    if (stagedRows.Count > 0)
+                    {
+                        var stagedParsed = stagedRows.Select(static r => r.Parsed).ToArray();
+                        var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, stagedParsed, ct).ConfigureAwait(false);
+                        var tableState = await EnsureOgcFeatureTableAsync(
+                            connection,
+                            layerKey,
+                            featureTableName,
+                            srsId,
+                            ResolveBatchOgcGeometryTypeName(stagedParsed),
+                            ct).ConfigureAwait(false);
+                        await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, stagedParsed, ct).ConfigureAwait(false);
+
+                        foreach (var staged in stagedRows)
+                        {
+                            await WriteFeatureRowCoreAsync(
+                                connection,
+                                layerKey,
+                                tableState,
+                                staged.Parsed,
+                                staged.Json,
+                                expiresAtUtc,
+                                ct).ConfigureAwait(false);
+                        }
+
+                        await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
+                    }
+                    else if (await SqliteTableExistsAsync(connection, featureTableName, ct).ConfigureAwait(false))
                     {
                         await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
                     }
@@ -586,9 +634,30 @@ ORDER BY object_id ASC;
                     await RemoveFeatureCoreAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
                 }
 
-                foreach (var feature in features)
+                if (features.Length > 0)
                 {
-                    await WriteFeatureCoreAsync(connection, layerKey, feature.Parsed, feature.Json, expiresAtUtc, ct, refreshBounds: false).ConfigureAwait(false);
+                    var deltaParsed = features.Select(static f => f.Parsed).ToArray();
+                    var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, deltaParsed, ct).ConfigureAwait(false);
+                    var tableState = await EnsureOgcFeatureTableAsync(
+                        connection,
+                        layerKey,
+                        featureTableName,
+                        srsId,
+                        ResolveBatchOgcGeometryTypeName(deltaParsed),
+                        ct).ConfigureAwait(false);
+                    await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, deltaParsed, ct).ConfigureAwait(false);
+
+                    foreach (var feature in features)
+                    {
+                        await WriteFeatureRowCoreAsync(
+                            connection,
+                            layerKey,
+                            tableState,
+                            feature.Parsed,
+                            feature.Json,
+                            expiresAtUtc,
+                            ct).ConfigureAwait(false);
+                    }
                 }
 
                 if (deletedObjectIds.Count > 0 || features.Length > 0)
@@ -749,7 +818,7 @@ ORDER BY f.object_id ASC;
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
 
-        if (Regex.IsMatch(layerKey, "^[a-z][a-z0-9_]{0,47}$", RegexOptions.CultureInvariant) &&
+        if (Regex.IsMatch(layerKey, @"^[a-z][a-z0-9_]{0,47}\z", RegexOptions.CultureInvariant) &&
             !layerKey.Contains("__", StringComparison.Ordinal))
         {
             var direct = "features_" + layerKey;
@@ -796,20 +865,19 @@ ORDER BY f.object_id ASC;
         var geometryTypeName = feature.Geometry is not null
             ? GeoPackageBinaryGeometry.GetOgcGeometryTypeName(feature.Geometry)
             : null;
-        var existingColumns = await EnsureOgcFeatureTableAsync(
+        var tableState = await EnsureOgcFeatureTableAsync(
             connection,
             layerKey,
             featureTableName,
             authoritativeSrsId,
             geometryTypeName,
             ct).ConfigureAwait(false);
+        await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, [feature], ct).ConfigureAwait(false);
 
         await WriteFeatureRowCoreAsync(
             connection,
             layerKey,
-            featureTableName,
-            authoritativeSrsId,
-            existingColumns,
+            tableState,
             feature,
             featureJson,
             expiresAtUtc,
@@ -824,9 +892,7 @@ ORDER BY f.object_id ASC;
     private async Task WriteFeatureRowCoreAsync(
         SqliteConnection connection,
         string layerKey,
-        string featureTableName,
-        int srsId,
-        HashSet<string> existingOgcColumns,
+        LayerOgcTableState tableState,
         FeatureCacheRecord feature,
         string featureJson,
         DateTimeOffset? expiresAtUtc,
@@ -835,7 +901,7 @@ ORDER BY f.object_id ASC;
         var objectId = feature.ObjectId;
         var extent = feature.Extent;
         var gpkgGeometryBlob = feature.Geometry is not null
-            ? GeoPackageBinaryGeometry.Encode(feature.Geometry, srsId)
+            ? GeoPackageBinaryGeometry.Encode(feature.Geometry, tableState.SrsId)
             : null;
 
         await using (var command = connection.CreateCommand())
@@ -870,8 +936,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
 
         await UpsertOgcFeatureTableRowAsync(
             connection,
-            featureTableName,
-            existingOgcColumns,
+            tableState,
             objectId,
             gpkgGeometryBlob,
             feature.Attributes,
@@ -1830,77 +1895,81 @@ WHERE l.feature_table_name IS NULL OR c.table_name IS NULL;
 
         foreach (var layerKey in layersToBackfill)
         {
-            var rows = new List<string>();
-            await using (var readRows = connection.CreateCommand())
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+            try
             {
-                readRows.CommandText = "SELECT feature_json FROM honua_features WHERE layer_key = $layer_key ORDER BY object_id ASC;";
-                readRows.Parameters.AddWithValue("$layer_key", layerKey);
-                await using var rowReader = await readRows.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await rowReader.ReadAsync(ct).ConfigureAwait(false))
+                var rows = new List<string>();
+                await using (var readRows = connection.CreateCommand())
                 {
-                    rows.Add(rowReader.GetString(0));
-                }
-            }
-
-            if (rows.Count == 0)
-            {
-                continue;
-            }
-
-            var parsed = new List<FeatureCacheRecord>(rows.Count);
-            foreach (var rawJson in rows)
-            {
-                try
-                {
-                    parsed.Add(ExtractFeatureCacheRecord(rawJson));
-                }
-                catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-                {
-                }
-            }
-
-            if (parsed.Count == 0)
-            {
-                continue;
-            }
-
-            var parsedArray = parsed.ToArray();
-            var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, parsedArray, ct).ConfigureAwait(false);
-            var featureTableName = GetOgcFeatureTableName(layerKey);
-            var geometryType = ResolveBatchOgcGeometryTypeName(parsedArray);
-            var existingColumns = await EnsureOgcFeatureTableAsync(
-                connection,
-                layerKey,
-                featureTableName,
-                srsId,
-                geometryType,
-                ct).ConfigureAwait(false);
-
-            foreach (var item in parsedArray)
-            {
-                var blob = item.Geometry is not null
-                    ? GeoPackageBinaryGeometry.Encode(item.Geometry, srsId)
-                    : null;
-                await using (var updateBlob = connection.CreateCommand())
-                {
-                    updateBlob.CommandText = "UPDATE honua_features SET geom = $geom WHERE layer_key = $layer_key AND object_id = $object_id;";
-                    updateBlob.Parameters.AddWithValue("$geom", blob is not null ? blob : DBNull.Value);
-                    updateBlob.Parameters.AddWithValue("$layer_key", layerKey);
-                    updateBlob.Parameters.AddWithValue("$object_id", item.ObjectId);
-                    await updateBlob.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    readRows.CommandText = "SELECT feature_json FROM honua_features WHERE layer_key = $layer_key ORDER BY object_id ASC;";
+                    readRows.Parameters.AddWithValue("$layer_key", layerKey);
+                    await using var rowReader = await readRows.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await rowReader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        rows.Add(rowReader.GetString(0));
+                    }
                 }
 
-                await UpsertOgcFeatureTableRowAsync(
-                    connection,
-                    featureTableName,
-                    existingColumns,
-                    item.ObjectId,
-                    blob,
-                    item.Attributes,
-                    ct).ConfigureAwait(false);
-            }
+                var parsed = new List<FeatureCacheRecord>(rows.Count);
+                foreach (var rawJson in rows)
+                {
+                    try
+                    {
+                        parsed.Add(ExtractFeatureCacheRecord(rawJson));
+                    }
+                    catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+                    {
+                    }
+                }
 
-            await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
+                if (parsed.Count > 0)
+                {
+                    var parsedArray = parsed.ToArray();
+                    var srsId = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, parsedArray, ct).ConfigureAwait(false);
+                    var featureTableName = GetOgcFeatureTableName(layerKey);
+                    var geometryType = ResolveBatchOgcGeometryTypeName(parsedArray);
+                    var tableState = await EnsureOgcFeatureTableAsync(
+                        connection,
+                        layerKey,
+                        featureTableName,
+                        srsId,
+                        geometryType,
+                        ct).ConfigureAwait(false);
+                    await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, parsedArray, ct).ConfigureAwait(false);
+
+                    foreach (var item in parsedArray)
+                    {
+                        var blob = item.Geometry is not null
+                            ? GeoPackageBinaryGeometry.Encode(item.Geometry, srsId)
+                            : null;
+                        await using (var updateBlob = connection.CreateCommand())
+                        {
+                            updateBlob.CommandText = "UPDATE honua_features SET geom = $geom WHERE layer_key = $layer_key AND object_id = $object_id;";
+                            updateBlob.Parameters.AddWithValue("$geom", blob is not null ? blob : DBNull.Value);
+                            updateBlob.Parameters.AddWithValue("$layer_key", layerKey);
+                            updateBlob.Parameters.AddWithValue("$object_id", item.ObjectId);
+                            await updateBlob.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        }
+
+                        await UpsertOgcFeatureTableRowAsync(
+                            connection,
+                            tableState,
+                            item.ObjectId,
+                            blob,
+                            item.Attributes,
+                            ct).ConfigureAwait(false);
+                    }
+
+                    await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
+                }
+
+                await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+                throw;
+            }
         }
     }
 
@@ -1928,7 +1997,7 @@ WHERE l.feature_table_name IS NULL OR c.table_name IS NULL;
         return resolved;
     }
 
-    private static async Task<HashSet<string>> EnsureOgcFeatureTableAsync(
+    private static async Task<LayerOgcTableState> EnsureOgcFeatureTableAsync(
         SqliteConnection connection,
         string layerKey,
         string featureTableName,
@@ -1948,6 +2017,9 @@ CREATE TABLE IF NOT EXISTS ""{featureTableName}"" (
             await createTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
+        var hasExistingNonNullGeometries = await FeatureTableHasNonNullGeometryAsync(connection, featureTableName, ct).ConfigureAwait(false);
+        var contentsIdentifier = await ResolveContentsIdentifierAsync(connection, featureTableName, layerKey, ct).ConfigureAwait(false);
+
         var nowIso = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
         await using (var contentsCmd = connection.CreateCommand())
         {
@@ -1961,7 +2033,7 @@ ON CONFLICT(table_name) DO UPDATE SET
   srs_id = excluded.srs_id;
 ";
             contentsCmd.Parameters.AddWithValue("$table_name", featureTableName);
-            contentsCmd.Parameters.AddWithValue("$identifier", layerKey);
+            contentsCmd.Parameters.AddWithValue("$identifier", contentsIdentifier);
             contentsCmd.Parameters.AddWithValue("$description", $"Cached spatial features for {layerKey}");
             contentsCmd.Parameters.AddWithValue("$last_change", nowIso);
             contentsCmd.Parameters.AddWithValue("$srs_id", srsId);
@@ -1977,7 +2049,7 @@ ON CONFLICT(table_name, column_name) DO UPDATE SET
   geometry_type_name = CASE
     WHEN $has_incoming = 0 THEN gpkg_geometry_columns.geometry_type_name
     WHEN gpkg_geometry_columns.geometry_type_name = 'GEOMETRY' THEN
-      CASE WHEN $incoming_was_null_placeholder = 1 THEN 'GEOMETRY' ELSE excluded.geometry_type_name END
+      CASE WHEN $has_existing_geometries = 1 THEN 'GEOMETRY' ELSE excluded.geometry_type_name END
     WHEN gpkg_geometry_columns.geometry_type_name = excluded.geometry_type_name THEN excluded.geometry_type_name
     ELSE 'GEOMETRY'
   END,
@@ -1986,12 +2058,187 @@ ON CONFLICT(table_name, column_name) DO UPDATE SET
             geomColumnsCmd.Parameters.AddWithValue("$table_name", featureTableName);
             geomColumnsCmd.Parameters.AddWithValue("$geometry_type_name", incomingGeometryTypeName ?? "GEOMETRY");
             geomColumnsCmd.Parameters.AddWithValue("$has_incoming", incomingGeometryTypeName is not null ? 1 : 0);
-            geomColumnsCmd.Parameters.AddWithValue("$incoming_was_null_placeholder", incomingGeometryTypeName is null ? 1 : 0);
+            geomColumnsCmd.Parameters.AddWithValue("$has_existing_geometries", hasExistingNonNullGeometries ? 1 : 0);
             geomColumnsCmd.Parameters.AddWithValue("$srs_id", srsId);
             await geomColumnsCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        return await ReadTableColumnNamesAsync(connection, featureTableName, ct).ConfigureAwait(false);
+        var existingColumns = await ReadTableColumnNamesAsync(connection, featureTableName, ct).ConfigureAwait(false);
+        var propertyToColumn = await ReadLayerAttributeColumnMapAsync(connection, layerKey, ct).ConfigureAwait(false);
+        return new LayerOgcTableState(featureTableName, srsId, existingColumns, propertyToColumn);
+    }
+
+    private static async Task<bool> FeatureTableHasNonNullGeometryAsync(
+        SqliteConnection connection,
+        string featureTableName,
+        CancellationToken ct)
+    {
+        OfflineSqliteConnectionFactory.ValidateSqlIdentifier(featureTableName, nameof(featureTableName));
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT 1 FROM \"{featureTableName}\" WHERE \"geom\" IS NOT NULL LIMIT 1;";
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+    }
+
+    private static async Task<string> ResolveContentsIdentifierAsync(
+        SqliteConnection connection,
+        string featureTableName,
+        string layerKey,
+        CancellationToken ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT table_name FROM gpkg_contents WHERE identifier = $identifier LIMIT 1;";
+        cmd.Parameters.AddWithValue("$identifier", layerKey);
+        var existingTable = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+        if (existingTable is null || string.Equals(existingTable, featureTableName, StringComparison.Ordinal))
+        {
+            return layerKey;
+        }
+
+        return featureTableName;
+    }
+
+    private static async Task<Dictionary<string, string>> ReadLayerAttributeColumnMapAsync(
+        SqliteConnection connection,
+        string layerKey,
+        CancellationToken ct)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+SELECT property_name, column_name
+FROM honua_feature_attribute_columns
+WHERE layer_key = $layer_key;
+";
+        cmd.Parameters.AddWithValue("$layer_key", layerKey);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            map[reader.GetString(0)] = reader.GetString(1);
+        }
+
+        return map;
+    }
+
+    private static async Task EnsureLayerOgcColumnsAsync(
+        SqliteConnection connection,
+        string layerKey,
+        LayerOgcTableState state,
+        IReadOnlyList<FeatureCacheRecord> batchRecords,
+        CancellationToken ct)
+    {
+        var newPropertyTypes = new Dictionary<string, string?>(StringComparer.Ordinal);
+        for (var i = 0; i < batchRecords.Count; i++)
+        {
+            var attrs = batchRecords[i].Attributes;
+            for (var j = 0; j < attrs.Count; j++)
+            {
+                var attr = attrs[j];
+                if (state.PropertyToColumn.ContainsKey(attr.PropertyName) || attr.IsNull)
+                {
+                    continue;
+                }
+
+                if (!newPropertyTypes.TryGetValue(attr.PropertyName, out var existingType))
+                {
+                    newPropertyTypes[attr.PropertyName] = attr.SqliteType;
+                }
+                else
+                {
+                    newPropertyTypes[attr.PropertyName] = MergeSqliteColumnTypes(existingType, attr.SqliteType);
+                }
+            }
+        }
+
+        if (newPropertyTypes.Count == 0)
+        {
+            return;
+        }
+
+        var usedColumns = new HashSet<string>(state.ExistingColumns, StringComparer.OrdinalIgnoreCase) { "fid", "geom" };
+        foreach (var mappedColumn in state.PropertyToColumn.Values)
+        {
+            usedColumns.Add(mappedColumn);
+        }
+
+        var existingAttributeCount = Math.Max(0, usedColumns.Count - 2);
+        var exactMatches = new List<(string PropertyName, string Candidate, string SqliteType)>();
+        var transformedNames = new List<(string PropertyName, string Candidate, string SqliteType)>();
+
+        foreach (var (propertyName, sqliteType) in newPropertyTypes)
+        {
+            if (sqliteType is null)
+            {
+                continue;
+            }
+
+            var candidate = BuildSanitizedColumnCandidate(propertyName);
+            if (string.Equals(candidate, propertyName, StringComparison.Ordinal))
+            {
+                exactMatches.Add((propertyName, candidate, sqliteType));
+            }
+            else
+            {
+                transformedNames.Add((propertyName, candidate, sqliteType));
+            }
+        }
+
+        exactMatches.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.PropertyName, b.PropertyName));
+        transformedNames.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.PropertyName, b.PropertyName));
+
+        var ordered = new List<(string PropertyName, string Candidate, string SqliteType)>(exactMatches.Count + transformedNames.Count);
+        ordered.AddRange(exactMatches);
+        ordered.AddRange(transformedNames);
+
+        foreach (var (propertyName, candidate, sqliteType) in ordered)
+        {
+            if (existingAttributeCount >= MaxFeatureTableAttributeColumns)
+            {
+                break;
+            }
+
+            var columnName = ResolveUniqueAttributeColumnName(candidate, usedColumns);
+            existingAttributeCount++;
+
+            if (!state.ExistingColumns.Contains(columnName))
+            {
+                await using var alterCmd = connection.CreateCommand();
+                alterCmd.CommandText = $"ALTER TABLE \"{state.FeatureTableName}\" ADD COLUMN \"{columnName}\" {sqliteType};";
+                await alterCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                state.ExistingColumns.Add(columnName);
+            }
+
+            await using (var mapCmd = connection.CreateCommand())
+            {
+                mapCmd.CommandText = @"
+INSERT INTO honua_feature_attribute_columns (layer_key, property_name, column_name, sqlite_type)
+VALUES ($layer_key, $property_name, $column_name, $sqlite_type)
+ON CONFLICT(layer_key, property_name) DO NOTHING;
+";
+                mapCmd.Parameters.AddWithValue("$layer_key", layerKey);
+                mapCmd.Parameters.AddWithValue("$property_name", propertyName);
+                mapCmd.Parameters.AddWithValue("$column_name", columnName);
+                mapCmd.Parameters.AddWithValue("$sqlite_type", sqliteType);
+                await mapCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            state.PropertyToColumn[propertyName] = columnName;
+        }
+    }
+
+    private static string MergeSqliteColumnTypes(string? current, string incoming)
+    {
+        if (current is null || string.Equals(current, incoming, StringComparison.Ordinal))
+        {
+            return incoming;
+        }
+
+        if ((string.Equals(current, "INTEGER", StringComparison.Ordinal) && string.Equals(incoming, "REAL", StringComparison.Ordinal)) ||
+            (string.Equals(current, "REAL", StringComparison.Ordinal) && string.Equals(incoming, "INTEGER", StringComparison.Ordinal)))
+        {
+            return "REAL";
+        }
+
+        return "TEXT";
     }
 
     private static async Task<HashSet<string>> ReadTableColumnNamesAsync(
@@ -2042,30 +2289,17 @@ ON CONFLICT(table_name, column_name) DO UPDATE SET
 
     private static async Task UpsertOgcFeatureTableRowAsync(
         SqliteConnection connection,
-        string featureTableName,
-        HashSet<string> existingColumns,
+        LayerOgcTableState tableState,
         long objectId,
         byte[]? gpkgGeometryBlob,
         IReadOnlyList<ParsedFeatureAttribute> attributes,
         CancellationToken ct)
     {
-        foreach (var attr in attributes)
-        {
-            if (existingColumns.Contains(attr.ColumnName))
-            {
-                continue;
-            }
-
-            await using var alterCmd = connection.CreateCommand();
-            alterCmd.CommandText = $"ALTER TABLE \"{featureTableName}\" ADD COLUMN \"{attr.ColumnName}\" {attr.SqliteType};";
-            await alterCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            existingColumns.Add(attr.ColumnName);
-        }
-
         await using var upsertCmd = connection.CreateCommand();
         var colNames = new List<string>(2 + attributes.Count) { "\"fid\"", "\"geom\"" };
         var paramNames = new List<string>(2 + attributes.Count) { "$fid", "$geom" };
-        var updateClauses = new List<string>(1 + attributes.Count) { "\"geom\" = excluded.\"geom\"" };
+        var updateClauses = new List<string>(1 + tableState.ExistingColumns.Count) { "\"geom\" = excluded.\"geom\"" };
+        var writtenColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         upsertCmd.Parameters.AddWithValue("$fid", objectId);
         upsertCmd.Parameters.AddWithValue("$geom", gpkgGeometryBlob is not null ? gpkgGeometryBlob : DBNull.Value);
@@ -2073,7 +2307,14 @@ ON CONFLICT(table_name, column_name) DO UPDATE SET
         for (var i = 0; i < attributes.Count; i++)
         {
             var attr = attributes[i];
-            var quotedCol = $"\"{attr.ColumnName}\"";
+            if (!tableState.PropertyToColumn.TryGetValue(attr.PropertyName, out var columnName) ||
+                !tableState.ExistingColumns.Contains(columnName) ||
+                !writtenColumns.Add(columnName))
+            {
+                continue;
+            }
+
+            var quotedCol = $"\"{columnName}\"";
             var paramName = $"$attr_{i}";
             colNames.Add(quotedCol);
             paramNames.Add(paramName);
@@ -2081,8 +2322,20 @@ ON CONFLICT(table_name, column_name) DO UPDATE SET
             upsertCmd.Parameters.AddWithValue(paramName, attr.DbValue);
         }
 
+        foreach (var existingCol in tableState.ExistingColumns)
+        {
+            if (string.Equals(existingCol, "fid", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(existingCol, "geom", StringComparison.OrdinalIgnoreCase) ||
+                writtenColumns.Contains(existingCol))
+            {
+                continue;
+            }
+
+            updateClauses.Add($"\"{existingCol}\" = NULL");
+        }
+
         upsertCmd.CommandText = $@"
-INSERT INTO ""{featureTableName}"" ({string.Join(", ", colNames)})
+INSERT INTO ""{tableState.FeatureTableName}"" ({string.Join(", ", colNames)})
 VALUES ({string.Join(", ", paramNames)})
 ON CONFLICT(""fid"") DO UPDATE SET
   {string.Join(",\n  ", updateClauses)};
@@ -2205,24 +2458,23 @@ WHERE expires_at_utc IS NOT NULL
         }
 
         var list = new List<ParsedFeatureAttribute>();
-        var usedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "fid", "geom" };
+        var seenProperties = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var prop in bag.EnumerateObject())
         {
-            if (string.IsNullOrWhiteSpace(prop.Name))
+            if (string.IsNullOrWhiteSpace(prop.Name) || !seenProperties.Add(prop.Name))
             {
                 continue;
             }
 
-            var columnName = NormalizeAttributeColumnName(prop.Name, usedColumns);
-            var (sqliteType, dbValue) = ConvertJsonAttributeValue(prop.Value);
-            list.Add(new ParsedFeatureAttribute(columnName, sqliteType, dbValue));
+            var (sqliteType, dbValue, isNull) = ConvertJsonAttributeValue(prop.Value);
+            list.Add(new ParsedFeatureAttribute(prop.Name, sqliteType, dbValue, isNull));
         }
 
         return list;
     }
 
-    private static string NormalizeAttributeColumnName(string rawName, HashSet<string> usedColumns)
+    private static string BuildSanitizedColumnCandidate(string rawName)
     {
         var candidate = Regex.Replace(rawName.Trim(), "[^a-zA-Z0-9_]+", "_", RegexOptions.CultureInvariant).Trim('_');
         if (string.IsNullOrEmpty(candidate) || char.IsDigit(candidate[0]))
@@ -2235,38 +2487,52 @@ WHERE expires_at_utc IS NOT NULL
             candidate = candidate[..56];
         }
 
+        OfflineSqliteConnectionFactory.ValidateSqlIdentifier(candidate, nameof(rawName));
+        return candidate;
+    }
+
+    private static string ResolveUniqueAttributeColumnName(string baseCandidate, HashSet<string> usedColumns)
+    {
+        var candidate = baseCandidate;
         if (usedColumns.Contains(candidate))
         {
-            var baseName = "attr_" + candidate;
-            candidate = baseName;
+            var prefixed = "attr_" + candidate;
+            candidate = prefixed;
             var suffix = 2;
             while (usedColumns.Contains(candidate))
             {
-                candidate = $"{baseName}_{suffix++}";
+                candidate = $"{prefixed}_{suffix++}";
             }
         }
 
-        OfflineSqliteConnectionFactory.ValidateSqlIdentifier(candidate, nameof(rawName));
+        OfflineSqliteConnectionFactory.ValidateSqlIdentifier(candidate, nameof(baseCandidate));
         usedColumns.Add(candidate);
         return candidate;
     }
 
-    private static (string SqliteType, object DbValue) ConvertJsonAttributeValue(JsonElement value)
+    private static (string SqliteType, object DbValue, bool IsNull) ConvertJsonAttributeValue(JsonElement value)
         => value.ValueKind switch
         {
-            JsonValueKind.True => ("BOOLEAN", 1L),
-            JsonValueKind.False => ("BOOLEAN", 0L),
-            JsonValueKind.Number when value.TryGetInt64(out var intVal) => ("INTEGER", intVal),
-            JsonValueKind.Number when value.TryGetDouble(out var dblVal) => ("REAL", dblVal),
-            JsonValueKind.String => ("TEXT", (object)(value.GetString() ?? string.Empty)),
-            JsonValueKind.Array or JsonValueKind.Object => ("TEXT", value.GetRawText()),
-            _ => ("TEXT", DBNull.Value),
+            JsonValueKind.True => ("BOOLEAN", 1L, false),
+            JsonValueKind.False => ("BOOLEAN", 0L, false),
+            JsonValueKind.Number when value.TryGetInt64(out var intVal) => ("INTEGER", intVal, false),
+            JsonValueKind.Number when value.TryGetDouble(out var dblVal) => ("REAL", dblVal, false),
+            JsonValueKind.String => ("TEXT", (object)(value.GetString() ?? string.Empty), false),
+            JsonValueKind.Array or JsonValueKind.Object => ("TEXT", value.GetRawText(), false),
+            _ => ("TEXT", DBNull.Value, true),
         };
 
+    private sealed record LayerOgcTableState(
+        string FeatureTableName,
+        int SrsId,
+        HashSet<string> ExistingColumns,
+        Dictionary<string, string> PropertyToColumn);
+
     private readonly record struct ParsedFeatureAttribute(
-        string ColumnName,
+        string PropertyName,
         string SqliteType,
-        object DbValue);
+        object DbValue,
+        bool IsNull);
 
     private readonly record struct FeatureCacheRecord(
         long ObjectId,

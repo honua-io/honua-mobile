@@ -71,29 +71,17 @@ if grep -Fq "http://schemas.honua.com/mobile/2024" "${XAML}"; then
 fi
 
 if [[ "${MODE}" == "android" ]]; then
-  dotnet restore "${CSPROJ}" \
-    --configfile "${SCRATCH_DIR}/NuGet.config" \
-    -p:Configuration=Release \
-    -p:TargetFramework=net11.0-android \
-    -p:RuntimeIdentifier=android-x64 \
-    -p:RuntimeIdentifiers=android-x64
-
   dotnet build "${CSPROJ}" \
     --configuration Release \
     --framework net11.0-android \
-    --no-restore \
+    -p:RestoreConfigFile="${SCRATCH_DIR}/NuGet.config" \
     /p:RuntimeIdentifier=android-x64 \
     /p:RuntimeIdentifiers=android-x64 \
     /p:TreatWarningsAsErrors=true
 else
-  dotnet restore "${CSPROJ}" \
-    --configfile "${SCRATCH_DIR}/NuGet.config" \
-    -p:TargetFrameworks=net11.0 \
-    -p:TargetFramework=net11.0
-
   dotnet build "${CSPROJ}" \
     --configuration Release \
-    --no-restore \
+    -p:RestoreConfigFile="${SCRATCH_DIR}/NuGet.config" \
     -p:TargetFrameworks=net11.0 \
     -p:TargetFramework=net11.0 \
     /p:TreatWarningsAsErrors=true

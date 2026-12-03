@@ -585,6 +585,44 @@ public sealed class HonuaDeviceLocationTests
     }
 
     [Fact]
+    public async Task SdkGeofenceWorkflowController_DisposeAsync_StopsGeofencingWhileAsyncSinkIsPending()
+    {
+        var monitor = new AsyncStopGeofenceMonitor();
+        var provider = new RecordingLocationProvider();
+        var sink = new BlockingWorkflowEventSink();
+        var coordinator = new HonuaDeviceLocationCoordinator(
+            new RecordingPermissionService
+            {
+                CheckStatus = HonuaLocationPermissionStatus.Background,
+                RequestStatus = HonuaLocationPermissionStatus.Background,
+            },
+            provider,
+            geofenceMonitor: monitor);
+        var lifecycle = new HonuaBackgroundLocationLifecycleController(coordinator);
+        var controller = new HonuaSdkGeofenceWorkflowController(coordinator, lifecycle, [sink]);
+
+        await controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions = [CreateSdkGeofenceDefinition()],
+        });
+
+        monitor.Emit(new HonuaGeofenceTransition
+        {
+            RegionId = "job-site",
+            Kind = HonuaGeofenceTransitionKind.Enter,
+        });
+
+        await sink.EnteredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disposeTask = controller.DisposeAsync().AsTask();
+        var stoppedRegions = await monitor.StoppedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["job-site"], stoppedRegions);
+
+        sink.Release();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task AcquireCurrentLocationAsync_WhenPermissionDenied_Throws()
     {
         var coordinator = new HonuaDeviceLocationCoordinator(
@@ -819,6 +857,21 @@ public sealed class HonuaDeviceLocationTests
 
                 await wait.WaitAsync(cts.Token);
             }
+        }
+    }
+
+    private sealed class BlockingWorkflowEventSink : IHonuaGeofenceWorkflowEventSink
+    {
+        private readonly TaskCompletionSource _releaseTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource EnteredTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _releaseTcs.TrySetResult();
+
+        public async ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
+        {
+            EnteredTcs.TrySetResult();
+            await _releaseTcs.Task.WaitAsync(ct);
         }
     }
 

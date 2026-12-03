@@ -48,13 +48,20 @@ internal static class GeoPackageBinaryGeometry
             return null;
         }
 
-        if (geometryElement.TryGetProperty("type", out var typeElement) &&
-            typeElement.ValueKind == JsonValueKind.String)
+        try
         {
-            return GeoJsonGeometryConverter.ReadGeometry(geometryElement);
-        }
+            if (geometryElement.TryGetProperty("type", out var typeElement) &&
+                typeElement.ValueKind == JsonValueKind.String)
+            {
+                return GeoJsonGeometryConverter.ReadGeometry(geometryElement);
+            }
 
-        return GeoServicesGeometryConverter.ReadGeometry(geometryElement);
+            return GeoServicesGeometryConverter.ReadGeometry(geometryElement);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     public static string GetOgcGeometryTypeName(Geometry? geometry)

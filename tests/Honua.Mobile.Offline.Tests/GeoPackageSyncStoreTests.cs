@@ -1109,6 +1109,127 @@ ORDER BY fid ASC;
             await ReadStringScalarAsync($"SELECT site_name FROM \"{tableName}\" WHERE fid = 2;"));
     }
 
+    [Fact]
+    public async Task UpsertFeatures_HandlesMixedGeometriesAbsentAttributesCollisionsAndDegenerateShapes()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        // 1. Mixed geometries: Point -> Polygon -> Point must retain generic 'GEOMETRY', never narrow back to 'POINT'.
+        await store.UpsertFeatureAsync(
+            "mixed",
+            """
+            {
+              "type": "Feature",
+              "properties": { "OBJECTID": 1, "name": "Alpha", "notes": "stale-note", "a-b": 10, "a_b": 20 },
+              "geometry": { "type": "Point", "coordinates": [-157.85, 21.30] }
+            }
+            """);
+        await store.UpsertFeatureAsync(
+            "mixed",
+            """
+            {
+              "type": "Feature",
+              "properties": { "OBJECTID": 2, "name": "Zone" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[-157.86, 21.29], [-157.84, 21.29], [-157.84, 21.31], [-157.86, 21.31], [-157.86, 21.29]]]
+              }
+            }
+            """);
+        await store.UpsertFeatureAsync(
+            "mixed",
+            """
+            {
+              "type": "Feature",
+              "properties": { "OBJECTID": 3, "a_b": 22, "a-b": 11 },
+              "geometry": { "type": "Point", "coordinates": [-157.83, 21.28] }
+            }
+            """);
+
+        Assert.Equal(
+            "GEOMETRY",
+            await ReadStringScalarAsync("SELECT geometry_type_name FROM gpkg_geometry_columns WHERE table_name = 'features_mixed';"));
+
+        // 2. Replace feature 1 without 'notes': omitted attribute column must be cleared to NULL.
+        await store.UpsertFeatureAsync(
+            "mixed",
+            """
+            {
+              "type": "Feature",
+              "properties": { "OBJECTID": 1, "name": "Alpha Replaced" },
+              "geometry": { "type": "Point", "coordinates": [-157.85, 21.30] }
+            }
+            """);
+
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+SELECT fid, name, notes, ""a_b"", ""attr_a_b""
+FROM features_mixed
+ORDER BY fid ASC;
+";
+            await using var reader = await cmd.ExecuteReaderAsync();
+
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(1L, reader.GetInt64(0));
+            Assert.Equal("Alpha Replaced", reader.GetString(1));
+            Assert.True(reader.IsDBNull(2));
+            Assert.True(reader.IsDBNull(3));
+            Assert.True(reader.IsDBNull(4));
+
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(2L, reader.GetInt64(0));
+
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(3L, reader.GetInt64(0));
+            // Exact match 'a_b' maps deterministically to 'a_b' (22) and 'a-b' maps to 'attr_a_b' (11).
+            Assert.Equal(22L, reader.GetInt64(3));
+            Assert.Equal(11L, reader.GetInt64(4));
+        }
+
+        // 3. Degenerate geometry (2-point ring) must store NULL geom without failing upsert or InitializeAsync backfill.
+        await store.UpsertFeatureAsync(
+            "mixed",
+            """
+            {
+              "type": "Feature",
+              "properties": { "OBJECTID": 4, "name": "BrokenRing" },
+              "geometry": { "type": "Polygon", "coordinates": [[[0, 0], [1, 1]]] }
+            }
+            """);
+
+        await ExecuteNonQueryAsync(@"
+DELETE FROM gpkg_geometry_columns WHERE table_name = 'features_mixed';
+DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
+");
+        await store.InitializeAsync();
+
+        Assert.Equal(4L, await CountRowsAsync("features_mixed"));
+        Assert.Equal("BrokenRing", await ReadStringScalarAsync("SELECT name FROM features_mixed WHERE fid = 4;"));
+    }
+
+    [Fact]
+    public async Task UpsertFeature_WithLayerKeyMatchingMetadataTable_UsesUniqueContentsIdentifier()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        await store.UpsertFeatureAsync(
+            "honua_features",
+            """{"attributes":{"OBJECTID":1,"label":"safe"},"geometry":{"x":-157.8,"y":21.3}}""");
+
+        var tableName = NativeReplicaFeatureStore.GetOgcFeatureTableName("honua_features");
+        Assert.Equal(
+            tableName,
+            await ReadStringScalarAsync($"SELECT identifier FROM gpkg_contents WHERE table_name = '{tableName}';"));
+    }
+
     public void Dispose()
     {
         if (File.Exists(_databasePath))

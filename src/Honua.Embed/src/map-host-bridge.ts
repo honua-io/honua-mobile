@@ -126,10 +126,13 @@ export class MapHostBridge {
   }
 
   private init(message: Extract<HostMessage, { type: 'init' }>) {
+    const nextOrigin = resourceOrigin(new URL(message.virtualResourceOrigin ?? nativeOrigin));
+    const nextShowUserLocation = Boolean(message.showUserLocation);
+    const nextTrackingMode = normalizeTrackingMode(message.trackingMode);
     this.dispose();
-    this.origin = resourceOrigin(new URL(message.virtualResourceOrigin ?? nativeOrigin));
-    this.showUserLocation = Boolean(message.showUserLocation);
-    this.trackingMode = normalizeTrackingMode(message.trackingMode);
+    this.origin = nextOrigin;
+    this.showUserLocation = nextShowUserLocation;
+    this.trackingMode = nextTrackingMode;
     const map = createMap({ container: this.container,
       center: position(message.camera.center), zoom: message.camera.zoom, bearing: message.camera.bearing, pitch: message.camera.pitch,
       minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
@@ -273,8 +276,9 @@ export class MapHostBridge {
         else this.overlays.featureData(message.layerId, { type: 'FeatureCollection', features: [] });
         return;
       case 'setUserLocation': {
+        const nextTrackingMode = normalizeTrackingMode(message.trackingMode, this.trackingMode);
         if (typeof message.isVisible === 'boolean') this.showUserLocation = message.isVisible;
-        this.trackingMode = normalizeTrackingMode(message.trackingMode, this.trackingMode);
+        this.trackingMode = nextTrackingMode;
         this.userLocation = message.coordinate
           ? { coordinate: message.coordinate, accuracyMeters: message.accuracyMeters, headingDegrees: message.headingDegrees }
           : undefined;
