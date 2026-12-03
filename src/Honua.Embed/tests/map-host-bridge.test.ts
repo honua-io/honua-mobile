@@ -3,6 +3,22 @@ import type { Map as MapLibre } from 'maplibre-gl';
 import { MapHostBridge, resourceUrl } from '../src/map-host-bridge';
 import { createMap } from '../src/map-engine';
 
+vi.mock('maplibre-gl', async importOriginal => {
+  const actual = await importOriginal<typeof import('maplibre-gl')>();
+  class FakeMarker {
+    private readonly element: HTMLElement;
+    private lngLat?: [number, number];
+    constructor(options?: { element?: HTMLElement }) {
+      this.element = options?.element ?? document.createElement('div');
+    }
+    getElement() { return this.element; }
+    setLngLat(lngLat: [number, number]) { this.lngLat = lngLat; this.element.dataset.lngLat = lngLat.join(','); return this; }
+    addTo(map: { getCanvasContainer: () => HTMLElement }) { map.getCanvasContainer().appendChild(this.element); return this; }
+    remove() { this.element.remove(); return this; }
+  }
+  return { ...actual, Marker: FakeMarker };
+});
+
 vi.mock('../src/map-engine', () => ({
   createMap: vi.fn(),
   blankStyle: () => ({ version: 8, sources: {}, layers: [] }),
@@ -12,7 +28,17 @@ vi.mock('../src/map-engine', () => ({
 const origin = 'https://honua-local.invalid';
 const camera = { center: { latitude: 21, longitude: -158 }, zoom: 4, bearing: 0, pitch: 0 };
 const style = { version: 8, sources: {}, layers: [] };
-const init = { v: 1, type: 'init', styleJson: JSON.stringify(style), camera, minZoom: 0, maxZoom: 22, isInteractive: true };
+const init = {
+  v: 1,
+  type: 'init' as const,
+  styleJson: JSON.stringify(style),
+  camera,
+  minZoom: 0,
+  maxZoom: 22,
+  isInteractive: true,
+  showUserLocation: false,
+  trackingMode: 'None' as const,
+};
 const layer = { id: 'locations', kind: 'Feature', sourceId: 'observations', sourceProtocol: 'geojson', zIndex: 0, isVisible: true };
 
 function fakeMap() {
@@ -20,12 +46,20 @@ function fakeMap() {
   const sources = new Map();
   const layers = new Map();
   const wrappedCenter = { wrap: () => ({ lat: 21, lng: -158 }) };
+  const canvasContainer = document.createElement('div');
   return {
     on: (name: string, handler: () => void) => callbacks.set(name, handler),
+    off: (name: string) => callbacks.delete(name),
     emit: (name: string, event?: unknown) => callbacks.get(name)?.(event),
     getCenter: () => wrappedCenter, getZoom: () => 4, getBearing: () => 0, getPitch: () => 0,
     getBounds: () => ({ getWest: () => -160, getEast: () => -156, getNorth: () => 23, getSouth: () => 19 }),
+    getCanvasContainer: () => canvasContainer,
+    getOpacity: () => 1,
+    _getMapId: () => 1,
     project: vi.fn(() => ({ x: 140, y: 95 })), unproject: vi.fn(() => wrappedCenter),
+    jumpTo: vi.fn(),
+    easeTo: vi.fn(),
+    fitBounds: vi.fn(),
     queryRenderedFeatures: vi.fn(() => []),
     setStyle: vi.fn(() => { sources.clear(); layers.clear(); }),
     addSource: vi.fn((id, source) => sources.set(id, { ...source, setData: vi.fn() })),
@@ -193,5 +227,59 @@ describe('native map host v1 bridge', () => {
     expect(resourceUrl(proxiedArchive + '/0/0/0', origin)).toBe(proxiedArchive + '/0/0/0');
     expect(() => resourceUrl('pmtiles://https://name:secret@tiles.test/a', origin)).toThrow('Unsupported');
     expect(() => resourceUrl('https://name:secret@tiles.test/a', origin)).toThrow('Unsupported');
+  });
+
+  it('wires showUserLocation and trackingMode from init through setUserLocation updates and disposal', () => {
+    const container = document.createElement('div');
+    bridge = new MapHostBridge(container, post);
+    bridge.receive({
+      ...init,
+      showUserLocation: true,
+      trackingMode: 'FollowWithHeading',
+    });
+
+    expect(bridge.userLocationVisible).toBe(true);
+    expect(bridge.userLocationTrackingMode).toBe('FollowWithHeading');
+    expect(container.dataset.showUserLocation).toBe('true');
+    expect(container.dataset.trackingMode).toBe('FollowWithHeading');
+
+    bridge.receive({
+      v: 1,
+      type: 'setUserLocation',
+      coordinate: { latitude: 21.31, longitude: -157.86 },
+      accuracyMeters: 4.5,
+      headingDegrees: 135,
+      isVisible: true,
+      trackingMode: 'FollowWithHeading',
+    });
+
+    const marker = map.getCanvasContainer().querySelector('.honua-user-location') as HTMLElement | null;
+    expect(marker).not.toBeNull();
+    expect(marker?.dataset.trackingMode).toBe('FollowWithHeading');
+    expect(marker?.dataset.accuracyMeters).toBe('4.5');
+    expect(marker?.dataset.headingDegrees).toBe('135');
+    expect(map.jumpTo).toHaveBeenLastCalledWith({ center: [-157.86, 21.31], bearing: 135 });
+
+    bridge.receive({
+      v: 1,
+      type: 'setUserLocation',
+      coordinate: { latitude: 21.32, longitude: -157.87 },
+      isVisible: false,
+      trackingMode: 'None',
+    });
+    expect(bridge.userLocationVisible).toBe(false);
+    expect(bridge.userLocationTrackingMode).toBe('None');
+    expect(map.getCanvasContainer().querySelector('.honua-user-location')).toBeNull();
+
+    bridge.receive({ ...init, trackingMode: 'InvalidMode' });
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'error',
+      code: 'InitializationFailed',
+      isRecoverable: false,
+    }));
+
+    bridge.dispose();
+    expect(container.dataset.showUserLocation).toBeUndefined();
+    expect(container.dataset.trackingMode).toBeUndefined();
   });
 });

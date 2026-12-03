@@ -1,35 +1,35 @@
-using Microsoft.Extensions.Logging;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace HonuaFieldCollector;
 
 public partial class App : Application
 {
     private readonly ILogger<App> _logger;
+    private readonly IServiceProvider _services;
 
-    public App(ILogger<App> logger, MainPage mainPage)
+    public App(ILogger<App> logger, IServiceProvider services)
     {
         InitializeComponent();
         _logger = logger;
+        _services = services;
 
-        MainPage = mainPage;
-
-        // Handle global exceptions
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
-        _logger.LogInformation("YOUR_COMPANY_NAME Field Collection App started");
+        _logger.LogInformation("YOUR_COMPANY_NAME Field Collection App initialized");
     }
 
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        var window = base.CreateWindow(activationState);
+        var mainPage = _services.GetRequiredService<MainPage>();
+        var window = new Window(mainPage)
+        {
+            Title = "YOUR_COMPANY_NAME Field Collection",
+        };
 
-        // Configure window properties
-        window.Title = "YOUR_COMPANY_NAME Field Collection";
-
-        // Set window size for desktop platforms
 #if WINDOWS
         window.Width = 1200;
         window.Height = 800;
@@ -40,20 +40,15 @@ public partial class App : Application
         return window;
     }
 
-    protected override async void OnStart()
+    protected override void OnStart()
     {
         base.OnStart();
         _logger.LogInformation("App started");
 
-        // Perform startup tasks
-        try
+        var honuaClient = _services.GetService<HonuaMobileClient>();
+        if (honuaClient is not null)
         {
-            // Pre-warm services
-            await WarmupServicesAsync();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error during app startup");
+            _logger.LogInformation("Honua mobile client registered for online sync");
         }
     }
 
@@ -62,102 +57,40 @@ public partial class App : Application
         base.OnSleep();
         _logger.LogInformation("App entering background");
 
-        // Save any pending data
-        _ = Task.Run(async () =>
+        var syncRunner = _services.GetService<IOfflineSyncRunner>();
+        if (syncRunner is not null)
         {
-            try
-            {
-                // Auto-save drafts and sync if possible
-                var services = Handler?.MauiContext?.Services;
-                if (services != null)
-                {
-                    var syncRunner = services.GetService<IOfflineSyncRunner>();
-                    if (syncRunner != null)
-                    {
-                        await syncRunner.SyncAsync();
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error saving data on sleep");
-            }
-        });
+            _ = RunBackgroundSyncAsync(syncRunner, "sleep");
+        }
     }
 
-    protected override async void OnResume()
+    protected override void OnResume()
     {
         base.OnResume();
         _logger.LogInformation("App resuming from background");
 
-        // Resume operations
-        try
+        var syncRunner = _services.GetService<IOfflineSyncRunner>();
+        if (syncRunner is not null)
         {
-            await ResumeOperationsAsync();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error during app resume");
+            _ = RunBackgroundSyncAsync(syncRunner, "resume");
         }
     }
 
-    private async Task WarmupServicesAsync()
+    private async Task RunBackgroundSyncAsync(IOfflineSyncRunner syncRunner, string stage)
     {
         try
         {
-            // Get services from DI container
-            var services = Handler?.MauiContext?.Services;
-            if (services == null) return;
-
-            // Warm up Honua client registration
-            var honuaClient = services.GetService<HonuaMobileClient>();
-            if (honuaClient != null)
-            {
-                _logger.LogInformation("Honua mobile client registered for online sync");
-            }
-
-            _logger.LogDebug("Service warmup completed");
+            var result = await syncRunner.SyncAsync();
+            _logger.LogInformation(
+                "Background sync ({Stage}) inspected {Loaded} queued edit(s), succeeded {Succeeded}, failed {Failed}",
+                stage,
+                result.Loaded,
+                result.Succeeded,
+                result.Failed);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Service warmup failed");
-        }
-    }
-
-    private async Task ResumeOperationsAsync()
-    {
-        try
-        {
-            var services = Handler?.MauiContext?.Services;
-            if (services == null) return;
-
-            // Check for pending sync
-            var syncRunner = services.GetService<IOfflineSyncRunner>();
-            if (syncRunner != null)
-            {
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var result = await syncRunner.SyncAsync();
-                        _logger.LogInformation(
-                            "Resume sync inspected {Loaded} queued edit(s), succeeded {Succeeded}, failed {Failed}",
-                            result.Loaded,
-                            result.Succeeded,
-                            result.Failed);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Background sync failed");
-                    }
-                });
-            }
-
-            _logger.LogDebug("Resume operations completed");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Resume operations failed");
+            _logger.LogWarning(ex, "Background sync ({Stage}) failed", stage);
         }
     }
 
@@ -172,6 +105,6 @@ public partial class App : Application
     private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
         _logger.LogError(e.Exception, "Unobserved task exception occurred");
-        e.SetObserved(); // Prevent app crash
+        e.SetObserved();
     }
 }

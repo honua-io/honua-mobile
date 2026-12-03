@@ -13,10 +13,10 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// <see cref="SyncQueue"/>, <see cref="Catalog"/>, <see cref="Features"/>, and <see cref="Documents"/>.
 /// </summary>
 /// <remarks>
-/// Despite the historical <c>GeoPackage</c> type name, this store persists features and application
-/// documents as JSON payloads with SQLite R-tree bounding-box indexing alongside GeoPackage metadata
-/// tables (<c>gpkg_spatial_ref_sys</c>, <c>gpkg_contents</c>, <c>gpkg_geometry_columns</c>), rather
-/// than OGC WKB binary geometry tables. Callers that only need a subset of capabilities can compose
+/// Cached spatial layers are persisted in OGC GeoPackage feature tables (<c>gpkg_contents</c>
+/// <c>data_type = 'features'</c>, <c>gpkg_geometry_columns</c>, GeoPackage Standard Binary <c>geom</c>
+/// headers + ISO WKB, and typed attribute columns) alongside SQLite R-tree bounding-box indexes and
+/// replica sync metadata. Callers that only need a subset of capabilities can compose
 /// <see cref="EncryptedDocumentOutboxStore"/>, <see cref="NativeReplicaFeatureStore"/>,
 /// <see cref="OfflineCatalogStore"/>, or <see cref="OfflineSyncQueueStore"/> directly.
 /// </remarks>

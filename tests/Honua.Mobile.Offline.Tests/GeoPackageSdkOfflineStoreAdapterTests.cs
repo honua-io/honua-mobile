@@ -190,6 +190,35 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
     }
 
     [Fact]
+    public async Task SaveFeaturesAsync_WritesTheWholePageInOneBatch()
+    {
+        var store = new FeatureWriteRecordingStore();
+        var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
+        await adapter.SaveFeaturesAsync(new OfflineFeaturePage
+        {
+            PackageId = "area-1",
+            SourceId = "parks",
+            Source = CreateSourceDescriptor(),
+            Result = new FeatureQueryResult
+            {
+                ProviderName = "fake",
+                ObjectIdFieldName = "objectid",
+                Features =
+                [
+                    CreateNamedFeature("41", "Ala Moana"),
+                    CreateNamedFeature("42", "Kapiolani"),
+                ],
+                NumberReturned = 2,
+            },
+        });
+
+        var batch = Assert.Single(store.FeatureBatches);
+        Assert.Equal("sdk-package:area-1:parks", batch.LayerKey);
+        Assert.Equal(2, batch.FeatureJsons.Count);
+        Assert.Equal(0, store.SingleFeatureWrites);
+    }
+
+    [Fact]
     public async Task SaveFeaturesAsync_PreservesSdkSourceSpatialReferenceMetadata()
     {
         var store = CreateStore();
@@ -456,18 +485,18 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
             {
                 ProviderName = "fake",
                 ObjectIdFieldName = "objectid",
-                Features =
-                [
-                    new FeatureRecord
-                    {
-                        Id = featureId,
-                        Attributes = new Dictionary<string, JsonElement>
-                        {
-                            ["name"] = JsonSerializer.SerializeToElement(name),
-                        },
-                    },
-                ],
+                Features = [CreateNamedFeature(featureId, name)],
                 NumberReturned = 1,
+            },
+        };
+
+    private static FeatureRecord CreateNamedFeature(string featureId, string name)
+        => new()
+        {
+            Id = featureId,
+            Attributes = new Dictionary<string, JsonElement>
+            {
+                ["name"] = JsonSerializer.SerializeToElement(name),
             },
         };
 
@@ -514,4 +543,55 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
             Protocol = FeatureProtocolIds.OgcFeatures,
             Locator = new SourceLocator { CollectionId = "parks" },
         };
+
+    private sealed class FeatureWriteRecordingStore : IGeoPackageSyncStore
+    {
+        public List<(string LayerKey, IReadOnlyList<string> FeatureJsons)> FeatureBatches { get; } = [];
+
+        public int SingleFeatureWrites { get; private set; }
+
+        public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task UpsertFeatureAsync(string layerKey, string featureJson, CancellationToken ct = default)
+        {
+            SingleFeatureWrites++;
+            return Task.CompletedTask;
+        }
+
+        public Task UpsertFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
+        {
+            FeatureBatches.Add((layerKey, featureJsons));
+            return Task.CompletedTask;
+        }
+
+        public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<int> CountPendingAsync(CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task UpsertMapAreaAsync(MapAreaPackage mapArea, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<MapAreaPackage>> ListMapAreasAsync(CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task UpsertScenePackageAsync(ScenePackageRecord scenePackage, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<ScenePackageRecord>> ListScenePackagesAsync(CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task DeleteScenePackageAsync(string packageId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default) => throw new NotSupportedException();
+    }
 }

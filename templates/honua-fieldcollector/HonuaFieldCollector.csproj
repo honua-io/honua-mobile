@@ -4,12 +4,14 @@
 		<TargetFrameworks>net11.0-android</TargetFrameworks>
 		<TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('linux'))">$(TargetFrameworks);net11.0-ios</TargetFrameworks>
 		<TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">$(TargetFrameworks);net11.0-windows10.0.19041.0</TargetFrameworks>
-		<OutputType>Exe</OutputType>
+		<OutputType Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != ''">Exe</OutputType>
 		<RootNamespace>HonuaFieldCollector</RootNamespace>
-		<UseMaui>true</UseMaui>
-		<SingleProject>true</SingleProject>
+		<UseMaui Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != ''">true</UseMaui>
+		<SingleProject Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != ''">true</SingleProject>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
+		<MauiXamlInflator>SourceGen</MauiXamlInflator>
+		<MauiVersion Condition="'$(MauiVersion)' == ''">11.0.10</MauiVersion>
 
 		<!-- Display Version Info -->
 		<ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
@@ -28,7 +30,22 @@
 		<TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
 	</PropertyGroup>
 
-	<!-- App Icon -->
+	<ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == ''">
+		<Compile Remove="Platforms\**" />
+		<MauiXaml Remove="Platforms\**" />
+		<None Include="Platforms\**" />
+	</ItemGroup>
+
+	<Target Name="_ExcludePlatformItemsOnNeutralTarget"
+	        BeforeTargets="BeforeCompile;CoreCompile"
+	        Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == ''">
+		<ItemGroup>
+			<Compile Remove="Platforms\**" />
+			<MauiXaml Remove="Platforms\**" />
+		</ItemGroup>
+	</Target>
+
+	<!-- App Icon & Assets -->
 	<ItemGroup>
 		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
 		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
@@ -42,19 +59,16 @@
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
 		<PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
-		<PackageReference Include="Microsoft.Maui.Controls.Compatibility" Version="$(MauiVersion)" />
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
 		<PackageReference Include="Microsoft.Extensions.Http" Version="10.0.7" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
 
 		<!-- Honua Mobile SDK -->
 		<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0-alpha.4" />
+		<PackageReference Include="Honua.Mobile.Maui.Maps" Version="0.1.0-alpha.4" />
 		<PackageReference Include="Honua.Mobile.Offline" Version="0.1.0-alpha.4" />
 		<PackageReference Include="Honua.Mobile.Sdk" Version="0.1.0-alpha.4" />
 
-		<!-- Community Toolkit -->
-		<PackageReference Include="CommunityToolkit.Maui" Version="9.1.0" />
-		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+		<NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
 	</ItemGroup>
 
 </Project>

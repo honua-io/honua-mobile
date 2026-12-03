@@ -80,14 +80,14 @@ jobs:
             printf '%s\n' "$CHANGED_FILES" | grep -E "$pattern" || true
           }
 
-          SRC_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|\.github/workflows/|tests/Honua\.Mobile\.PlatformSmoke/)')
-          CORE_CHANGED=$(match_changed '^(src/|apps/|proto/|quality/|scripts/|tests/|\.github/workflows/|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config|package(-lock)?\.json)')
+          SRC_CHANGED=$(match_changed '^(src/|apps/|templates/|proto/|quality/|scripts/|\.github/workflows/|tests/Honua\.Mobile\.PlatformSmoke/)')
+          CORE_CHANGED=$(match_changed '^(src/|apps/|templates/|proto/|quality/|scripts/|tests/|\.github/workflows/|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config|package(-lock)?\.json)')
           TEST_CHANGED=$(match_changed '^tests/')
-          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-(android|ios)-platform-smoke|(install|launch)-ios-simulator-app|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
+          PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|templates/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(validate-template|run-(android|ios)-platform-smoke|(install|launch)-ios-simulator-app|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
           WINDOWS_CHANGED=${PLATFORM_CHANGED:-$(match_changed '^(src/Honua\.(Embed|Mobile\.(Sdk|Offline))/|tests/Honua\.Mobile\.WindowsMap\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-windows-map-smoke\.ps1)|\.github/workflows/publish-dotnet-mobile\.yml)')}
           MAPS_CHANGED=$(match_changed '^(src/Honua\.(Embed|Mobile\.(Maui\.Maps|Offline|Sdk))/|tests/Honua\.Mobile\.(AndroidMap|AppleMap)\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-(android|ios)-map-smoke\.sh)|\.github/workflows/publish-dotnet-mobile\.yml)')
           PLATFORM_CHANGED=${PLATFORM_CHANGED:-$MAPS_CHANGED}
-          ANDROID_SMOKE_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(run-android-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
+          ANDROID_SMOKE_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|templates/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(validate-template|run-android-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
 
           ANDROID_SMOKE_CHANGED=${ANDROID_SMOKE_CHANGED:-$MAPS_CHANGED}
 
@@ -205,6 +205,7 @@ jobs:
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           npm run build --prefix src/Honua.Embed
+          bash scripts/validate-template.sh
 
       - name: Format Check
         run: |
@@ -477,6 +478,8 @@ jobs:
             /p:RuntimeIdentifiers=android-x64 \
             /p:TreatWarningsAsErrors=true
 
+          bash scripts/validate-template.sh --android
+
       - name: Android trim smoke
         if: needs.changes.outputs.android_smoke_changed == 'true'
         run: |
@@ -566,25 +569,23 @@ jobs:
       - name: Verify iOS 27+ simulator runtime
         run: xcrun simctl list runtimes | grep -E "iOS (2[7-9]|[3-9][0-9])"
 
-      - name: Check iOS asset compiler availability
-        id: ios_tools
+      - name: Verify iOS asset compiler
         run: |
+          set -euo pipefail
           xcode_developer_dir="$(xcode-select -p)"
           xcodebuild_bin="${xcode_developer_dir}/usr/bin/xcodebuild"
           macos_sdk="${xcode_developer_dir}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-          if "${xcodebuild_bin}" -sdk "${macos_sdk}" -find actool > /tmp/actool-path 2> /tmp/actool-error; then
-            actool_path="$(head -n 1 /tmp/actool-path)"
-            echo "${actool_path}"
-            if [[ -n "${actool_path}" && "${actool_path}" == "${xcode_developer_dir}/"* ]]; then
-              echo "actool_available=true" >> "${GITHUB_OUTPUT}"
-            else
-              echo "::warning::actool resolved outside the selected Xcode developer directory (${actool_path:-<empty>}); skipping iOS app asset and publish smoke."
-              echo "actool_available=false" >> "${GITHUB_OUTPUT}"
-            fi
-          else
-            echo "::warning::actool is unavailable through the selected Xcode asset-tool lookup on this GitHub-hosted image; skipping iOS app asset and publish smoke."
+          if ! "${xcodebuild_bin}" -sdk "${macos_sdk}" -find actool > /tmp/actool-path 2> /tmp/actool-error; then
+            echo "::error::actool is unavailable through the selected Xcode asset-tool lookup on this GitHub-hosted image."
             cat /tmp/actool-error
-            echo "actool_available=false" >> "${GITHUB_OUTPUT}"
+            exit 1
+          fi
+
+          actool_path="$(head -n 1 /tmp/actool-path)"
+          echo "${actool_path}"
+          if [[ -z "${actool_path}" || "${actool_path}" != "${xcode_developer_dir}/"* ]]; then
+            echo "::error::actool resolved outside the selected Xcode developer directory (${actool_path:-<empty>})."
+            exit 1
           fi
 
       - name: Restore MAUI Components
@@ -599,7 +600,6 @@ jobs:
             /p:TreatWarningsAsErrors=true
 
       - name: Restore iOS Apps
-        if: steps.ios_tools.outputs.actool_available == 'true'
         run: |
           dotnet restore apps/Honua.Mobile.App/Honua.Mobile.App.csproj \
             -p:TargetFramework=net11.0-ios \
@@ -608,7 +608,6 @@ jobs:
           dotnet restore src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj
 
       - name: Build iOS Apps
-        if: steps.ios_tools.outputs.actool_available == 'true'
         run: |
           dotnet build apps/Honua.Mobile.App/Honua.Mobile.App.csproj \
             --configuration Release \
@@ -617,7 +616,6 @@ jobs:
             /p:TreatWarningsAsErrors=true
 
       - name: iOS simulator platform smoke
-        if: steps.ios_tools.outputs.actool_available == 'true'
         env:
           HONUA_MOBILE_SMOKE_BASE_URL: ${{ vars.HONUA_MOBILE_SMOKE_BASE_URL }}
           HONUA_MOBILE_SMOKE_SERVICE_ID: ${{ vars.HONUA_MOBILE_SMOKE_SERVICE_ID }}
@@ -627,11 +625,9 @@ jobs:
           scripts/run-ios-platform-smoke.sh --verify-startup
 
       - name: Exercise the map in WKWebView
-        if: steps.ios_tools.outputs.actool_available == 'true'
         run: scripts/run-ios-map-smoke.sh
 
       - name: iOS trim and NativeAOT smoke
-        if: steps.ios_tools.outputs.actool_available == 'true'
         run: |
           # Keep direct mobile-code trim/AOT warnings blocking, but do not fail on assembly-level
           # summaries emitted by upstream NuGet packages during the baseline app smoke.

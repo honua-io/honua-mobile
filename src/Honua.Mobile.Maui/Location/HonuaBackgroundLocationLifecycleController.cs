@@ -18,7 +18,7 @@ public sealed class HonuaBackgroundLocationLifecycleController : IDisposable, IA
     private HonuaBackgroundLocationLifecycleRequest? _requested;
     private IReadOnlyList<string> _activeRegionIds = [];
     private bool _batterySaverDeferralActive;
-    private bool _disposed;
+    private int _disposed;
     private HonuaBackgroundLocationRuntimeState _state = HonuaBackgroundLocationRuntimeState.Stopped;
 
     public HonuaBackgroundLocationLifecycleController(
@@ -41,12 +41,14 @@ public sealed class HonuaBackgroundLocationLifecycleController : IDisposable, IA
         HonuaBackgroundLocationLifecycleRequest? request = null,
         CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         request ??= new HonuaBackgroundLocationLifecycleRequest();
         request.Validate();
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             _requested = request;
 
             if (_batterySaverDeferralActive && AllowsBatterySaverDeferral(request))
@@ -136,27 +138,80 @@ public sealed class HonuaBackgroundLocationLifecycleController : IDisposable, IA
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        StopAsync(HonuaBackgroundLocationStopReason.Shutdown).AsTask().GetAwaiter().GetResult();
-        _gate.Dispose();
-        _disposed = true;
+        if (_gate.Wait(0))
+        {
+            ValueTask stopTask;
+            try
+            {
+                stopTask = StopActiveAsync(HonuaBackgroundLocationStopReason.Shutdown, CancellationToken.None);
+                if (stopTask.IsCompletedSuccessfully)
+                {
+                    _requested = null;
+                    _state = HonuaBackgroundLocationRuntimeState.Stopped;
+                    _gate.Release();
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _requested = null;
+                _state = HonuaBackgroundLocationRuntimeState.Stopped;
+                _gate.Release();
+                _logger.LogError(ex, "Failed to stop background location runtime during disposal.");
+                return;
+            }
+
+            _ = CompleteStopAfterGateAcquiredAsync(stopTask.AsTask());
+            return;
+        }
+
+        _ = Task.Run(ObserveStopOnDisposeAsync);
     }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
         await StopAsync(HonuaBackgroundLocationStopReason.Shutdown).ConfigureAwait(false);
-        _gate.Dispose();
-        _disposed = true;
+    }
+
+    private async Task CompleteStopAfterGateAcquiredAsync(Task pendingStop)
+    {
+        try
+        {
+            await pendingStop.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to stop background location runtime during disposal.");
+        }
+        finally
+        {
+            _requested = null;
+            _state = HonuaBackgroundLocationRuntimeState.Stopped;
+            _gate.Release();
+        }
+    }
+
+    private async Task ObserveStopOnDisposeAsync()
+    {
+        try
+        {
+            await StopAsync(HonuaBackgroundLocationStopReason.Shutdown).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to stop background location runtime during disposal.");
+        }
     }
 
     private async ValueTask StartActiveAsync(

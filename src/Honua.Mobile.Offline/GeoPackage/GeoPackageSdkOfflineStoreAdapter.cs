@@ -52,11 +52,10 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var layerKey = GetPackageSourceKey(page.PackageId, page.SourceId);
         var sourceCrs = ResolveSourceCrs(page);
-        foreach (var feature in page.Result.Features)
-        {
-            var featureJson = SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs);
-            await _store.UpsertFeatureAsync(layerKey, featureJson, ct).ConfigureAwait(false);
-        }
+        var featureJsons = page.Result.Features
+            .Select(feature => SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs))
+            .ToList();
+        await _store.UpsertFeaturesAsync(layerKey, featureJsons, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

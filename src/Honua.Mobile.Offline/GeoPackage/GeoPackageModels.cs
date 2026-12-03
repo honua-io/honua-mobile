@@ -118,6 +118,11 @@ public sealed class GeoPackageFeatureLayerMetadata
     public required string LayerKey { get; init; }
 
     /// <summary>
+    /// Name of the OGC GeoPackage feature table (<c>gpkg_contents.table_name</c>) backing this layer.
+    /// </summary>
+    public string FeatureTableName { get; init; } = string.Empty;
+
+    /// <summary>
     /// GeoPackage spatial reference system identifier.
     /// </summary>
     public int SrsId { get; init; } = 4326;

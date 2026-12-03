@@ -58,7 +58,7 @@ The SDK follows an offline-first approach:
 ### Storage Technologies
 
 - **Composable SQLCipher-capable SQLite stores**: `EncryptedDocumentOutboxStore` (application documents + CAS-leased immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON features, SQLite R-tree bbox indexing, and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued feature edits and upload acknowledgements), and `SqliteXyzTileStore` (raster basemap tiles), all sharing `OfflineSqliteConnectionFactory`
-- **`GeoPackageSyncStore` facade**: composes those stores behind `IGeoPackageSyncStore` with `gpkg_spatial_ref_sys` and `gpkg_contents` metadata tables (note: cached features are persisted as JSON payloads with R-tree bounding boxes rather than OGC WKB binary geometry tables)
+- **`GeoPackageSyncStore` facade**: composes those stores behind `IGeoPackageSyncStore` with OGC GeoPackage spatial feature tables (`gpkg_spatial_ref_sys`, `gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs) alongside R-tree bounding boxes and replica sync metadata
 - **File System**: Local storage for photos, attachments, and downloaded map/scene packages
 
 ### SDK-backed sync registration

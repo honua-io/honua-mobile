@@ -2,250 +2,214 @@
 <ContentPage x:Class="HonuaFieldCollector.MainPage"
              xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:honua="http://schemas.honua.com/mobile/2024"
-             xmlns:toolkit="http://schemas.microsoft.com/dotnet/2022/maui/toolkit"
+             xmlns:honua="clr-namespace:Honua.Mobile.Maui.Controls;assembly=Honua.Mobile.Maui.Maps"
+             xmlns:local="clr-namespace:HonuaFieldCollector"
              Title="YOUR_COMPANY_NAME Field Collection">
 
-    <Grid RowDefinitions="Auto,*,Auto">
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
 
-        <!-- 📍 GPS Status & Accuracy -->
-        <honua:HonuaLocationIndicator Grid.Row="0"
-                                     x:Name="LocationIndicator"
-                                     ShowAccuracy="true"
-                                     RequiredAccuracy="5.0"
-                                     UpdateInterval="2000"
-                                     BackgroundColor="{AppThemeBinding Light=#E3F2FD, Dark=#1565C0}"
-                                     Padding="15,10"
-                                     LocationUpdated="OnLocationUpdated">
-            <honua:HonuaLocationIndicator.GestureRecognizers>
+        <!-- GPS Status Strip -->
+        <Border Grid.Row="0"
+                BackgroundColor="{AppThemeBinding Light=#E3F2FD, Dark=#1565C0}"
+                StrokeThickness="0"
+                Padding="15,10">
+            <Border.GestureRecognizers>
                 <TapGestureRecognizer Tapped="OnLocationTapped" />
-            </honua:HonuaLocationIndicator.GestureRecognizers>
-        </honua:HonuaLocationIndicator>
+            </Border.GestureRecognizers>
+            <Grid ColumnDefinitions="*,Auto">
+                <Label x:Name="LocationStatusLabel"
+                       Grid.Column="0"
+                       Text="GPS: Tap to acquire device fix"
+                       FontAttributes="Bold"
+                       VerticalOptions="Center" />
+                <Button Grid.Column="1"
+                        Text="Refresh GPS"
+                        Clicked="OnRefreshLocationClicked"
+                        Padding="10,6"
+                        FontSize="12" />
+            </Grid>
+        </Border>
 
-        <!-- 📝 Main Content Area -->
-        <Grid Grid.Row="1">
-            <!-- Tab Navigation -->
-            <TabView x:Name="MainTabs"
-                    TabStripBackgroundColor="{AppThemeBinding Light=#F5F5F5, Dark=#424242}"
-                    TabStripHeight="60">
+        <!-- Section Switcher -->
+        <Grid Grid.Row="1"
+              ColumnDefinitions="*,*,*"
+              ColumnSpacing="8"
+              Padding="12,8"
+              BackgroundColor="{AppThemeBinding Light=#F5F5F5, Dark=#424242}">
+            <Button Grid.Column="0"
+                    Text="Collect"
+                    Clicked="OnShowCollectClicked" />
+            <Button Grid.Column="1"
+                    Text="Map"
+                    Clicked="OnShowMapClicked"
+                    BackgroundColor="{StaticResource Secondary}" />
+            <Button Grid.Column="2"
+                    Text="Stats"
+                    Clicked="OnShowStatsClicked"
+                    BackgroundColor="{StaticResource Success}" />
+        </Grid>
 
-                <!-- Data Collection Tab -->
-                <TabViewItem Text="📝 Collect"
-                            TextColor="{StaticResource Primary}"
-                            TextColorSelected="{StaticResource Primary}">
-                    <ScrollView>
-                        <StackLayout Spacing="0" Padding="20">
+        <!-- Main Content Area -->
+        <Grid Grid.Row="2">
 
-                            <!-- Welcome Header -->
-                            <Frame BackgroundColor="{StaticResource Primary}"
-                                  CornerRadius="10"
-                                  Padding="20"
-                                  Margin="0,0,0,20"
-                                  HasShadow="True">
-                                <StackLayout>
-                                    <Label Text="🚀 Field Data Collection"
-                                          FontSize="20"
-                                          FontAttributes="Bold"
-                                          TextColor="White"
-                                          HorizontalOptions="Center" />
-                                    <Label Text="Professional data collection that competes with Fulcrum &amp; Survey123"
-                                          FontSize="14"
-                                          TextColor="White"
-                                          HorizontalOptions="Center"
-                                          Margin="0,5,0,0" />
-                                </StackLayout>
-                            </Frame>
+            <!-- Collect View -->
+            <ScrollView x:Name="CollectPane" IsVisible="True">
+                <VerticalStackLayout Spacing="16" Padding="20">
 
-                            <!-- Dynamic Form -->
-                            <honua:HonuaFeatureForm x:Name="DataForm"
-                                                   FormId="field-site-inspection"
-                                                   AllowDrafts="true"
-                                                   ShowProgress="true"
-                                                   FormSubmitted="OnDataCollected"
-                                                   ValidationChanged="OnValidationChanged"
-                                                   LoadingChanged="OnFormLoadingChanged" />
+                    <Border BackgroundColor="{StaticResource Primary}"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="0"
+                            Padding="20">
+                        <VerticalStackLayout Spacing="6">
+                            <Label Text="Field Data Collection"
+                                   FontSize="20"
+                                   FontAttributes="Bold"
+                                   TextColor="White"
+                                   HorizontalOptions="Center" />
+                            <Label Text="Offline-first site inspection backed by GeoPackage sync"
+                                   FontSize="14"
+                                   TextColor="White"
+                                   HorizontalOptions="Center" />
+                        </VerticalStackLayout>
+                    </Border>
 
-                            <!-- Quick Actions -->
-                            <Grid ColumnDefinitions="*,*"
-                                 ColumnSpacing="10"
-                                 Margin="0,20,0,0">
-                                <Button Grid.Column="0"
-                                       Text="📷 Quick Photo"
-                                       Command="{Binding QuickPhotoCommand}"
-                                       BackgroundColor="{StaticResource Secondary}"
-                                       TextColor="White"
-                                       CornerRadius="8" />
-                                <Button Grid.Column="1"
-                                       Text="🗺️ View Map"
-                                       Clicked="OnViewMapClicked"
-                                       BackgroundColor="Transparent"
-                                       BorderColor="{StaticResource Primary}"
-                                       BorderWidth="1"
-                                       TextColor="{StaticResource Primary}"
-                                       CornerRadius="8" />
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="Site Name" Style="{StaticResource SubHeaderLabelStyle}" />
+                        <Entry x:Name="SiteNameEntry" Placeholder="Enter asset or site name" />
+
+                        <Label Text="Inspection Status" Style="{StaticResource SubHeaderLabelStyle}" />
+                        <Picker x:Name="StatusPicker" Title="Select status">
+                            <Picker.ItemsSource>
+                                <x:Array Type="{x:Type x:String}">
+                                    <x:String>Pass</x:String>
+                                    <x:String>Needs Follow-Up</x:String>
+                                    <x:String>Critical</x:String>
+                                </x:Array>
+                            </Picker.ItemsSource>
+                        </Picker>
+
+                        <Label Text="Field Notes" Style="{StaticResource SubHeaderLabelStyle}" />
+                        <Editor x:Name="NotesEditor"
+                                Placeholder="Describe site observations..."
+                                AutoSize="TextChanges"
+                                MinimumHeightRequest="90" />
+                    </VerticalStackLayout>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                        <Button Grid.Column="0"
+                                Text="Save Inspection"
+                                Clicked="OnSaveInspectionClicked" />
+                        <Button Grid.Column="1"
+                                Text="View Map"
+                                Clicked="OnShowMapClicked"
+                                Style="{StaticResource SecondaryButtonStyle}" />
+                    </Grid>
+
+                </VerticalStackLayout>
+            </ScrollView>
+
+            <!-- Map View -->
+            <Grid x:Name="MapPane" IsVisible="False">
+                <honua:HonuaMapView x:Name="MapView"
+                                    ShowUserLocation="True"
+                                    IsInteractive="True"
+                                    Zoom="13"
+                                    FeatureTapped="OnMapFeatureTapped"
+                                    MapError="OnMapError" />
+            </Grid>
+
+            <!-- Statistics View -->
+            <ScrollView x:Name="StatsPane" IsVisible="False">
+                <VerticalStackLayout Padding="20" Spacing="20">
+
+                    <Border BackgroundColor="{StaticResource Success}"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="0"
+                            Padding="20">
+                        <VerticalStackLayout Spacing="10">
+                            <Label Text="Collection Statistics"
+                                   FontSize="18"
+                                   FontAttributes="Bold"
+                                   TextColor="White"
+                                   HorizontalOptions="Center" />
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="20">
+                                <VerticalStackLayout Grid.Column="0">
+                                    <Label x:Name="RecordsCountLabel"
+                                           Text="0"
+                                           FontSize="32"
+                                           FontAttributes="Bold"
+                                           TextColor="White"
+                                           HorizontalOptions="Center" />
+                                    <Label Text="Saved Records"
+                                           FontSize="14"
+                                           TextColor="White"
+                                           HorizontalOptions="Center" />
+                                </VerticalStackLayout>
+                                <VerticalStackLayout Grid.Column="1">
+                                    <Label x:Name="PendingCountLabel"
+                                           Text="0"
+                                           FontSize="32"
+                                           FontAttributes="Bold"
+                                           TextColor="White"
+                                           HorizontalOptions="Center" />
+                                    <Label Text="Queued Uploads"
+                                           FontSize="14"
+                                           TextColor="White"
+                                           HorizontalOptions="Center" />
+                                </VerticalStackLayout>
                             </Grid>
+                        </VerticalStackLayout>
+                    </Border>
 
-                        </StackLayout>
-                    </ScrollView>
-                </TabViewItem>
+                    <Label Text="Recent Activity"
+                           FontSize="18"
+                           FontAttributes="Bold" />
 
-                <!-- Map View Tab -->
-                <TabViewItem Text="🗺️ Map"
-                            TextColor="{StaticResource Secondary}"
-                            TextColorSelected="{StaticResource Secondary}">
-                    <honua:HonuaMapView x:Name="MapView"
-                                       ShowToolbar="true"
-                                       ShowOverlays="true"
-                                       EnableSpatialQuery="false"
-                                       ShowCollectedFeatures="true"
-                                       LayerClicked="OnMapLayerClicked"
-                                       FeatureSelected="OnMapFeatureSelected" />
-                </TabViewItem>
+                    <CollectionView x:Name="RecentActivityList"
+                                    HeightRequest="300"
+                                    ItemTemplate="{StaticResource ActivityItemTemplate}" />
 
-                <!-- Statistics Tab -->
-                <TabViewItem Text="📊 Stats"
-                            TextColor="Green"
-                            TextColorSelected="Green">
-                    <ScrollView>
-                        <StackLayout Padding="20" Spacing="20">
-
-                            <!-- Collection Statistics -->
-                            <Frame BackgroundColor="Green"
-                                  CornerRadius="10"
-                                  Padding="20"
-                                  HasShadow="True">
-                                <StackLayout>
-                                    <Label Text="📊 Collection Statistics"
-                                          FontSize="18"
-                                          FontAttributes="Bold"
-                                          TextColor="White"
-                                          HorizontalOptions="Center" />
-                                    <Grid ColumnDefinitions="*,*"
-                                         ColumnSpacing="20"
-                                         Margin="0,10,0,0">
-                                        <StackLayout Grid.Column="0">
-                                            <Label x:Name="RecordsCountLabel"
-                                                  Text="0"
-                                                  FontSize="32"
-                                                  FontAttributes="Bold"
-                                                  TextColor="White"
-                                                  HorizontalOptions="Center" />
-                                            <Label Text="Records"
-                                                  FontSize="14"
-                                                  TextColor="White"
-                                                  HorizontalOptions="Center" />
-                                        </StackLayout>
-                                        <StackLayout Grid.Column="1">
-                                            <Label x:Name="PhotosCountLabel"
-                                                  Text="0"
-                                                  FontSize="32"
-                                                  FontAttributes="Bold"
-                                                  TextColor="White"
-                                                  HorizontalOptions="Center" />
-                                            <Label Text="Photos"
-                                                  FontSize="14"
-                                                  TextColor="White"
-                                                  HorizontalOptions="Center" />
-                                        </StackLayout>
-                                    </Grid>
-                                </StackLayout>
-                            </Frame>
-
-                            <!-- Recent Activity -->
-                            <Label Text="📈 Recent Activity"
-                                  FontSize="18"
-                                  FontAttributes="Bold" />
-
-                            <CollectionView x:Name="RecentActivityList"
-                                          HeightRequest="300">
-                                <CollectionView.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid ColumnDefinitions="Auto,*,Auto"
-                                             Padding="15"
-                                             RowSpacing="5">
-                                            <Label Grid.Column="0"
-                                                  Text="{Binding Icon}"
-                                                  FontSize="24"
-                                                  VerticalOptions="Center" />
-                                            <StackLayout Grid.Column="1"
-                                                       Margin="15,0,0,0"
-                                                       VerticalOptions="Center">
-                                                <Label Text="{Binding Title}"
-                                                      FontSize="16"
-                                                      FontAttributes="Bold" />
-                                                <Label Text="{Binding Description}"
-                                                      FontSize="14"
-                                                      TextColor="{StaticResource Gray600}" />
-                                            </StackLayout>
-                                            <Label Grid.Column="2"
-                                                  Text="{Binding Time}"
-                                                  FontSize="12"
-                                                  TextColor="{StaticResource Gray500}"
-                                                  VerticalOptions="Center" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </CollectionView.ItemTemplate>
-                            </CollectionView>
-
-                        </StackLayout>
-                    </ScrollView>
-                </TabViewItem>
-
-            </TabView>
+                </VerticalStackLayout>
+            </ScrollView>
 
             <!-- Loading Overlay -->
             <Grid x:Name="LoadingOverlay"
-                 BackgroundColor="Black"
-                 Opacity="0.7"
-                 IsVisible="False">
-                <StackLayout VerticalOptions="Center"
-                           HorizontalOptions="Center">
+                  BackgroundColor="Black"
+                  Opacity="0.7"
+                  IsVisible="False">
+                <VerticalStackLayout VerticalOptions="Center"
+                                     HorizontalOptions="Center"
+                                     Spacing="16">
                     <ActivityIndicator x:Name="LoadingIndicator"
-                                     IsRunning="False"
-                                     Color="{StaticResource Primary}"
-                                     Scale="2" />
+                                       IsRunning="False"
+                                       Color="{StaticResource Primary}" />
                     <Label x:Name="LoadingMessage"
-                          Text="Loading..."
-                          TextColor="White"
-                          FontSize="16"
-                          HorizontalOptions="Center"
-                          Margin="0,20,0,0" />
-                </StackLayout>
+                           Text="Loading..."
+                           TextColor="White"
+                           FontSize="16"
+                           HorizontalOptions="Center" />
+                </VerticalStackLayout>
             </Grid>
 
         </Grid>
 
-        <!-- 🔄 Sync Status & Controls -->
-        <honua:HonuaSyncStatus Grid.Row="2"
-                              x:Name="SyncStatus"
-                              ShowDetails="false"
-                              EnableManualSync="true"
-                              ConflictDetected="OnSyncConflict"
-                              SyncCompleted="OnSyncCompleted"
-                              BackgroundColor="{AppThemeBinding Light=#F5F5F5, Dark=#424242}"
-                              Padding="15,10">
-            <honua:HonuaSyncStatus.GestureRecognizers>
-                <TapGestureRecognizer Tapped="OnSyncStatusTapped" />
-            </honua:HonuaSyncStatus.GestureRecognizers>
-        </honua:HonuaSyncStatus>
+        <!-- Sync Status & Controls -->
+        <Border Grid.Row="3"
+                BackgroundColor="{AppThemeBinding Light=#F5F5F5, Dark=#424242}"
+                StrokeThickness="0"
+                Padding="15,10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <Label x:Name="SyncStatusLabel"
+                       Grid.Column="0"
+                       Text="Offline store ready"
+                       VerticalOptions="Center" />
+                <Button Grid.Column="1"
+                        Text="Sync Now"
+                        Clicked="OnSyncNowClicked"
+                        Padding="12,8"
+                        FontSize="13" />
+            </Grid>
+        </Border>
 
     </Grid>
-
-    <!-- Success Toast -->
-    <Grid x:Name="SuccessToast"
-         BackgroundColor="Green"
-         Opacity="0.9"
-         Padding="20"
-         IsVisible="False"
-         VerticalOptions="Start"
-         HorizontalOptions="Fill">
-        <Label x:Name="SuccessMessage"
-              Text=""
-              TextColor="White"
-              FontSize="16"
-              FontAttributes="Bold"
-              HorizontalOptions="Center"
-              VerticalOptions="Center" />
-    </Grid>
-
 </ContentPage>

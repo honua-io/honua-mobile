@@ -80,6 +80,9 @@ public sealed class OfflineSqliteConnectionFactory : IDisposable, IAsyncDisposab
     private int _cipherVerified;
     private int _disposed;
     internal const string CoreGeoPackageSchemaSql = @"
+PRAGMA application_id = 1196444487;
+PRAGMA user_version = 10300;
+
 CREATE TABLE IF NOT EXISTS gpkg_spatial_ref_sys (
     srs_name TEXT NOT NULL,
     srs_id INTEGER NOT NULL PRIMARY KEY,
@@ -439,7 +442,7 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
 
     internal static void ValidateSqlIdentifier(string identifier, string parameterName)
     {
-        if (!Regex.IsMatch(identifier, @"^[a-zA-Z_][a-zA-Z0-9_]*$"))
+        if (!Regex.IsMatch(identifier, @"^[a-zA-Z_][a-zA-Z0-9_]*\z"))
         {
             throw new ArgumentException($"Invalid SQL identifier: '{identifier}'", parameterName);
         }

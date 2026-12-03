@@ -6,41 +6,23 @@ This template creates a complete field data collection application with:
 
 ## ✨ Features Included
 
-### 📝 **Dynamic Form Generation**
-- No-code form creation from server schemas
-- 15+ field types (text, numbers, photos, GPS, dropdowns, signatures)
-- Real-time validation with user-friendly error messages
-- Progress tracking and completion percentage
+### 📝 **Field Inspection Capture**
+- Site name, inspection status picker (`Pass`, `Fail`, `Needs Attention`, `Critical`), and inspector notes
+- Input validation and loading indicator during offline writes
 
 ### 📍 **GPS & Location Services**
-- Real-time location accuracy display with color coding
-- Automatic GPS metadata for all records
-- Configurable accuracy requirements
-- Works offline and syncs location when connected
-
-### 📷 **Professional Photo Management**
-- Native camera interface with GPS tagging
-- Automatic photo compression and optimization
-- AI-powered face blurring for privacy (optional)
-- Thumbnail previews and batch management
+- Device coordinate capture on Android, iOS, and Mac Catalyst via `HonuaDeviceLocationCoordinator`
+- Graceful fallback to map viewport center on desktop targets without mobile location sensors
+- Displays latitude, longitude, and horizontal accuracy
 
 ### 🗺️ **Interactive Mapping**
-- Cross-platform native maps (iOS MapKit, Android Google Maps, Windows MapControl)
-- Display collected data points in real-time
-- Layer management and visualization
-- Spatial query tools
+- Cross-platform `HonuaMapView` control powered by `Honua.Mobile.Maui.Maps`
+- Displays user location and inspection area with tap and error handlers
 
-### 🔄 **Intelligent Sync & Offline**
-- True offline-first architecture
-- Automatic sync when network available
-- Conflict resolution with user-friendly UI
-- GeoPackage storage (OGC standard)
-
-### 📊 **Analytics & Reporting**
-- Collection statistics and activity tracking
-- Recent activity timeline
-- Data export capabilities
-- Performance metrics
+### 🔄 **Offline Storage & Sync**
+- Local OGC GeoPackage spatial cache (`IGeoPackageSyncStore`) paired with `IOfflineChangeJournal`
+- Periodic background synchronization via `BackgroundSyncOrchestrator` plus manual "Sync Now" trigger
+- Queued upload and session record counters with recent activity log
 
 ## 🚀 Quick Start
 
@@ -73,15 +55,17 @@ The checked-in manifest targets the cloud/staging fixture from
 `honua-server#895`: service `mobile_offline_demo`, editable layer `68910`, and
 readonly context layer `68920`.
 
-### 2. Customize Your Form
+### 2. Customize Your Inspection Form and Map
 
-The app is configured to use form ID `"field-site-inspection"`. To use your own form:
-
-1. Create a form schema on your Honua server
-2. Update the `FormId` in `MainPage.xaml`:
+Update the inspection fields or `HonuaMapView` configuration in `MainPage.xaml`:
 
 ```xml
-<honua:HonuaFeatureForm FormId="your-form-id" ... />
+<honua:HonuaMapView x:Name="MapView"
+                    ShowUserLocation="True"
+                    IsInteractive="True"
+                    Zoom="13"
+                    FeatureTapped="OnMapFeatureTapped"
+                    MapError="OnMapError" />
 ```
 
 ### 3. Brand Your App
@@ -108,11 +92,11 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 ## 📱 Platform Support
 
-| Platform | Version | Status | Features |
-|----------|---------|---------|----------|
-| **Android** | API 24+ (7.0) | ✅ Full Support | Google Maps, Camera2, BLE, AR |
-| **iOS** | 12.0+ | ✅ Full Support | MapKit, ARKit, Camera, BLE |
-| **Windows** | 10 1809+ | ✅ Full Support | MapControl, Camera, BLE |
+| Platform | Version | Status | Notes |
+|----------|---------|---------|-------|
+| **Android** | API 24+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
+| **iOS** | 15.0+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
+| **Windows** | 10 1809+ | ✅ Supported | `HonuaMapView` (WebView2), offline GeoPackage sync (map-center fallback) |
 
 ## 🎨 Customization
 
@@ -121,87 +105,37 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 Customize your app's appearance in `App.xaml`:
 
 ```xml
-<!-- Update primary colors -->
-<Color x:Key="Primary">#YOUR_COLOR</Color>
-<Color x:Key="Secondary">#YOUR_SECONDARY</Color>
-
-<!-- Add your company branding -->
-<Style x:Key="CompanyHeaderStyle" TargetType="Label">
-    <Setter Property="FontFamily" Value="YourCompanyFont" />
-    <Setter Property="TextColor" Value="{StaticResource Primary}" />
-</Style>
+<Color x:Key="Primary">#2E7D32</Color>
+<Color x:Key="Secondary">#66BB6A</Color>
 ```
 
-### Form Fields
+### Extending Inspection Fields
 
-Add custom form fields by extending the schema on your server. The app supports:
-
-- Text input (single line, multi-line)
-- Numbers (integers, decimals, with min/max)
-- Dates and times
-- Photos with GPS tagging
-- Location capture with accuracy
-- Dropdowns and radio buttons
-- Checkboxes and switches
-- Digital signatures
-- Barcode/QR scanning
+Add extra controls in `MainPage.xaml` and include them in `featureAttributes` and `cachedPayload` inside `OnSaveInspectionClicked` in `MainPage.xaml.cs` before enqueuing via `IOfflineChangeJournal`.
 
 ### Adding New Pages
 
 To add new pages to your app:
 
-1. Create new XAML page:
-
-```csharp
-// Views/CustomPage.xaml.cs
-public partial class CustomPage : ContentPage
-{
-    public CustomPage()
-    {
-        InitializeComponent();
-    }
-}
-```
-
-2. Register and navigate to the page from your existing view:
-
-```csharp
-builder.Services.AddTransient<CustomPage>();
-
-await Navigation.PushAsync(
-    Handler.MauiContext.Services.GetRequiredService<CustomPage>());
-```
+1. Create a new XAML `ContentPage` (for example `Views/CustomPage.xaml` + `Views/CustomPage.xaml.cs`).
+2. Register `builder.Services.AddTransient<CustomPage>();` in `MauiProgram.cs` and navigate with `Navigation.PushAsync(...)`.
 
 ## 🔧 Development Tips
 
 ### Debugging
 
-Enable detailed logging in `MauiProgram.cs`:
+Debug console logging is wired automatically in `MauiProgram.cs`:
 
 ```csharp
 #if DEBUG
 builder.Logging.AddDebug();
-builder.Services.Configure<LoggerFilterOptions>(options =>
-{
-    options.SetMinimumLevel(LogLevel.Debug);
-});
 #endif
 ```
 
-### Testing
+### Testing Offline Writes
 
-Test offline scenarios:
-1. Disable device network connection
-2. Collect data normally
-3. Re-enable network
-4. Verify automatic sync
-
-### Performance Optimization
-
-For large datasets:
-- Enable data paging: `config.MaxRecordsPerPage = 100`
-- Use background sync: `config.EnableBackgroundSync = true`
-- Optimize photos: `config.PhotoCompressionLevel = 0.8`
+1. Save inspections without network connectivity — they are cached locally in `IGeoPackageSyncStore` and queued in `IOfflineChangeJournal`.
+2. Reconnect and tap **Sync Now** (or wait for `BackgroundSyncOrchestrator`) to replay pending edits to your Honua server.
 
 ## 📚 Resources
 

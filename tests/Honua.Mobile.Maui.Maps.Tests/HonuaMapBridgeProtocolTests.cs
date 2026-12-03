@@ -1,7 +1,10 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Honua.Mobile.Maui.Annotations;
 using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Maui.Maps.Bridge;
@@ -270,5 +273,187 @@ public sealed class HonuaMapBridgeProtocolTests
         Assert.Equal("RuntimeUnavailable", normalized["enumVal"].GetString());
         Assert.Equal("v", normalized["nested"].GetProperty("k").GetString());
         Assert.Equal(3, normalized["array"].GetArrayLength());
+    }
+
+    [Fact]
+    public void HostAndClientMessages_SerializedWireContractMatchesTypeScriptBridgeContract()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var tsContract = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Embed", "src", "map-bridge-contract.ts"));
+        var tsBridge = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Embed", "src", "map-host-bridge.ts"));
+
+        var tsHostVariants = ParseTypeScriptUnionVariants(tsContract, "HostMessage");
+        var tsClientVariants = ParseTypeScriptUnionVariants(tsContract, "ClientMessage");
+        var tsInterfaces = ParseTypeScriptInterfaces(tsContract);
+
+        var csharpHostDerived = typeof(HonuaBridgeHostMessage)
+            .GetCustomAttributes<JsonDerivedTypeAttribute>()
+            .ToDictionary(attr => (string)attr.TypeDiscriminator!, attr => attr.DerivedType);
+        Assert.Equal(
+            csharpHostDerived.Keys.OrderBy(k => k, StringComparer.Ordinal),
+            tsHostVariants.Keys.OrderBy(k => k, StringComparer.Ordinal));
+
+        foreach (var (discriminator, derivedType) in csharpHostDerived)
+        {
+            var expectedProps = GetCamelCasePropertyNames(derivedType);
+            expectedProps.Add("type");
+
+            var actualProps = ResolveTypeScriptVariantProperties(tsHostVariants[discriminator], tsInterfaces);
+            Assert.Equal(
+                expectedProps.OrderBy(p => p, StringComparer.Ordinal),
+                actualProps.OrderBy(p => p, StringComparer.Ordinal));
+
+            if (!string.Equals(discriminator, "init", StringComparison.Ordinal))
+            {
+                Assert.Contains($"case '{discriminator}':", tsBridge, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("message.type === 'init'", tsBridge, StringComparison.Ordinal);
+                Assert.Contains("message.showUserLocation", tsBridge, StringComparison.Ordinal);
+                Assert.Contains("message.trackingMode", tsBridge, StringComparison.Ordinal);
+            }
+        }
+
+        var csharpClientDerived = typeof(HonuaBridgeClientMessage)
+            .GetCustomAttributes<JsonDerivedTypeAttribute>()
+            .ToDictionary(attr => (string)attr.TypeDiscriminator!, attr => attr.DerivedType);
+        Assert.Equal(
+            csharpClientDerived.Keys.OrderBy(k => k, StringComparer.Ordinal),
+            tsClientVariants.Keys.OrderBy(k => k, StringComparer.Ordinal));
+
+        foreach (var (discriminator, derivedType) in csharpClientDerived)
+        {
+            var expectedProps = GetCamelCasePropertyNames(derivedType);
+            expectedProps.Add("type");
+
+            var actualProps = ResolveTypeScriptVariantProperties(tsClientVariants[discriminator], tsInterfaces);
+            Assert.Equal(
+                expectedProps.OrderBy(p => p, StringComparer.Ordinal),
+                actualProps.OrderBy(p => p, StringComparer.Ordinal));
+        }
+    }
+
+    private static HashSet<string> GetCamelCasePropertyNames(Type type)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            names.Add(JsonNamingPolicy.CamelCase.ConvertName(prop.Name));
+        }
+
+        return names;
+    }
+
+    private static Dictionary<string, HashSet<string>> ParseTypeScriptInterfaces(string tsSource)
+    {
+        var interfaces = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var regex = new Regex(@"(?:export\s+)?interface\s+(\w+)(?:<\w+>)?(?:\s+extends\s+(\w+))?\s*\{([^}]*)\}", RegexOptions.Multiline);
+        foreach (Match match in regex.Matches(tsSource))
+        {
+            var name = match.Groups[1].Value;
+            var baseName = match.Groups[2].Success ? match.Groups[2].Value : null;
+            var props = ExtractObjectLiteralPropertyNames(match.Groups[3].Value);
+            if (baseName is not null && interfaces.TryGetValue(baseName, out var baseProps))
+            {
+                props.UnionWith(baseProps);
+            }
+
+            interfaces[name] = props;
+        }
+
+        return interfaces;
+    }
+
+    private static Dictionary<string, string> ParseTypeScriptUnionVariants(string tsSource, string typeName)
+    {
+        var match = Regex.Match(
+            tsSource,
+            $@"export\s+type\s+{Regex.Escape(typeName)}\s*=\s*\{{[^}}]*\}}\s*&\s*\(([\s\S]*?)\n\);",
+            RegexOptions.Multiline);
+        Assert.True(match.Success, $"Could not locate export type {typeName} in map-bridge-contract.ts.");
+
+        var variants = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var rawLine in match.Groups[1].Value.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith('|', StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var typeMatch = Regex.Match(line, @"type:\s*'([^']+)'");
+            Assert.True(typeMatch.Success, $"Missing literal type discriminator in {typeName} variant: {line}");
+            variants[typeMatch.Groups[1].Value] = line[1..].Trim();
+        }
+
+        return variants;
+    }
+
+    private static HashSet<string> ResolveTypeScriptVariantProperties(
+        string variantExpression,
+        IReadOnlyDictionary<string, HashSet<string>> interfaces)
+    {
+        var props = new HashSet<string>(StringComparer.Ordinal) { "v" };
+        foreach (var rawPart in variantExpression.Split('&'))
+        {
+            var part = rawPart.Trim();
+            if (part.StartsWith('{') && part.EndsWith('}'))
+            {
+                props.UnionWith(ExtractObjectLiteralPropertyNames(part[1..^1]));
+                continue;
+            }
+
+            var genericMatch = Regex.Match(part, @"^(?:Partial|Diff)<(\w+)>$");
+            if (genericMatch.Success)
+            {
+                var argName = genericMatch.Groups[1].Value;
+                if (part.StartsWith("Diff<", StringComparison.Ordinal))
+                {
+                    props.UnionWith(interfaces["Diff"]);
+                }
+                else if (interfaces.TryGetValue(argName, out var partialProps))
+                {
+                    props.UnionWith(partialProps);
+                }
+
+                continue;
+            }
+
+            if (interfaces.TryGetValue(part, out var namedProps))
+            {
+                props.UnionWith(namedProps);
+            }
+        }
+
+        return props;
+    }
+
+    private static HashSet<string> ExtractObjectLiteralPropertyNames(string body)
+    {
+        var props = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match propMatch in Regex.Matches(body, @"(?:^|[;{,])\s*(\w+)\??\s*:", RegexOptions.Multiline))
+        {
+            props.Add(propMatch.Groups[1].Value);
+        }
+
+        return props;
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
+                Directory.Exists(Path.Combine(directory.FullName, "src", "Honua.Embed")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }
