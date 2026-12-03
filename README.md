@@ -141,7 +141,7 @@ scenes).
 Composable SQLCipher-capable SQLite offline stores paired with `Honua.Sdk.Offline`:
 
 - **Composable offline stores** -- `EncryptedDocumentOutboxStore` (CAS-leased documents and immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON feature layers with SQLite R-tree bbox queries and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued edits and durable upload acknowledgements), and `SqliteXyzTileStore` (app-managed raster basemap tiles)
-- **`GeoPackageSyncStore` facade** -- composes those four stores over a single `OfflineSqliteConnectionFactory` with `gpkg_spatial_ref_sys` / `gpkg_contents` metadata tables and R-tree spatial indexing (note: features are persisted as indexed JSON payloads rather than OGC WKB binary geometry tables)
+- **`GeoPackageSyncStore` facade** -- composes those four stores over a single `OfflineSqliteConnectionFactory` with standard OGC GeoPackage spatial feature tables (`gpkg_spatial_ref_sys`, `gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs) plus R-tree spatial indexing and replica sync metadata
 - **Conflict resolution** -- `ClientWins`, `ServerWins`, or `ManualReview` strategies via `Honua.Sdk.Offline.OfflineSyncEngine`
 - **Background sync** -- connectivity-aware with periodic timer and semaphore gating
 - **Map area & 3D scene packages** -- offline downloads with path traversal protection and catalog persistence

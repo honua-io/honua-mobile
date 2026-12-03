@@ -1,11 +1,11 @@
-using Microsoft.Extensions.Logging;
-using CommunityToolkit.Maui;
 using Honua.Mobile.Maui;
+using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
+using Microsoft.Extensions.Logging;
 using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
 
 namespace HonuaFieldCollector;
@@ -18,16 +18,18 @@ public static class MauiProgram
 
         builder
             .UseMauiApp<App>()
-            .UseMauiCommunityToolkit()
+            .UseHonuaMaps()
             .ConfigureFonts(fonts =>
             {
                 fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular");
+                fonts.AddFont("OpenSans-Semibold.ttf", "OpenSansSemibold");
             });
 
         var offlineDb = Path.Combine(FileSystem.Current.AppDataDirectory, "honua-fieldcollector.gpkg");
 
         builder.Services
             .AddSingleton<MainPage>()
+            .AddHonuaDeviceLocation()
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("HONUA_SERVER_ENDPOINT"),

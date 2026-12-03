@@ -496,6 +496,95 @@ public sealed class HonuaDeviceLocationTests
     }
 
     [Fact]
+    public async Task SdkGeofenceWorkflowController_AsyncSinkAndDispose_DoNotDeadlockSingleThreadedSyncContext()
+    {
+        var completedOnSingleThread = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var pump = new SingleThreadTestSynchronizationContext();
+
+        await pump.InvokeAsync(async () =>
+        {
+            var asyncMonitor = new AsyncStopGeofenceMonitor();
+            var asyncSink = new SynchronizationContextBoundWorkflowEventSink();
+            var coordinator = new HonuaDeviceLocationCoordinator(
+                new RecordingPermissionService
+                {
+                    CheckStatus = HonuaLocationPermissionStatus.Background,
+                },
+                new RecordingLocationProvider(),
+                geofenceMonitor: asyncMonitor);
+            var controller = new HonuaSdkGeofenceWorkflowController(
+                coordinator,
+                new HonuaBackgroundLocationLifecycleController(coordinator),
+                [asyncSink]);
+
+            await controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+            {
+                Definitions = [CreateSdkGeofenceDefinition()],
+            });
+
+            // Emitting on the single-threaded SynchronizationContext must not block;
+            // previously PublishTransitionAsync(...).GetAwaiter().GetResult() deadlocked here.
+            asyncMonitor.Emit(new HonuaGeofenceTransition
+            {
+                RegionId = "job-site",
+                Kind = HonuaGeofenceTransitionKind.Enter,
+            });
+            asyncMonitor.Emit(new HonuaGeofenceTransition
+            {
+                RegionId = "job-site",
+                Kind = HonuaGeofenceTransitionKind.Exit,
+            });
+
+            var delivered = await asyncSink.WaitForCountAsync(2, TimeSpan.FromSeconds(5));
+            Assert.Equal(2, delivered.Count);
+            Assert.Equal(HonuaGeofenceTransitionKind.Enter, delivered[0].NativeTransition);
+            Assert.Equal(HonuaGeofenceTransitionKind.Exit, delivered[1].NativeTransition);
+
+            // Synchronous Dispose() on the single-threaded SynchronizationContext must also not deadlock
+            // when StopMonitoringAsync posts back to SynchronizationContext.Current.
+            controller.Dispose();
+            await asyncMonitor.StoppedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            completedOnSingleThread.SetResult();
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await completedOnSingleThread.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task SdkGeofenceWorkflowController_DisposeAsync_StopsGeofencingAndUnsubscribesTransitions()
+    {
+        var monitor = new RecordingGeofenceMonitor();
+        var sink = new RecordingWorkflowEventSink();
+        var coordinator = new HonuaDeviceLocationCoordinator(
+            new RecordingPermissionService
+            {
+                CheckStatus = HonuaLocationPermissionStatus.Background,
+            },
+            new RecordingLocationProvider(),
+            geofenceMonitor: monitor);
+        var controller = new HonuaSdkGeofenceWorkflowController(
+            coordinator,
+            new HonuaBackgroundLocationLifecycleController(coordinator),
+            [sink]);
+
+        await controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions = [CreateSdkGeofenceDefinition()],
+        });
+
+        await controller.DisposeAsync();
+        Assert.Equal(HonuaBackgroundLocationRuntimeState.Stopped, controller.State);
+        Assert.Single(monitor.StoppedRegionIds);
+
+        monitor.Emit(new HonuaGeofenceTransition
+        {
+            RegionId = "job-site",
+            Kind = HonuaGeofenceTransitionKind.Enter,
+        });
+        Assert.Empty(sink.Events);
+    }
+
+    [Fact]
     public async Task AcquireCurrentLocationAsync_WhenPermissionDenied_Throws()
     {
         var coordinator = new HonuaDeviceLocationCoordinator(
@@ -684,6 +773,132 @@ public sealed class HonuaDeviceLocationTests
         {
             Events.Add(workflowEvent);
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SynchronizationContextBoundWorkflowEventSink : IHonuaGeofenceWorkflowEventSink
+    {
+        private readonly Lock _gate = new();
+        private readonly List<HonuaGeofenceWorkflowEvent> _events = [];
+        private TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
+        {
+            // Yield onto whatever SynchronizationContext is ambient on the calling thread;
+            // if the caller blocked that thread with GetAwaiter().GetResult(), this continuation deadlocks.
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+
+            lock (_gate)
+            {
+                _events.Add(workflowEvent);
+                _signal.TrySetResult();
+            }
+        }
+
+        public async Task<IReadOnlyList<HonuaGeofenceWorkflowEvent>> WaitForCountAsync(int expected, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            while (true)
+            {
+                Task wait;
+                lock (_gate)
+                {
+                    if (_events.Count >= expected)
+                    {
+                        return _events.ToArray();
+                    }
+
+                    if (_signal.Task.IsCompleted)
+                    {
+                        _signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+
+                    wait = _signal.Task;
+                }
+
+                await wait.WaitAsync(cts.Token);
+            }
+        }
+    }
+
+    private sealed class AsyncStopGeofenceMonitor : IHonuaGeofenceMonitor
+    {
+        public event EventHandler<HonuaGeofenceTransition>? Transitioned;
+
+        public TaskCompletionSource<IReadOnlyList<string>> StoppedTcs { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Emit(HonuaGeofenceTransition transition)
+            => Transitioned?.Invoke(this, transition);
+
+        public ValueTask StartMonitoringAsync(HonuaGeofenceMonitoringRequest request, CancellationToken ct = default)
+            => ValueTask.CompletedTask;
+
+        public async ValueTask StopMonitoringAsync(IReadOnlyList<string> regionIds, CancellationToken ct = default)
+        {
+            await Task.Yield();
+            StoppedTcs.TrySetResult(regionIds);
+        }
+    }
+
+    private sealed class SingleThreadTestSynchronizationContext : SynchronizationContext, IDisposable
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = [];
+        private readonly Thread _thread;
+
+        public SingleThreadTestSynchronizationContext()
+        {
+            _thread = new Thread(Pump) { IsBackground = true, Name = "SingleThreadGeofenceSyncContext" };
+            _thread.Start();
+        }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            if (!_queue.IsAddingCompleted)
+            {
+                try
+                {
+                    _queue.Add((d, state));
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        }
+
+        public Task InvokeAsync(Func<Task> work)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Post(async _ =>
+            {
+                try
+                {
+                    await work();
+                    tcs.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }, null);
+            return tcs.Task;
+        }
+
+        public void Dispose()
+        {
+            _queue.CompleteAdding();
+            _thread.Join(TimeSpan.FromSeconds(5));
+            _queue.Dispose();
+        }
+
+        private void Pump()
+        {
+            SetSynchronizationContext(this);
+            foreach (var (callback, state) in _queue.GetConsumingEnumerable())
+            {
+                callback(state);
+            }
         }
     }
 }

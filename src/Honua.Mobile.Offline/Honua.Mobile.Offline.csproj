@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageReference Include="Honua.Sdk.Geometry" Version="$(HonuaSdkDotNetTrainVersion)" />
     <PackageReference Include="Honua.Sdk.Offline" Version="$(HonuaSdkDotNetTrainVersion)" />
     <!-- The application selects exactly one native SQLite provider. -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" />

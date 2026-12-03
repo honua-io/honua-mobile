@@ -11,6 +11,10 @@ using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Maui.Controls;
+
+[assembly: XmlnsDefinition("http://schemas.honua.io/maui/maps", "Honua.Mobile.Maui.Controls")]
+[assembly: XmlnsDefinition("http://schemas.honua.io/maui/maps", "Honua.Mobile.Maui.Maps")]
 
 namespace Honua.Mobile.Maui.Maps;
 

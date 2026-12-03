@@ -1,9 +1,27 @@
 import { Marker, MercatorCoordinate, type Map as MapLibre, type StyleSpecification } from 'maplibre-gl';
 import { createMap, blankStyle, setGestures } from './map-engine';
 import { MapOverlays } from './map-overlays';
-import { coordinate, position, type Bounds, type HostMessage, type ScreenPoint } from './map-bridge-contract';
+import {
+  coordinate,
+  position,
+  type Bounds,
+  type ClientMessage,
+  type Coordinate,
+  type HostMessage,
+  type ScreenPoint,
+  type UserLocationTrackingMode,
+} from './map-bridge-contract';
 
 const nativeOrigin = 'https://honua-local.invalid';
+const validTrackingModes = new Set<UserLocationTrackingMode>(['None', 'Follow', 'FollowWithHeading']);
+
+function normalizeTrackingMode(mode: unknown, fallback: UserLocationTrackingMode = 'None'): UserLocationTrackingMode {
+  if (mode === undefined) return fallback;
+  if (typeof mode === 'string' && validTrackingModes.has(mode as UserLocationTrackingMode)) {
+    return mode as UserLocationTrackingMode;
+  }
+  throw new Error('Unsupported user location tracking mode ' + String(mode));
+}
 
 function resourceOrigin(url: URL) {
   return url.protocol === 'honua-local:' && url.host === 'app' ? 'honua-local://app' : url.origin;
@@ -54,6 +72,9 @@ export class MapHostBridge {
   private map?: MapLibre;
   private overlays?: MapOverlays;
   private userMarker?: Marker;
+  private userLocation?: { coordinate: Coordinate; accuracyMeters?: number; headingDegrees?: number };
+  private showUserLocation = false;
+  private trackingMode: UserLocationTrackingMode = 'None';
   private origin = nativeOrigin;
   private ready = false;
   private loadingStyle = false;
@@ -63,7 +84,11 @@ export class MapHostBridge {
   constructor(private readonly container: HTMLElement, private readonly post: (message: Record<string, unknown>) => void,
     private readonly onMapCreated?: (map: MapLibre) => void) {}
 
-  private emit(type: string, payload: Record<string, unknown> = {}) {
+  get userLocationVisible() { return this.showUserLocation; }
+
+  get userLocationTrackingMode() { return this.trackingMode; }
+
+  private emit<T extends ClientMessage['type']>(type: T, payload: Omit<Extract<ClientMessage, { type: T }>, 'v' | 'type'>) {
     this.post({ type, v: 1, ...payload });
   }
 
@@ -89,6 +114,11 @@ export class MapHostBridge {
     this.map = undefined;
     this.overlays = undefined;
     this.userMarker = undefined;
+    this.userLocation = undefined;
+    this.showUserLocation = false;
+    this.trackingMode = 'None';
+    delete this.container.dataset.showUserLocation;
+    delete this.container.dataset.trackingMode;
     this.ready = false;
     this.loadingStyle = false;
     this.styleKey = undefined;
@@ -98,6 +128,8 @@ export class MapHostBridge {
   private init(message: Extract<HostMessage, { type: 'init' }>) {
     this.dispose();
     this.origin = resourceOrigin(new URL(message.virtualResourceOrigin ?? nativeOrigin));
+    this.showUserLocation = Boolean(message.showUserLocation);
+    this.trackingMode = normalizeTrackingMode(message.trackingMode);
     const map = createMap({ container: this.container,
       center: position(message.camera.center), zoom: message.camera.zoom, bearing: message.camera.bearing, pitch: message.camera.pitch,
       minZoom: message.minZoom, maxZoom: message.maxZoom, maxPitch: 85, interactive: message.isInteractive,
@@ -105,6 +137,7 @@ export class MapHostBridge {
     this.map = map;
     this.onMapCreated?.(map);
     this.overlays = new MapOverlays(map, this.origin);
+    this.syncUserLocation(map);
     map.on('error', event => {
       if (this.loadingStyle) this.styleKey = undefined;
       this.emit('error', { code: this.loadingStyle ? 'StyleLoadFailed' : 'ResourceLoadFailed', message: event.error.message, isRecoverable: true });
@@ -143,6 +176,35 @@ export class MapHostBridge {
     this.setStyle(map, message);
   }
 
+  private syncUserLocation(map: MapLibre) {
+    this.container.dataset.showUserLocation = String(this.showUserLocation);
+    this.container.dataset.trackingMode = this.trackingMode;
+    if (this.showUserLocation && this.userLocation) {
+      if (!this.userMarker) {
+        const element = document.createElement('div');
+        element.className = 'honua-user-location';
+        element.setAttribute('aria-label', 'User location');
+        this.userMarker = new Marker({ element });
+      }
+      const element = this.userMarker.getElement();
+      element.dataset.trackingMode = this.trackingMode;
+      if (this.userLocation.accuracyMeters != null) element.dataset.accuracyMeters = String(this.userLocation.accuracyMeters);
+      else delete element.dataset.accuracyMeters;
+      if (this.userLocation.headingDegrees != null) element.dataset.headingDegrees = String(this.userLocation.headingDegrees);
+      else delete element.dataset.headingDegrees;
+      this.userMarker.setLngLat(position(this.userLocation.coordinate)).addTo(map);
+      if (this.trackingMode === 'Follow' || this.trackingMode === 'FollowWithHeading') {
+        map.jumpTo({
+          center: position(this.userLocation.coordinate),
+          ...(this.trackingMode === 'FollowWithHeading' && this.userLocation.headingDegrees != null && { bearing: this.userLocation.headingDegrees }),
+        });
+      }
+    } else {
+      this.userMarker?.remove();
+      this.userMarker = undefined;
+    }
+  }
+
   private setStyle(map: MapLibre, message: { styleJson?: string; styleUri?: string }) {
     const key = JSON.stringify([message.styleJson, message.styleUri]);
     if (this.styleKey === key) return;
@@ -162,7 +224,7 @@ export class MapHostBridge {
     return { center: coordinate(map.getCenter().wrap()), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
   }
 
-  private cameraEvent(map: MapLibre, type: string, isUserGesture: boolean) {
+  private cameraEvent(map: MapLibre, type: 'cameraChanged' | 'cameraIdle', isUserGesture: boolean) {
     const camera = this.camera(map);
     const bounds = map.getBounds();
     const visibleBounds = { minX: bounds.getWest(), minY: bounds.getSouth(), maxX: bounds.getEast(), maxY: bounds.getNorth(), crs: 'EPSG:4326' };
@@ -211,21 +273,12 @@ export class MapHostBridge {
         else this.overlays.featureData(message.layerId, { type: 'FeatureCollection', features: [] });
         return;
       case 'setUserLocation': {
-        if (message.isVisible && message.coordinate) {
-          if (!this.userMarker) {
-            const element = document.createElement('div');
-            element.className = 'honua-user-location';
-            element.setAttribute('aria-label', 'User location');
-            this.userMarker = new Marker({ element });
-          }
-          this.userMarker.setLngLat(position(message.coordinate)).addTo(map);
-        } else {
-          this.userMarker?.remove();
-          this.userMarker = undefined;
-        }
-        if (message.isVisible && message.coordinate && ['Follow', 'FollowWithHeading'].includes(message.trackingMode)) {
-          map.jumpTo({ center: position(message.coordinate), ...(message.trackingMode === 'FollowWithHeading' && message.headingDegrees != null && { bearing: message.headingDegrees }) });
-        }
+        if (typeof message.isVisible === 'boolean') this.showUserLocation = message.isVisible;
+        this.trackingMode = normalizeTrackingMode(message.trackingMode, this.trackingMode);
+        this.userLocation = message.coordinate
+          ? { coordinate: message.coordinate, accuracyMeters: message.accuracyMeters, headingDegrees: message.headingDegrees }
+          : undefined;
+        this.syncUserLocation(map);
         return;
       }
       case 'queryRenderedFeatures':

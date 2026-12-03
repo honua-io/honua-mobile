@@ -113,6 +113,7 @@ public sealed class RepoScaffoldingGateTests
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
 
         Assert.Contains("scripts/check-maps-package.py", workflow);
+        Assert.Contains("scripts/validate-template.sh", workflow);
         Assert.Contains("scripts/run-windows-map-smoke.ps1", workflow);
         Assert.Contains("npm run test:map-host:browser", workflow);
 
@@ -127,6 +128,9 @@ public sealed class RepoScaffoldingGateTests
 
         Assert.Contains("MAUI iOS Build & AOT Smoke", workflow);
         Assert.Contains("Verify iOS 27+ simulator runtime", workflow);
+        Assert.Contains("Verify iOS asset compiler", workflow);
+        Assert.DoesNotContain("actool_available=false", workflow);
+        Assert.DoesNotContain("skipping iOS app asset and publish smoke", workflow);
         Assert.Contains("iOS (2[7-9]|[3-9][0-9])", workflow);
         Assert.Contains("--framework net11.0-ios", workflow);
         Assert.Contains("scripts/run-ios-platform-smoke.sh --verify-startup", workflow);

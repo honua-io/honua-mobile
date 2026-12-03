@@ -73,15 +73,17 @@ The checked-in manifest targets the cloud/staging fixture from
 `honua-server#895`: service `mobile_offline_demo`, editable layer `68910`, and
 readonly context layer `68920`.
 
-### 2. Customize Your Form
+### 2. Customize Your Inspection Form and Map
 
-The app is configured to use form ID `"field-site-inspection"`. To use your own form:
-
-1. Create a form schema on your Honua server
-2. Update the `FormId` in `MainPage.xaml`:
+Update the inspection fields or `HonuaMapView` configuration in `MainPage.xaml`:
 
 ```xml
-<honua:HonuaFeatureForm FormId="your-form-id" ... />
+<honua:HonuaMapView x:Name="MapView"
+                    ShowUserLocation="True"
+                    IsInteractive="True"
+                    Zoom="13"
+                    FeatureTapped="OnMapFeatureTapped"
+                    MapError="OnMapError" />
 ```
 
 ### 3. Brand Your App

@@ -46,6 +46,12 @@
       "defaultValue": "Your Company",
       "replaces": "YOUR_COMPANY_NAME",
       "description": "Your company name for app branding"
+    },
+    "skipRestore": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "If specified, skips the automatic restore of the project on create."
     }
   },
   "sources": [

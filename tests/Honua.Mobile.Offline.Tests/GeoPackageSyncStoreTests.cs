@@ -923,6 +923,192 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task UpsertFeatures_WritesValidOgcGeoPackageFeatureTablesAndBinaryGeometryHeaders()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        await store.UpsertFeaturesAsync(
+            "parks",
+            [
+                """
+                {
+                  "type": "Feature",
+                  "properties": { "OBJECTID": 10, "name": "Ala Moana", "active": true, "acres": 119.5 },
+                  "geometry": { "type": "Point", "coordinates": [-157.85, 21.29] }
+                }
+                """,
+                """
+                {
+                  "type": "Feature",
+                  "properties": { "OBJECTID": 20, "name": "Kapiolani", "active": false, "acres": 300.0 },
+                  "geometry": { "type": "Point", "coordinates": [-157.82, 21.26, 14.5] }
+                }
+                """,
+            ]);
+
+        var metadata = await store.GetFeatureLayerMetadataAsync("parks");
+        Assert.NotNull(metadata);
+        Assert.Equal("features_parks", metadata!.FeatureTableName);
+        Assert.Equal(4326, metadata.SrsId);
+
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+        }.ToString());
+        await connection.OpenAsync();
+
+        // 1. Verify SQLite GeoPackage magic application_id ('GPKG' = 0x47504B47 = 1196444487) and version.
+        await using (var pragmaCmd = connection.CreateCommand())
+        {
+            pragmaCmd.CommandText = "PRAGMA application_id;";
+            Assert.Equal(0x47504B47L, (long)(await pragmaCmd.ExecuteScalarAsync() ?? 0L));
+            pragmaCmd.CommandText = "PRAGMA user_version;";
+            Assert.Equal(10300L, (long)(await pragmaCmd.ExecuteScalarAsync() ?? 0L));
+        }
+
+        // 2. Verify gpkg_contents registers the layer with data_type = 'features' and exact bounds.
+        await using (var contentsCmd = connection.CreateCommand())
+        {
+            contentsCmd.CommandText = @"
+SELECT data_type, identifier, srs_id, min_x, min_y, max_x, max_y
+FROM gpkg_contents
+WHERE table_name = 'features_parks';
+";
+            await using var reader = await contentsCmd.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal("features", reader.GetString(0));
+            Assert.Equal("parks", reader.GetString(1));
+            Assert.Equal(4326, reader.GetInt32(2));
+            Assert.Equal(-157.85, reader.GetDouble(3), precision: 6);
+            Assert.Equal(21.26, reader.GetDouble(4), precision: 6);
+            Assert.Equal(-157.82, reader.GetDouble(5), precision: 6);
+            Assert.Equal(21.29, reader.GetDouble(6), precision: 6);
+        }
+
+        // 3. Verify gpkg_geometry_columns registers 'geom' with 'POINT' and SRS 4326.
+        await using (var geomColCmd = connection.CreateCommand())
+        {
+            geomColCmd.CommandText = @"
+SELECT column_name, geometry_type_name, srs_id, z, m
+FROM gpkg_geometry_columns
+WHERE table_name = 'features_parks';
+";
+            await using var reader = await geomColCmd.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal("geom", reader.GetString(0));
+            Assert.Equal("POINT", reader.GetString(1));
+            Assert.Equal(4326, reader.GetInt32(2));
+            Assert.Equal(2, reader.GetInt32(3));
+            Assert.Equal(2, reader.GetInt32(4));
+        }
+
+        // 4. Verify OGC feature table rows, Standard GeoPackageBinary header bytes, WKB geometry, and typed attributes.
+        await using (var rowCmd = connection.CreateCommand())
+        {
+            rowCmd.CommandText = @"
+SELECT fid, geom, name, active, acres
+FROM features_parks
+ORDER BY fid ASC;
+";
+            await using var reader = await rowCmd.ExecuteReaderAsync();
+
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(10L, reader.GetInt64(0));
+            var blob10 = (byte[])reader.GetValue(1);
+            Assert.Equal((byte)'G', blob10[0]);
+            Assert.Equal((byte)'P', blob10[1]);
+            Assert.Equal((byte)0x00, blob10[2]);
+            // Standard binary (bit 5 = 0), non-empty (bit 4 = 0), XY envelope code 1 (bits 3..1 = 001), little-endian (bit 0 = 1) => 0x03.
+            Assert.Equal((byte)0x03, blob10[3]);
+            Assert.True(GeoPackageBinaryGeometry.TryDecode(blob10, out var header10, out var geom10));
+            Assert.True(header10.IsStandardBinary);
+            Assert.False(header10.IsEmpty);
+            Assert.Equal(1, header10.EnvelopeIndicator);
+            Assert.Equal(4326, header10.SrsId);
+            Assert.Equal([-157.85, -157.85, 21.29, 21.29], header10.Envelope);
+            var point10 = Assert.IsType<NetTopologySuite.Geometries.Point>(geom10);
+            Assert.Equal(-157.85, point10.X, precision: 6);
+            Assert.Equal(21.29, point10.Y, precision: 6);
+            Assert.Equal("Ala Moana", reader.GetString(2));
+            Assert.Equal(1L, reader.GetInt64(3));
+            Assert.Equal(119.5, reader.GetDouble(4), precision: 6);
+
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(20L, reader.GetInt64(0));
+            var blob20 = (byte[])reader.GetValue(1);
+            // 3D XYZ envelope code 2 (bits 3..1 = 010), little-endian (bit 0 = 1) => 0x05.
+            Assert.Equal((byte)0x05, blob20[3]);
+            Assert.True(GeoPackageBinaryGeometry.TryDecode(blob20, out var header20, out var geom20));
+            Assert.Equal(2, header20.EnvelopeIndicator);
+            Assert.Equal([-157.82, -157.82, 21.26, 21.26, 14.5, 14.5], header20.Envelope);
+            var point20 = Assert.IsType<NetTopologySuite.Geometries.Point>(geom20);
+            Assert.Equal(14.5, point20.Z, precision: 6);
+            Assert.Equal("Kapiolani", reader.GetString(2));
+            Assert.Equal(0L, reader.GetInt64(3));
+            Assert.Equal(300.0, reader.GetDouble(4), precision: 6);
+        }
+
+        // 5. Verify DeleteFeatureAsync removes the row from the OGC feature table and updates gpkg_contents bounds.
+        await store.DeleteFeatureAsync("parks", 10);
+        Assert.Equal(1L, await CountRowsAsync("features_parks"));
+        await using (var boundsAfterDeleteCmd = connection.CreateCommand())
+        {
+            boundsAfterDeleteCmd.CommandText = "SELECT min_x, max_x FROM gpkg_contents WHERE table_name = 'features_parks';";
+            await using var reader = await boundsAfterDeleteCmd.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(-157.82, reader.GetDouble(0), precision: 6);
+            Assert.Equal(-157.82, reader.GetDouble(1), precision: 6);
+        }
+    }
+
+    [Fact]
+    public async Task NativeReplicaSync_MaintainsOgcGeoPackageFeatureTableAcrossBaselineAndDelta()
+    {
+        const string scope = "native-replica:v1:ogc-check";
+        const string layer = "mobile_offline_demo/FeatureServer/68910";
+        var tableName = NativeReplicaFeatureStore.GetOgcFeatureTableName(layer);
+
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        var initialCursor = await store.GetNativeReplicaCursorAsync(scope, default);
+        var baselineCursor = new NativeReplicaCursor("cp-1", null);
+        await store.CommitNativeReplicaPageAsync(
+            scope,
+            layer,
+            initialCursor,
+            baselineCursor,
+            [
+                """{"objectId":1,"attributes":{"site_name":"North Pump"},"geometry":{"x":-157.86,"y":21.31,"spatialReference":{"wkid":4326}}}""",
+                """{"objectId":2,"attributes":{"site_name":"South Valve"},"geometry":{"x":-157.84,"y":21.28,"spatialReference":{"wkid":4326}}}""",
+            ],
+            [],
+            default);
+
+        Assert.Equal(2L, await CountRowsAsync($"\"{tableName}\""));
+        Assert.Equal("features", await ReadStringScalarAsync($"SELECT data_type FROM gpkg_contents WHERE table_name = '{tableName}';"));
+        Assert.Equal(layer, await ReadStringScalarAsync($"SELECT identifier FROM gpkg_contents WHERE table_name = '{tableName}';"));
+
+        var deltaCursor = new NativeReplicaCursor("cp-2", null);
+        await store.CommitNativeReplicaPageAsync(
+            scope,
+            layer,
+            baselineCursor,
+            deltaCursor,
+            [
+                """{"objectId":2,"attributes":{"site_name":"South Valve Updated"},"geometry":{"x":-157.83,"y":21.27,"spatialReference":{"wkid":4326}}}""",
+            ],
+            [1],
+            default);
+
+        Assert.Equal(1L, await CountRowsAsync($"\"{tableName}\""));
+        Assert.Equal(
+            "South Valve Updated",
+            await ReadStringScalarAsync($"SELECT site_name FROM \"{tableName}\" WHERE fid = 2;"));
+    }
+
     public void Dispose()
     {
         if (File.Exists(_databasePath))
