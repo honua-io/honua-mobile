@@ -1230,6 +1230,77 @@ DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
             await ReadStringScalarAsync($"SELECT identifier FROM gpkg_contents WHERE table_name = '{tableName}';"));
     }
 
+    [Fact]
+    public async Task UpsertFeature_WidensAttributeColumnTypeAcrossSeparateWritesAndReprojectsMixedExplicitCrs()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        // Separate writes where numeric attribute 'score' starts as INTEGER and later receives REAL.
+        await store.UpsertFeatureAsync(
+            "metrics",
+            """{"attributes":{"OBJECTID":1,"score":1},"geometry":{"x":-157.85,"y":21.30}}""");
+        await store.UpsertFeatureAsync(
+            "metrics",
+            """{"attributes":{"OBJECTID":2,"score":1.5},"geometry":{"x":-157.84,"y":21.31}}""");
+
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var infoCmd = connection.CreateCommand();
+            infoCmd.CommandText = "PRAGMA table_info('features_metrics');";
+            string? scoreDeclType = null;
+            await using (var reader = await infoCmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    if (string.Equals(reader.GetString(1), "score", StringComparison.OrdinalIgnoreCase))
+                    {
+                        scoreDeclType = reader.GetString(2);
+                    }
+                }
+            }
+
+            Assert.Equal("REAL", scoreDeclType);
+
+            await using var rowCmd = connection.CreateCommand();
+            rowCmd.CommandText = "SELECT score FROM features_metrics ORDER BY fid ASC;";
+            await using var rowReader = await rowCmd.ExecuteReaderAsync();
+            Assert.True(await rowReader.ReadAsync());
+            Assert.Equal(1.0, rowReader.GetDouble(0), precision: 6);
+            Assert.True(await rowReader.ReadAsync());
+            Assert.Equal(1.5, rowReader.GetDouble(0), precision: 6);
+        }
+
+        // Mixed explicit CRSs in one batch (EPSG:4326 followed by EPSG:3857) must reproject to layer CRS 3857.
+        await store.UpsertFeaturesAsync(
+            "reprojected",
+            [
+                """{"attributes":{"OBJECTID":1},"geometry":{"x":-157.85,"y":21.30,"spatialReference":{"wkid":4326}}}""",
+                """{"attributes":{"OBJECTID":2},"geometry":{"x":-17566607.0,"y":2425288.0,"spatialReference":{"wkid":3857}}}""",
+            ]);
+
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var geomCmd = connection.CreateCommand();
+            geomCmd.CommandText = "SELECT geom FROM features_reprojected WHERE fid = 1;";
+            var blob = (byte[]?)await geomCmd.ExecuteScalarAsync();
+            Assert.NotNull(blob);
+            Assert.True(GeoPackageBinaryGeometry.TryDecode(blob!, out var header, out var geometry));
+            Assert.Equal(3857, header.SrsId);
+            var point = Assert.IsType<NetTopologySuite.Geometries.Point>(geometry);
+            Assert.InRange(point.X, -17_575_000, -17_570_000);
+            Assert.InRange(point.Y, 2_425_000, 2_430_000);
+        }
+    }
+
     public void Dispose()
     {
         if (File.Exists(_databasePath))
