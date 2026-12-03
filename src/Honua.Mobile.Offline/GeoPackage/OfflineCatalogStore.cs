@@ -106,16 +106,7 @@ VALUES ('honua_scene_packages', 'attributes', 'honua_scene_packages', 'Downloade
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql + "\n" + SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
     }
-
-    internal static Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
-        => OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection,
-            "honua_scene_packages",
-            "missing_optional_asset_keys_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-            ct);
 
     /// <summary>Persists a sync cursor or checkpoint value.</summary>
     public async Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default)

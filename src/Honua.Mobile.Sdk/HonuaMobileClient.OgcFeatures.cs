@@ -62,8 +62,7 @@ public sealed partial class HonuaMobileClient
 
     /// <summary>
     /// Creates a new feature item in an OGC Features API collection, attaching a stable
-    /// <c>Idempotency-Key</c> so the server can dedupe a retried create (at-most-once,
-    /// honua-server #2250).
+    /// <c>Idempotency-Key</c> so the server can dedupe a retried create (at-most-once).
     /// </summary>
     /// <remarks>
     /// An OGC create is a server-assigned-id POST and so is not naturally idempotent: a network

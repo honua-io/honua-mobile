@@ -263,84 +263,6 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         await VerifySqlCipherOnConnectionAsync(probe, ct).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns <see langword="true"/> when <paramref name="databasePath"/> exists and starts with the plaintext
-    /// SQLite header, i.e. it was written without SQLCipher encryption.
-    /// </summary>
-    internal static bool IsPlaintextSqliteFile(string databasePath)
-    {
-        var fullPath = Path.GetFullPath(databasePath);
-        if (!File.Exists(fullPath))
-        {
-            return false;
-        }
-
-        Span<byte> header = stackalloc byte[16];
-        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
-        return read == header.Length && header.SequenceEqual("SQLite format 3\0"u8);
-    }
-
-    /// <summary>
-    /// Re-encrypts an existing plaintext SQLite package in place with SQLCipher via <c>sqlcipher_export</c>,
-    /// preserving its contents. The plaintext file and its WAL/SHM side files are replaced or removed.
-    /// </summary>
-    internal static async Task MigratePlaintextPackageToEncryptedAsync(
-        string databasePath,
-        string encryptionKey,
-        CancellationToken ct)
-    {
-        ValidateOptionalEncryptionKey(encryptionKey, nameof(encryptionKey));
-        var fullPath = Path.GetFullPath(databasePath);
-        var tempPath = $"{fullPath}.encrypting-{Guid.NewGuid():N}";
-
-        try
-        {
-            await using (var plaintext = new SqliteConnection(new SqliteConnectionStringBuilder
-            {
-                DataSource = fullPath,
-                Pooling = false,
-            }.ToString()))
-            {
-                await plaintext.OpenAsync(ct).ConfigureAwait(false);
-                await using var command = plaintext.CreateCommand();
-                // KEY must be a literal; quote it the same way Microsoft.Data.Sqlite quotes PRAGMA key.
-                command.CommandText =
-                    "ATTACH DATABASE $path AS honua_encrypted KEY '" + encryptionKey.Replace("'", "''", StringComparison.Ordinal) + "';"
-                    + "SELECT sqlcipher_export('honua_encrypted');"
-                    + "DETACH DATABASE honua_encrypted;";
-                command.Parameters.AddWithValue("$path", tempPath);
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            // Delete any plaintext WAL/SHM/journal side files after closing the plaintext handle
-            // and before replacing the main file so a crash cannot pair a plaintext WAL with the encrypted DB.
-            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
-            {
-                File.Delete(fullPath + suffix);
-            }
-
-            try
-            {
-                File.Move(tempPath, fullPath, overwrite: true);
-            }
-            catch (IOException ex)
-            {
-                throw new IOException(
-                    $"Unable to replace '{fullPath}' while encrypting the map area package. "
-                    + "Ensure no read handles remain open on the package (for example, call HonuaVirtualResourceRouter.InvalidateCatalogCache() before re-downloading).",
-                    ex);
-            }
-        }
-        finally
-        {
-            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
-            {
-                File.Delete(tempPath + suffix);
-            }
-        }
-    }
-
     internal static SqliteConnection CreatePackageConnection(
         string databasePath,
         string? encryptionKey,
@@ -411,33 +333,6 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         {
             // Preserve the original exception.
         }
-    }
-
-    internal static async Task EnsureColumnExistsAsync(
-        SqliteConnection connection,
-        string tableName,
-        string columnName,
-        string columnDefinition,
-        CancellationToken ct)
-    {
-        ValidateSqlIdentifier(tableName, nameof(tableName));
-        ValidateSqlIdentifier(columnName, nameof(columnName));
-
-        await using var infoCommand = connection.CreateCommand();
-        infoCommand.CommandText = $"PRAGMA table_info(\"{tableName}\");";
-
-        await using var reader = await infoCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
-        {
-            if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-        }
-
-        await using var alterCommand = connection.CreateCommand();
-        alterCommand.CommandText = $"ALTER TABLE \"{tableName}\" ADD COLUMN \"{columnName}\" {columnDefinition};";
-        await alterCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     internal static void ValidateSqlIdentifier(string identifier, string parameterName)

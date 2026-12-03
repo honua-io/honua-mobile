@@ -9,7 +9,7 @@ namespace Honua.Mobile.Offline.Sync;
 
 /// <summary>
 /// Stable per-feature <c>applyEdits</c> error-classification codes published by Honua Server in
-/// the HTTP-200 edit result envelope (honua-server <c>GeoServicesEditErrorCodes</c>, #2251). These
+/// the HTTP-200 edit result envelope (server <c>GeoServicesEditErrorCodes</c>). These
 /// are a documented contract: a code never changes meaning once published, so clients branch on the
 /// code rather than parsing the (sanitized, free-form) error description.
 /// </summary>
@@ -148,7 +148,7 @@ public static class MobileSyncProblemHelper
     /// <remarks>
     /// Handles both transport-level HTTP status codes (409/412/429/5xx) and the stable
     /// per-feature <c>applyEdits</c> classification codes Honua Server emits inside an HTTP-200
-    /// result envelope (<see cref="GeoServicesEditErrorCodes"/>, honua-server #2251). The
+    /// result envelope (<see cref="GeoServicesEditErrorCodes"/>). The
     /// conflict classes (delete-delete, update-update, not-found) are routed to
     /// <see cref="MobileSyncProblemCategory.Conflict"/> so they flow through conflict
     /// resolution instead of being dropped as fatal; transient classes (locked, rolled-back)

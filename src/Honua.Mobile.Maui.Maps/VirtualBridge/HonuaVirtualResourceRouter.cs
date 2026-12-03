@@ -233,7 +233,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         };
     }
 
-    // Route 1: GET|HEAD /offline/tiles/{sourceId}/{z}/{x}/{y}
+    // GET|HEAD /offline/tiles/{sourceId}/{z}/{x}/{y}
     private async Task<HonuaVirtualResponse> HandleOfflineTilesAsync(
         string[] rawSegments,
         bool isHead,
@@ -291,7 +291,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             isHead ? null : new MemoryStream(tileBytes, writable: false));
     }
 
-    // Route 2: HEAD|GET /offline/pmtiles/{archiveId} & /offline/cog/{assetId}
+    // HEAD|GET /offline/pmtiles/{archiveId} & /offline/cog/{assetId}
     private async Task<HonuaVirtualResponse> HandleOfflineArchiveAsync(
         HonuaVirtualRequest request,
         string[] rawSegments,
@@ -377,7 +377,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         return new HonuaVirtualResponse(200, "OK", readResult.ContentType, headers, readResult.Content);
     }
 
-    // Route 3: GET|HEAD /offline/store/layers/{layerKey}/features.geojson?bbox=...&crs=...
+    // GET|HEAD /offline/store/layers/{layerKey}/features.geojson?bbox=...&crs=...
     private async Task<HonuaVirtualResponse> HandleOfflineStoreFeaturesAsync(
         HonuaVirtualRequest request,
         string[] rawSegments,
@@ -468,7 +468,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             isHead ? null : new MemoryStream(payload, writable: false));
     }
 
-    // Route 4: GET|HEAD /offline/areas/{areaId}/layers/{layerKey}
+    // GET|HEAD /offline/areas/{areaId}/layers/{layerKey}
     private async Task<HonuaVirtualResponse> HandleOfflineMapAreaLayerAsync(
         string[] rawSegments,
         bool isHead,
@@ -530,7 +530,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         }
     }
 
-    // Route 5: GET|HEAD /offline/scenes/{packageId}/{*assetPath}
+    // GET|HEAD /offline/scenes/{packageId}/{*assetPath}
     private async Task<HonuaVirtualResponse> HandleOfflineSceneAssetAsync(
         HonuaVirtualRequest request,
         string[] rawSegments,
@@ -663,7 +663,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         };
     }
 
-    // Route 6: GET|HEAD /proxy/server/{*path}
+    // GET|HEAD /proxy/server/{*path}
     private async Task<HonuaVirtualResponse> HandleServerProxyAsync(
         HonuaVirtualRequest request,
         string[] rawSegments,
@@ -710,7 +710,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         return await BuildSanitizedProxyResponseAsync(upstreamResponse, isHead, allowedOrigin, ct).ConfigureAwait(false);
     }
 
-    // Route 7: GET|HEAD /proxy/scene/{sessionKey}/{*relativeAssetPath}
+    // GET|HEAD /proxy/scene/{sessionKey}/{*relativeAssetPath}
     private async Task<HonuaVirtualResponse> HandleSceneSessionProxyAsync(
         HonuaVirtualRequest request,
         string[] rawSegments,

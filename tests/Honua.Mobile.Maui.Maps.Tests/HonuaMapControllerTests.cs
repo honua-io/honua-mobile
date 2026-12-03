@@ -132,11 +132,11 @@ public sealed class HonuaMapControllerTests
     }
 
     [Fact]
-    public async Task LegacyNativeMapDisplayController_WorksSeamlesslyThroughIHonuaNativeMapAdapter()
+    public async Task RenderFeaturesAsync_PublishesDynamicGeoJsonServableByTheVirtualRouter()
     {
         using var archiveStore = new FileSystemOfflineArchiveStore();
         var registry = new HonuaLocalResourceRegistry(archiveStore);
-        var queryClient = new FakeFeatureQueryClient((_, _) => Task.FromResult(new FeatureQueryResult
+        var features = new FeatureQueryResult
         {
             ProviderName = "fake",
             Features =
@@ -152,28 +152,16 @@ public sealed class HonuaMapControllerTests
                 },
             ],
             NumberReturned = 1,
-        }));
+        };
 
-        using var mapController = new HonuaMapController(queryClient, registry);
+        using var mapController = new HonuaMapController(resourceRegistry: registry);
         var renderer = new FakeHonuaMapRenderer();
         await mapController.AttachRendererAsync(renderer);
 
-        var legacyController = new HonuaNativeMapDisplayController(mapController, queryClient);
-        var scene = new HonuaNativeMapScene
-        {
-            Layers = [CreateLayer("landmarks", zIndex: 1)],
-            Annotations = [new HonuaAnnotationLayer().DrawPoint(new HonuaMapCoordinate(47.61, -122.33), id: "a1")],
-        };
-        var view = new HonuaNativeMapViewState
-        {
-            Extent = new FeatureBoundingBox { MinX = -122.4, MinY = 47.5, MaxX = -122.2, MaxY = 47.7, Crs = "EPSG:4326" },
-            DisplayCrs = HonuaNativeMapProjection.Wgs84,
-            RotationDegrees = 15,
-        };
+        var layer = CreateLayer("landmarks", zIndex: 1);
+        await mapController.SetSceneAsync(new HonuaNativeMapScene { Layers = [layer] });
+        await mapController.RenderFeaturesAsync(layer, features);
 
-        await legacyController.RefreshAsync(scene, view);
-
-        Assert.Single(renderer.FitBoundsCalls);
         var dataCall = Assert.Single(renderer.FeatureLayerDataCalls);
         Assert.Equal("landmarks", dataCall.LayerId);
         Assert.NotNull(dataCall.VirtualDataUri);

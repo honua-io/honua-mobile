@@ -64,32 +64,8 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     internal OfflineSqliteConnectionFactory ConnectionFactory => _connectionFactory;
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Read-only connections to map area packages downloaded in plaintext before package encryption was
-    /// introduced remain readable; re-downloading such an area through <c>MapAreaDownloader</c> encrypts it in place.
-    /// </remarks>
     public SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
-    {
-        var key = _connectionFactory.Options.EncryptionKey;
-        if (key is not null && readOnly && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
-        {
-            key = null;
-        }
-
-        return OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, key, readOnly);
-    }
-
-    /// <inheritdoc />
-    public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
-    {
-        var key = _connectionFactory.Options.EncryptionKey;
-        if (key is not null && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
-        {
-            return OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(databasePath, key, ct);
-        }
-
-        return Task.CompletedTask;
-    }
+        => OfflineSqliteConnectionFactory.CreatePackageConnection(databasePath, _connectionFactory.Options.EncryptionKey, readOnly);
 
     /// <inheritdoc />
     public async Task InitializeAsync(CancellationToken ct = default)
@@ -107,9 +83,7 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
             + "\n" + EncryptedDocumentOutboxStore.SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
-        await OfflineSyncQueueStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
-        await OfflineCatalogStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
-        await NativeReplicaFeatureStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
+        await NativeReplicaFeatureStore.EnsureOgcLayoutAsync(connection, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

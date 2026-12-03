@@ -165,12 +165,10 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
             + "\n" + SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
-        await OfflineSyncQueueStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
-        await OfflineCatalogStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
-        await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
+        await EnsureOgcLayoutAsync(connection, ct).ConfigureAwait(false);
     }
 
-    internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
+    internal static async Task EnsureOgcLayoutAsync(SqliteConnection connection, CancellationToken ct)
     {
         await using (var pragmaCmd = connection.CreateCommand())
         {
@@ -178,27 +176,6 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
             await pragmaCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        await using (var createAttrMapCmd = connection.CreateCommand())
-        {
-            createAttrMapCmd.CommandText = @"
-CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
-    layer_key TEXT NOT NULL,
-    property_name TEXT NOT NULL,
-    column_name TEXT NOT NULL,
-    sqlite_type TEXT NOT NULL,
-    PRIMARY KEY (layer_key, property_name),
-    UNIQUE (layer_key, column_name)
-);";
-            await createAttrMapCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_feature_layers", "feature_table_name", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_y", "DOUBLE", ct).ConfigureAwait(false);
         await BackfillMissingOgcFeatureTablesAsync(connection, ct).ConfigureAwait(false);
     }
 

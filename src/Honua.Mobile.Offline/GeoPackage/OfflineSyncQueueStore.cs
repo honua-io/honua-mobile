@@ -95,15 +95,6 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         await using var command = connection.CreateCommand();
         command.CommandText = OfflineSqliteConnectionFactory.CoreGeoPackageSchemaSql + "\n" + SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
-    }
-
-    internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
-    {
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "claimed_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "first_geogrpc_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>

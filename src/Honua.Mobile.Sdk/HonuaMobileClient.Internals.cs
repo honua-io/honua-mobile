@@ -26,7 +26,7 @@ public sealed partial class HonuaMobileClient
 
         // At-most-once edits: the server dedupes a retried mutating request keyed by
         // (principal, service, layer, key) so a re-upload after a lost ack replays the
-        // original response instead of re-applying the edit (honua-server #2250). The key
+        // original response instead of re-applying the edit. The key
         // must be a stable, non-control string of at most 200 chars or the server rejects
         // the request with 400.
         if (!string.IsNullOrWhiteSpace(idempotencyKey))

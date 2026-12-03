@@ -6,7 +6,7 @@ namespace Honua.Mobile.Offline.Tests;
 
 public sealed class MobileSyncProblemHelperTests
 {
-    // The stable per-feature applyEdits classification codes published by Honua Server (#2251).
+    // The stable per-feature applyEdits classification codes published by Honua Server.
     [Theory]
     [InlineData(1002)] // not found (update target gone)
     [InlineData(1003)] // delete-delete conflict

@@ -16,9 +16,8 @@ namespace Honua.Mobile.Maui.Maps;
 /// <summary>
 /// Reactive, diff-driven map controller that owns authoritative map state (style, scene layers,
 /// annotations, camera, user location) and emits minimal diffs to an attached <see cref="IHonuaMapRenderer"/>.
-/// Implements <see cref="IHonuaNativeMapAdapter"/> for backward compatibility with <see cref="HonuaNativeMapDisplayController"/>.
 /// </summary>
-public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
+public sealed class HonuaMapController : IDisposable
 {
     /// <summary>Default debounce interval applied before querying visible feature layers on <c>CameraIdle</c>.</summary>
     public static readonly TimeSpan DefaultCameraIdleDebounceDelay = TimeSpan.FromMilliseconds(150);
@@ -371,7 +370,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             var layerDiff = ComputeAndCommitLayerDiffLocked(scene.Layers, out var queryChanged);
             if (!_hasScene)
             {
-                // The legacy adapter can publish feature data to the renderer before its first scene.
+                // Feature data can be published to the renderer before the first scene.
                 var staleIds = _latestLayerPayloads
                     .Where(pair => !_layerStates.TryGetValue(pair.Key, out var layer) || !layer.HasSameFeatureQuery(pair.Value.Layer))
                     .Select(pair => pair.Key)
@@ -636,30 +635,9 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         return Task.FromResult<HonuaScreenPoint?>(transform?.CoordinateToScreen(coordinate));
     }
 
-    // --- IHonuaNativeMapAdapter (legacy HonuaNativeMapDisplayController compatibility) ---
-
-    /// <inheritdoc />
-    public Task ApplySceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default)
-        => SetSceneAsync(scene, ct);
-
-    /// <inheritdoc />
-    public async Task SetViewAsync(HonuaNativeMapViewState view, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(view);
-        ThrowIfDisposed();
-        view.Validate();
-
-        await FitBoundsAsync(view.Extent, HonuaFitBoundsOptions.Default, ct).ConfigureAwait(false);
-
-        if (view.RotationDegrees.HasValue)
-        {
-            await SetCameraAsync(
-                new HonuaCameraUpdate { Bearing = view.RotationDegrees.Value },
-                ct).ConfigureAwait(false);
-        }
-    }
-
-    /// <inheritdoc />
+    /// <summary>
+    /// Publishes a feature query result as the GeoJSON data of <paramref name="layer"/>.
+    /// </summary>
     public async Task RenderFeaturesAsync(
         HonuaNativeMapLayer layer,
         FeatureQueryResult features,
@@ -675,32 +653,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             : layer.Projection.SourceCrs;
         var geoJson = SerializeFeatureQueryResultToGeoJson(features, sourceCrs);
         await PublishLayerGeoJsonAsync(layer, geoJson, ct).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public async Task RenderAnnotationsAsync(
-        IReadOnlyList<HonuaAnnotation> annotations,
-        CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(annotations);
-        ThrowIfDisposed();
-
-        IHonuaMapRenderer? renderer;
-        HonuaAnnotationDiff diff;
-
-        lock (_stateGate)
-        {
-            ReplaceAnnotationsLocked(annotations);
-            renderer = _renderer;
-            diff = renderer is not null
-                ? ComputeAndCommitAnnotationDiffLocked(Annotations.Annotations)
-                : HonuaAnnotationDiff.Empty;
-        }
-
-        if (renderer is not null && !diff.IsEmpty)
-        {
-            await renderer.ApplyAnnotationDiffAsync(diff, ct).ConfigureAwait(false);
-        }
     }
 
     /// <summary>

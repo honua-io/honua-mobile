@@ -8,7 +8,6 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 
 - **Reactive Map & Custom Layers**: `HonuaMapView`, `HonuaMapController`, `HonuaNativeMapScene`, `HonuaNativeMapLayer`, and `HonuaAnnotationLayer` (`Honua.Mobile.Maui.Controls`, `Honua.Mobile.Maui.Maps`, `Honua.Mobile.Maui.Display`, `Honua.Mobile.Maui.Annotations`)
 - **Offline 3D Scene Packages**: `ScenePackageDownloader`, `ScenePackageDownloadRequest`, and `HonuaSceneAssetSessionProxyAdapter` (`Honua.Mobile.Offline.ScenePackages`, `Honua.Mobile.Maui.Maps.VirtualBridge`, `Honua.Sdk.Abstractions.Scenes`)
-- **Portable Sensor & NFC Ingestion**: `ISensorSource`, `SensorReadingBuffer`, `SensorAggregator`, and `NdefParser` (`Honua.Mobile.Sdk.Sensors`, `Honua.Mobile.Sdk.Sensors.Nfc`)
 - **Geofence & Background Location Workflows**: `HonuaDeviceLocationCoordinator`, `HonuaBackgroundLocationLifecycleController`, `HonuaSdkGeofenceWorkflowController`, and `IHonuaGeofenceWorkflowEventSink` (`Honua.Mobile.Maui.Location`, `Honua.Sdk.Geometry`)
 - **Composable Encrypted Offline Stores & Prefetching**: `GeoPackageSyncStore`, `NativeReplicaFeatureStore`, `EncryptedDocumentOutboxStore`, `BackgroundSyncOrchestrator`, and `BackgroundPrefetchScheduler` (`Honua.Mobile.Offline.GeoPackage`, `Honua.Mobile.Offline.Sync`, `Honua.Sdk.Offline`)
 - **Sanitized Diagnostics & Exception Reporting**: `IMobileExceptionReporter`, `LocalMobileExceptionReporter`, `FileMobileExceptionReportQueue`, and `MobileExceptionReportingOptions` (`Honua.Mobile.Maui.Diagnostics`)
@@ -99,30 +98,6 @@ public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
         ct);
 
     return result.Record;
-}
-```
-
-## Sensor and NFC Field Ingestion
-
-Ingest external Bluetooth/USB/serial instruments or NFC asset tags through `Honua.Mobile.Sdk.Sensors` and aggregate rolling measurement windows before attaching readings to a feature edit:
-
-```csharp
-using Honua.Mobile.Sdk.Sensors;
-using Honua.Mobile.Sdk.Sensors.Nfc;
-
-public static SensorAggregateResult? CaptureAveragedReading(
-    SensorReadingBuffer buffer,
-    SensorReading incoming)
-{
-    buffer.Add(incoming);
-    var window = buffer.Snapshot();
-    return SensorAggregator.Aggregate(window, SensorAggregation.Average);
-}
-
-public static IReadOnlyList<NfcRecord> ParseAssetTag(ReadOnlySpan<byte> rawNdefMessage)
-{
-    var payload = NdefParser.Parse(rawNdefMessage);
-    return payload.Records;
 }
 ```
 

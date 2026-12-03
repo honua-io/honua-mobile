@@ -147,7 +147,7 @@ public sealed class MobileContractHarmonizationFixtureTests
         // whole-shape") requires the fixture to pin the negotiated wire shapes
         // the SDK promises to keep stable, not just package versions. The keys
         // asserted below are the minimum-viable set: the five shapes round-tripped
-        // against the live Honua server stack (#194, #201). Removing or renaming
+        // against the live Honua server stack. Removing or renaming
         // any of these is a breaking contract change.
         var invariants = fixture.ShapeInvariants
             ?? throw new InvalidOperationException(
@@ -243,10 +243,9 @@ public sealed class MobileContractHarmonizationFixtureTests
     }
 
     // The token a fixture package version uses to opt into "track whatever train
-    // Directory.Build.props pins" instead of a hand-maintained literal. Keeping
-    // this in sync with HonuaSdkDotNetTrainVersion is what a dependabot bump used
-    // to break (honua-mobile#294); the token lets the baseline derive the train
-    // version at test time so a routine bump needs no fixture edit.
+    // Directory.Build.props pins" instead of a hand-maintained literal, so the
+    // baseline derives the train version at test time and a routine bump of
+    // HonuaSdkDotNetTrainVersion needs no fixture edit.
     private const string TrainVersionToken = "$(HonuaSdkDotNetTrainVersion)";
 
     // The SDK packages whose baseline the fixture must declare. Each is expected
@@ -310,7 +309,7 @@ public sealed class MobileContractHarmonizationFixtureTests
     [Fact]
     public void Fixture_SdkBaseline_TracksTrainVersion_WithoutHandEditedLiterals()
     {
-        // Regression guard for honua-mobile#294: a routine dependabot bump of
+        // A routine dependabot bump of
         // HonuaSdkDotNetTrainVersion in Directory.Build.props must NOT require a
         // matching hand-edit of this fixture. We enforce that by requiring every
         // baseline package to use the train-tracking token rather than a pinned

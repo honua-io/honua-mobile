@@ -1091,9 +1091,6 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         public Microsoft.Data.Sqlite.SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
             => _inner.CreatePackageConnection(databasePath, readOnly);
 
-        public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
-            => _inner.PreparePackageForWriteAsync(databasePath, ct);
-
         public Task InitializeAsync(CancellationToken ct = default) => _inner.InitializeAsync(ct);
 
         public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => _inner.EnqueueAsync(operation, ct);
