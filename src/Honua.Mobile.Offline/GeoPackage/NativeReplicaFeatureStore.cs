@@ -1502,7 +1502,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
         await using (var existingCmd = connection.CreateCommand())
         {
             existingCmd.CommandText = @"
-SELECT l.srs_id, s.organization_coordsys_id, s.definition
+SELECT l.srs_id, s.organization, s.definition
 FROM honua_feature_layers l
 LEFT JOIN gpkg_spatial_ref_sys s ON s.srs_id = l.srs_id
 WHERE l.layer_key = $layer_key
@@ -1514,13 +1514,13 @@ LIMIT 1;
             if (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var existingSrsId = reader.GetInt32(0);
-                var coordsysId = reader.IsDBNull(1) ? existingSrsId : reader.GetInt32(1);
+                var organization = reader.IsDBNull(1) ? null : reader.GetString(1);
                 var definition = reader.IsDBNull(2) ? null : reader.GetString(2);
-                established = coordsysId > 0 && coordsysId != 1_000_000_000
-                    ? FeatureSpatialReference.FromWkid(existingSrsId)
-                    : !string.IsNullOrWhiteSpace(definition)
-                        ? FeatureSpatialReference.FromWkt(definition)
-                        : FeatureSpatialReference.FromWkid(existingSrsId);
+                var isCustomWkt = string.Equals(organization, FeatureSpatialReference.CustomWktOrganization, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(definition);
+                established = isCustomWkt
+                    ? FeatureSpatialReference.FromWkt(definition!)
+                    : FeatureSpatialReference.FromWkid(existingSrsId);
             }
         }
 
@@ -2714,6 +2714,8 @@ WHERE expires_at_utc IS NOT NULL
         string Definition,
         string Description)
     {
+        public const string CustomWktOrganization = "NONE";
+
         public HonuaSpatialReference ToSdkSpatialReference()
             => Organization == "EPSG" && OrganizationCoordsysId > 0
                 ? HonuaSpatialReference.FromWkid(OrganizationCoordsysId)
@@ -2765,7 +2767,7 @@ WHERE expires_at_utc IS NOT NULL
                 srsId,
                 $"WKT:{srsId}",
                 $"Honua source WKT {srsId}",
-                "NONE",
+                CustomWktOrganization,
                 srsId,
                 wkt,
                 "Spatial reference observed from source WKT metadata.");

@@ -1301,6 +1301,29 @@ DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
         }
     }
 
+    [Fact]
+    public async Task UpsertFeature_KeepsCustomWktDefinitionAcrossSeparateWrites()
+    {
+        const string wkt = "GEOGCS[\"Custom Datum Lon/Lat\",DATUM[\"Custom\",SPHEROID[\"GRS 1980\",6378137,298.257222101]],PRIMEM[\"Greenwich\",0],UNIT[\"Degree\",0.0174532925199433]]";
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        await store.UpsertFeatureAsync(
+            "custom-wkt",
+            """{"attributes":{"OBJECTID":1},"geometry":{"x":-157.85,"y":21.30,"spatialReference":{"wkt":"GEOGCS[\"Custom Datum Lon/Lat\",DATUM[\"Custom\",SPHEROID[\"GRS 1980\",6378137,298.257222101]],PRIMEM[\"Greenwich\",0],UNIT[\"Degree\",0.0174532925199433]]"}}}""");
+        await store.UpsertFeatureAsync(
+            "custom-wkt",
+            """{"attributes":{"OBJECTID":2},"geometry":{"x":-157.84,"y":21.31,"spatialReference":{"wkt":"GEOGCS[\"Custom Datum Lon/Lat\",DATUM[\"Custom\",SPHEROID[\"GRS 1980\",6378137,298.257222101]],PRIMEM[\"Greenwich\",0],UNIT[\"Degree\",0.0174532925199433]]"}}}""");
+
+        var metadata = await store.GetFeatureLayerMetadataAsync("custom-wkt");
+        Assert.NotNull(metadata);
+        var srsId = metadata!.SrsId;
+        Assert.InRange(srsId, 1_000_000_000, 1_999_999_999);
+        Assert.Equal("NONE", await ReadStringScalarAsync($"SELECT organization FROM gpkg_spatial_ref_sys WHERE srs_id = {srsId};"));
+        Assert.Equal(wkt, await ReadStringScalarAsync($"SELECT definition FROM gpkg_spatial_ref_sys WHERE srs_id = {srsId};"));
+        Assert.Equal(2, (await store.GetFeaturesAsync("custom-wkt")).Count);
+    }
+
     public void Dispose()
     {
         if (File.Exists(_databasePath))
