@@ -11,6 +11,14 @@
     <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.3.0</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
 
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>AllEnabledByDefault</AnalysisMode>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- NuGet audit advisories (NU1901-NU1904) stay visible as warnings but never fail restore or build. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+
     <!--
       geospatial-grpc conformance fixtures — pinned source of truth for the
       Live Server Integration contract checks. The Live Server Integration workflow pulls this exact
@@ -22,6 +30,10 @@
     -->
     <HonuaConformanceFixturesVersion>0.1.0-alpha.1</HonuaConformanceFixturesVersion>
     <HonuaConformanceFixturesRepository>honua-io/geospatial-grpc</HonuaConformanceFixturesRepository>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$(MSBuildProjectDirectory.Replace('\', '/').Contains('/src/Honua.Mobile.'))">
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <!--
