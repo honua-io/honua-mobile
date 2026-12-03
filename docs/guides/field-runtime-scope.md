@@ -55,5 +55,5 @@ and attach `HonuaAuthHttpMessageHandler` so mobile bearer auth, transport
 security, and SPKI certificate pinning apply uniformly.
 
 Historical AR and plugin design documents remain for context and do not describe
-the current shipped packages. The browser embed package has a separate transfer
-tracked in #425. Scene metadata and package storage are unchanged.
+the current shipped packages. The browser embed package was removed; browser map
+components belong to the JavaScript SDK. Scene metadata and package storage are unchanged.

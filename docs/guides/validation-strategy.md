@@ -22,7 +22,7 @@ and most reliable inward to most expensive and most operationally gated:
               Live server (Docker)      (hard-gated on every PR)
           Server integration            (loopback + fixture config)
       Unit                              (5 .NET projects)
-  Embed DOM                             (npm, src/Honua.Embed/tests/)
+  Map host bridge                       (npm, src/Honua.Mobile.MapHost/tests/)
 ```
 
 - **Unit (.NET)** -- run on every PR via `.github/workflows/ci.yml`
@@ -58,9 +58,10 @@ and most reliable inward to most expensive and most operationally gated:
   Honua deployment. Triggered manually via the `Cloud Acceptance` workflow
   (`.github/workflows/cloud-acceptance.yml`, `workflow_dispatch`).
 
-Embed DOM tests (`src/Honua.Embed/tests/`, npm) cover the web-component
-`<honua-map>` / `<honua-scene>` surfaces and run on every PR via the
-`test` job's "Run Embed Component Tests" step.
+Map host tests (`src/Honua.Mobile.MapHost/tests/`, npm) cover the WebView
+bridge and its wire contract with the C# protocol, and run on every PR via the
+`test` job's "Run Map Host Tests" step. The same job renders the built host in
+Chromium with Playwright.
 
 ### Installed Field app
 
@@ -93,7 +94,6 @@ honest gaps; the parenthesised reason indicates why.
 | Background sync orchestration | `BackgroundSyncOrchestratorTests.cs` (4), `BackgroundPrefetchSchedulerTests.cs` (1) | N/A (future) | N/A (future) | N/A (manual) | N/A (deferred) | unit-only |
 | Connectivity-aware sync | `BackgroundSyncOrchestratorTests.cs` (4, `ToggleConnectivityProvider`) | N/A (future) | N/A (future) | N/A (manual) | N/A (deferred) | unit-only |
 | Telemetry redaction | `MobileExceptionRedactorTests.cs` (3), `LocalMobileExceptionReporterTests.cs` (8), `MobileExceptionReportUploadWorkerTests.cs` (7) | `MobileDiagnosticsServerIntegrationTests.cs` (2) | N/A (future) | N/A (manual) | N/A (deferred) | covered |
-| Embed builder / API-key validation | `src/Honua.Embed/tests/honua-builder.test.ts` (npm, multi-suite) | N/A (DOM-only) | N/A (DOM-only) | N/A (manual) | N/A (deferred) | unit-only (npm) |
 
 Other notable test files contributing to the totals but not listed as a
 single-capability row above: `MobileContractHarmonizationFixtureTests.cs`
@@ -143,8 +143,6 @@ Known coverage gaps, with the owner ticket where one exists:
   `staging-api.honua.io` by default and is blocked on production tenancy
   in honua-io/honua-server#965 before it can be promoted to a recurring
   schedule.
-- **Embed builder API-key validation in a real browser** -- jsdom-based
-  npm tests only; no Playwright or browser-grid coverage yet.
 
 ## 4. How CI Surfaces Failures
 
@@ -157,8 +155,8 @@ scripts/validate-local.sh
 A fresh checkout restores the shared SDK from nuget.org without credentials and
 builds the Mobile libraries from source. The script restores and builds `Honua.Mobile.sln`,
 runs `dotnet test Honua.Mobile.sln` and `Honua.Mobile.Smoke.Tests`, verifies
-format for the core source projects, and runs `npm ci`, `npm run build`, and
-`npm test` for `src/Honua.Embed`. Live server, cloud, Android emulator, and iOS
+format for the core source projects, and runs `npm ci`, `npm run typecheck`,
+`npm run build` and `npm test` for `src/Honua.Mobile.MapHost`. Live server, cloud, Android emulator, and iOS
 simulator coverage still use their existing environment variables and hosted
 runner workflows described below.
 
@@ -168,14 +166,14 @@ The relevant workflows under `.github/workflows/`:
   they run:
   - `build` -- compiles `Honua.Mobile.Sdk` and `Honua.Mobile.Offline`
     with `TreatWarningsAsErrors`, plus
-    `npm run build` for the embed package; runs `dotnet format` checks.
+    `npm run build` for the map host; runs `dotnet format` checks.
   - `test` -- runs the 5 unit projects plus the
     `Honua.Mobile.ServerIntegration.Tests` project; the 11
     `LiveHonuaServerInteractionTests` report as **Skipped**
     (`Xunit.SkippableFact`) here because `HONUA_MOBILE_LIVE_SERVER_TESTS`
     is unset on the unit-test job. They run for real (and as a hard gate)
     in the `Live Server Integration` workflow below.
-  - `npm test` runs for the embed package on the same job.
+  - `npm test` and the Chromium map host check run on the same job.
   - `maui-android`, `maui-ios`, `maui-windows` -- platform builds plus
     Android emulator and iOS simulator platform smoke
     (`scripts/run-android-platform-smoke.sh`,
@@ -204,7 +202,7 @@ The relevant workflows under `.github/workflows/`:
   metadata).
 - `android-internal-distribution.yml`,
   `ios-testflight.yml`, `mobile-production-promotion.yml`,
-  `publish-dotnet-mobile.yml`, `publish-npm-embed.yml` -- distribution
+  `publish-dotnet-mobile.yml` -- distribution
   and release workflows, not test gates.
 
 A red box on the PR usually means the `test`, `quality-gates`, or one of
@@ -216,7 +214,7 @@ the platform build jobs failed; click into the job, find the named
 
 This is the validation story for the **.NET MAUI** Honua Mobile SDK
 contained in this repository. Cross-language Honua SDKs (server
-contract harness, JS/TS embed beyond the bundled web component,
+contract harness, JS/TS map components,
 Python, etc.) are validated in their own repositories and are not
 described here. Contract harmonization between the mobile SDK and the
 server is validated only at the fixture level

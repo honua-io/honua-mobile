@@ -1,3 +1,5 @@
+> This repository no longer ships the `<honua-scene>` web component this page refers to. Scene metadata discovery and offline scene package storage remain. See [field runtime scope](field-runtime-scope.md).
+
 # Mobile 3D and AR Dependency Matrix
 
 This matrix is the technical dependency baseline for AR/VR work in #23 and the

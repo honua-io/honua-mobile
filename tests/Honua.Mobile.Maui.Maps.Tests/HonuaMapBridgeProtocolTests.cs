@@ -279,8 +279,8 @@ public sealed class HonuaMapBridgeProtocolTests
     public void HostAndClientMessages_SerializedWireContractMatchesTypeScriptBridgeContract()
     {
         var repoRoot = FindRepositoryRoot();
-        var tsContract = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Embed", "src", "map-bridge-contract.ts"));
-        var tsBridge = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Embed", "src", "map-host-bridge.ts"));
+        var tsContract = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Mobile.MapHost", "src", "map-bridge-contract.ts"));
+        var tsBridge = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Mobile.MapHost", "src", "map-host-bridge.ts"));
 
         var tsHostVariants = ParseTypeScriptUnionVariants(tsContract, "HostMessage");
         var tsClientVariants = ParseTypeScriptUnionVariants(tsContract, "ClientMessage");
@@ -446,7 +446,7 @@ public sealed class HonuaMapBridgeProtocolTests
         while (directory is not null)
         {
             if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                Directory.Exists(Path.Combine(directory.FullName, "src", "Honua.Embed")))
+                Directory.Exists(Path.Combine(directory.FullName, "src", "Honua.Mobile.MapHost")))
             {
                 return directory.FullName;
             }

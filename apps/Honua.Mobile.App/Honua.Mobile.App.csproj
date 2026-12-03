@@ -91,7 +91,7 @@
 
 	<PropertyGroup Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
       <DefineConstants>$(DefineConstants);HONUA_MAP_SMOKE</DefineConstants>
-      <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Embed/dist/map-host</HonuaMapHostDirectory>
+      <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Mobile.MapHost/dist/map-host</HonuaMapHostDirectory>
     </PropertyGroup>
     <ItemGroup Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">
       <ProjectReference Include="../../src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj" />

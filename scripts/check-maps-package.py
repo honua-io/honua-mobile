@@ -21,7 +21,7 @@ MAPS = "Honua.Mobile.Maui.Maps"
 MAP_DEPENDENCIES = ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", MAPS)
 CANDIDATES = (*MAP_DEPENDENCIES, "Honua.Mobile.Offline.Tasks")
 WINDOWS_TFM = "net11.0-windows10.0.19041.0"
-HOST = ROOT / "src" / "Honua.Embed" / "dist" / "map-host"
+HOST = ROOT / "src" / "Honua.Mobile.MapHost" / "dist" / "map-host"
 
 
 def nuget_config(path, local_feed=None):
@@ -176,7 +176,7 @@ def check_package(version, output, scratch):
             raise ValueError(f"Unexpected Maps assemblies: {sorted(assemblies)}")
         bundle = packaged_asset_hashes(archive)
     if bundle != asset_hashes(HOST):
-        raise ValueError("The packaged map host differs from the slim embed build")
+        raise ValueError("The packaged map host differs from the map host build")
 
     nuget_config(config, package_dir)
     for tfm, dll in native_assemblies.items():
@@ -184,8 +184,8 @@ def check_package(version, output, scratch):
     check_consumer("net11.0", version, config, scratch, package_dir, f"lib/net11.0/{MAPS}.dll", bundle)
     installed_host = check_windows_consumer(version, config, scratch, package_dir, bundle)
     subprocess.run(
-        [shutil.which("npm"), "run", "test:map-host:browser", "--", "--grep", "bundled host renders"],
-        cwd=ROOT / "src" / "Honua.Embed", check=True,
+        [shutil.which("npm"), "run", "test:browser", "--", "--grep", "bundled host renders"],
+        cwd=ROOT / "src" / "Honua.Mobile.MapHost", check=True,
         env=dict(os.environ, HONUA_MAP_BROWSER_ASSET_DIR=str(installed_host)),
     )
     output.mkdir(parents=True, exist_ok=True)

@@ -50,11 +50,10 @@ native 3D Tiles engine would be a multi-quarter effort that duplicates
 
 ## Problem And Current WebView Limitation
 
-Mobile 3D today is **CesiumJS running inside a MAUI `WebView`** via
-`src/Honua.Embed`'s `<honua-scene>` web component. That surface is excellent for
-discovery, inspection, terrain, and 3D Tiles preview, and it already has an
-offline package resolver (`packageAssetResolver` / cache-storage). It is the
-right non-AR baseline and should stay.
+When this spike was written, mobile 3D was **CesiumJS running inside a MAUI `WebView`**
+via the `<honua-scene>` web component, since removed from this repository. That surface was suited to
+discovery, inspection, terrain, and 3D Tiles preview, and had an offline
+package resolver (`packageAssetResolver` / cache-storage).
 
 The WebView path cannot credibly do three things the field-AR product needs:
 

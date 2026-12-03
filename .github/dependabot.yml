@@ -18,21 +18,16 @@ updates:
           - "*"
 
   - package-ecosystem: "npm"
-    directory: "/src/Honua.Embed"
+    directory: "/src/Honua.Mobile.MapHost"
     schedule:
       interval: "weekly"
     ignore:
-      # TypeScript 7 (native port) drops the JS compiler API that Angular's
-      # ngc (build:angular) depends on. Stay on TS 6 until Angular supports 7.
+      # The bridge contract test reads sources through the TypeScript JS compiler API,
+      # which TypeScript 7 (native port) drops.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
-      # The Angular wrapper declares a peer range of ">=17 <22", so it must
-      # not be compiled with an Angular major outside that range. Widen the
-      # peer range deliberately before moving the compiler to Angular 22+.
-      - dependency-name: "@angular/*"
-        update-types: ["version-update:semver-major"]
     groups:
-      embed:
+      map-host:
         patterns:
           - "*"
 

@@ -12,7 +12,7 @@
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
-    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Embed/dist/map-host</HonuaMapHostDirectory>
+    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Mobile.MapHost/dist/map-host</HonuaMapHostDirectory>
   </PropertyGroup>
 
   <ItemGroup>

@@ -21,7 +21,7 @@ public sealed class MobileContractHarmonizationFixtureTests
 
         Assert.Equal(
         [
-            "display-embed",
+            "display-map",
             "feature-attachments",
             "feature-edit",
             "feature-query",

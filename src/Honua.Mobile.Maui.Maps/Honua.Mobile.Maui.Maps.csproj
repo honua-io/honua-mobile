@@ -13,7 +13,7 @@
     <IsRidAgnostic Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">false</IsRidAgnostic>
     <!-- The host assets are loose files. Maps has no indexed Windows resources to cross-pack. -->
     <IncludeProjectPriFile Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0' and !$([MSBuild]::IsOSPlatform('Windows')) and '$(AppxGeneratePriEnabled)' == 'false'">false</IncludeProjectPriFile>
-    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../Honua.Embed/dist/map-host</HonuaMapHostDirectory>
+    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../Honua.Mobile.MapHost/dist/map-host</HonuaMapHostDirectory>
     <!-- The bundled CSS belongs to MapLibre. Keep it in the NuGet asset set. -->
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -67,7 +67,7 @@
     <Error Condition="!$(_MapsPackFrameworks.Contains(';net11.0;')) or !$(_MapsPackFrameworks.Contains(';net11.0-windows10.0.19041.0;')) or !$(_MapsPackFrameworks.Contains(';net11.0-android;')) or !$(_MapsPackFrameworks.Contains(';net11.0-ios;')) or !$(_MapsPackFrameworks.Contains(';net11.0-maccatalyst;'))"
            Text="Pack Honua.Mobile.Maui.Maps with the neutral, Windows, Android, iOS and Mac Catalyst targets." />
     <Error Condition="!Exists('$(HonuaMapHostDirectory)/map-host.html')"
-           Text="Build the map host first with npm ci --prefix src/Honua.Embed and npm run build:map-host --prefix src/Honua.Embed." />
+           Text="Build the map host first with npm ci --prefix src/Honua.Mobile.MapHost and npm run build --prefix src/Honua.Mobile.MapHost." />
   </Target>
 
 </Project>

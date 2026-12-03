@@ -76,37 +76,6 @@ public sealed class RepoScaffoldingGateTests
     }
 
     [Fact]
-    public void EmbedPublishWorkflow_IsSignedTagOnlyAndAnonymousInstallGated()
-    {
-        var root = FindRepositoryRoot();
-        var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "publish-npm-embed.yml"));
-        var packageJson = File.ReadAllText(Path.Combine(root, "src", "Honua.Embed", "package.json"));
-
-        Assert.Contains("- \"mobile-embed-v*\"", workflow);
-        Assert.Contains(".verification.verified", workflow);
-        Assert.Contains("environment: public-npm", workflow);
-        Assert.Contains("id-token: write", workflow);
-        Assert.Contains("Require an npm CLI that supports Trusted Publishing", workflow);
-        Assert.DoesNotContain("secrets.NPM_TOKEN", workflow);
-        Assert.Contains("https://registry.npmjs.org", workflow);
-        Assert.Contains("--access public", workflow);
-        Assert.Contains("--provenance", workflow);
-        Assert.Contains("Verify anonymous npm package", workflow);
-        Assert.Contains("cmp --silent", workflow);
-        Assert.Contains("npm ci --ignore-scripts", workflow);
-        Assert.Contains("tar --extract", workflow);
-        Assert.Contains("--strip-components 1", workflow);
-        Assert.DoesNotContain("npm install \"@honua-io/embed@${PACKAGE_VERSION}\"", workflow);
-        Assert.DoesNotContain("npm install \"${GITHUB_WORKSPACE}/public-package/${PACKAGE_NAME}\"", workflow);
-        Assert.Contains("Attest npm tarball provenance", workflow);
-        Assert.DoesNotContain("npm.pkg.github.com", workflow);
-        AssertActionsArePinned(workflow);
-        Assert.Contains("\"registry\": \"https://registry.npmjs.org\"", packageJson);
-        Assert.Contains("\"access\": \"public\"", packageJson);
-        Assert.Contains("\"provenance\": true", packageJson);
-    }
-
-    [Fact]
     public void CiWorkflow_DefinesMobilePlatformSmokeMatrix()
     {
         var root = FindRepositoryRoot();
@@ -115,7 +84,7 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("scripts/check-maps-package.py", workflow);
         Assert.Contains("scripts/validate-template.sh", workflow);
         Assert.Contains("scripts/run-windows-map-smoke.ps1", workflow);
-        Assert.Contains("npm run test:map-host:browser", workflow);
+        Assert.Contains("npm run test:browser", workflow);
 
         Assert.Contains("MAUI Android Build & Trim Smoke", workflow);
         Assert.Contains("dotnet workload install maui-android", workflow);
@@ -154,7 +123,7 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("registries:", dependabot);
         Assert.Contains("github-honua", dependabot);
         Assert.Contains("package-ecosystem: \"npm\"", dependabot);
-        Assert.Contains("directory: \"/src/Honua.Embed\"", dependabot);
+        Assert.Contains("directory: \"/src/Honua.Mobile.MapHost\"", dependabot);
         Assert.Contains("package-ecosystem: \"github-actions\"", dependabot);
         Assert.Contains("groups:", dependabot);
 

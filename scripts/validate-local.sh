@@ -18,13 +18,13 @@ Runs the local Honua Mobile validation baseline:
   - dotnet restore/build/test Honua.Mobile.sln (requires MAUI workloads)
   - dotnet format checks for core source projects
   - Honua.Mobile.Smoke.Tests
-  - npm ci/build/test for src/Honua.Embed
+  - npm ci/typecheck/build/test for src/Honua.Mobile.MapHost
 
 Options:
   --configuration <name>  Build configuration. Default: Release.
   --skip-dotnet          Skip dotnet restore/build/test/format/smoke.
   --skip-format          Skip dotnet format verification.
-  --skip-npm             Skip all npm embed validation.
+  --skip-npm             Skip all npm map host validation.
   --skip-npm-ci          Skip npm ci and use existing node_modules.
   -h, --help             Show this help.
 
@@ -168,18 +168,21 @@ done
 
 cd "${repo_root}"
 
-# A Windows source build consumes the map-host output produced by the embed build.
+# MAUI platform builds package the map host output.
 if [[ "${run_npm}" == "true" ]]; then
   if [[ "${run_npm_ci}" == "true" ]]; then
-    step "Install embed dependencies"
-    run npm ci --prefix src/Honua.Embed
+    step "Install map host dependencies"
+    run npm ci --prefix src/Honua.Mobile.MapHost
   fi
 
-  step "Build embed package"
-  run npm run build --prefix src/Honua.Embed
+  step "Typecheck map host"
+  run npm run typecheck --prefix src/Honua.Mobile.MapHost
 
-  step "Test embed package"
-  run npm test --prefix src/Honua.Embed
+  step "Build map host"
+  run npm run build --prefix src/Honua.Mobile.MapHost
+
+  step "Test map host"
+  run npm test --prefix src/Honua.Mobile.MapHost
 fi
 
 if [[ "${run_dotnet}" == "true" ]]; then
