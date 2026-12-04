@@ -94,22 +94,22 @@
     "@angular/compiler-cli": "^21.2.26",
     "@angular/core": "^21.2.26",
     "@playwright/test": "^1.65.1",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "rxjs": "^7.8.2",
     "typescript": "~6.0.3",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "vue": "^3.5.46",
     "zone.js": "^0.16.3"
   },
   "dependencies": {
-    "@deck.gl/core": "^9.4.1",
-    "@deck.gl/layers": "^9.4.1",
-    "@deck.gl/mapbox": "^9.4.1",
+    "@deck.gl/core": "^9.4.2",
+    "@deck.gl/layers": "^9.4.2",
+    "@deck.gl/mapbox": "^9.4.2",
     "cesium": "^1.147.0",
-    "maplibre-gl": "^6.19.0",
+    "maplibre-gl": "^6.20.0",
     "pmtiles": "^4.5.0"
   }
 }
