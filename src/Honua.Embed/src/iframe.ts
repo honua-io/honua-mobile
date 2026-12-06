@@ -256,7 +256,7 @@ export function hydrateHonuaMapIframe(
   applyFrameSizing(element);
 
   const parent = options.parent === undefined ? targetWindow.parent : options.parent;
-  const targetOrigin = options.targetOrigin?.trim() || config.parentOrigin;
+  const targetOrigin = resolveTargetOrigin(options.targetOrigin, config.parentOrigin);
   const disconnect = parent && parent !== targetWindow && targetOrigin
     ? composeDisconnects(
       bridgeMapEvents(element, parent, targetOrigin),
@@ -290,7 +290,7 @@ export function hydrateHonuaSceneIframe(
   applyFrameSizing(element);
 
   const parent = options.parent === undefined ? targetWindow.parent : options.parent;
-  const targetOrigin = options.targetOrigin?.trim() || config.parentOrigin;
+  const targetOrigin = resolveTargetOrigin(options.targetOrigin, config.parentOrigin);
   const disconnect = parent && parent !== targetWindow && targetOrigin
     ? composeDisconnects(
       bridgeSceneEvents(element, parent, targetOrigin),
@@ -449,7 +449,7 @@ function bridgeMapEvents(
         source: 'honua-map-iframe',
         version: 1,
         type,
-        detail: 'detail' in event ? event.detail : undefined,
+        detail: sanitizeMapEventDetail('detail' in event ? event.detail : undefined),
       }, targetOrigin);
     };
 
@@ -498,6 +498,10 @@ function listenForConfigureCommands(
   parentOrigin: string,
 ): () => void {
   const expectedOrigins = normalizeExpectedOrigins(parentOrigin);
+  if (!expectedOrigins || expectedOrigins.size === 0) {
+    return () => {};
+  }
+
   const messageListener = (event: MessageEvent) => {
     if (event.source !== parent) {
       return;
@@ -527,6 +531,10 @@ function listenForSceneConfigureCommands(
   parentOrigin: string,
 ): () => void {
   const expectedOrigins = normalizeExpectedOrigins(parentOrigin);
+  if (!expectedOrigins || expectedOrigins.size === 0) {
+    return () => {};
+  }
+
   const messageListener = (event: MessageEvent) => {
     if (event.source !== parent) {
       return;
@@ -625,6 +633,17 @@ function mergeHonuaMapThemeOptions(
   return merged;
 }
 
+const REDACTED_EVENT_KEYS = new Set([
+  'apiKey',
+  'api-key',
+  'ionToken',
+  'ion-token',
+]);
+
+function sanitizeMapEventDetail(detail: unknown): unknown {
+  return cloneableValue(detail);
+}
+
 function sanitizeSceneEventDetail(type: HonuaSceneIframeEventType, detail: unknown): unknown {
   if (type === 'honua-scene-ready' && isObject(detail)) {
     return {
@@ -701,6 +720,10 @@ function cloneableValue(value: unknown, seen = new WeakSet<object>()): unknown {
 
   const output: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
+    if (REDACTED_EVENT_KEYS.has(key)) {
+      continue;
+    }
+
     const sanitized = cloneableValue(item, seen);
     if (sanitized !== undefined) {
       output[key] = sanitized;
@@ -740,11 +763,22 @@ function normalizeExpectedOrigins(origin: string | readonly string[] | null | un
 }
 
 function originMatches(origin: string, expectedOrigins: Set<string> | null): boolean {
-  if (expectedOrigins === null || expectedOrigins.has('*')) {
+  if (expectedOrigins === null) {
     return true;
   }
 
   return expectedOrigins.has(origin);
+}
+
+function resolveTargetOrigin(
+  explicitTargetOrigin: string | null | undefined,
+  parsedParentOrigin: string | null,
+): string | null {
+  if (explicitTargetOrigin !== undefined && explicitTargetOrigin !== null) {
+    return parseParentOrigin(explicitTargetOrigin.trim() || undefined);
+  }
+
+  return parsedParentOrigin;
 }
 
 function applyFrameSizing(element: HTMLElement): void {
@@ -875,12 +909,17 @@ function parseThemeOptions(params: URLSearchParams): HonuaMapThemeOptions {
 }
 
 function parseParentOrigin(value: string | undefined): string | null {
-  if (value === undefined || value === '*') {
-    return '*';
+  if (value === undefined || value === '' || value === '*') {
+    return null;
   }
 
   try {
-    return new URL(value).origin;
+    const parsed = new URL(value);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin === 'null') {
+      return null;
+    }
+
+    return parsed.origin;
   } catch {
     return null;
   }

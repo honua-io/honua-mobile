@@ -182,12 +182,14 @@ describe('honua map snippets', () => {
     expect(iframe.getAttribute('title')).toBe('Embedded map');
     expect(iframe.getAttribute('loading')).toBe('lazy');
     expect(iframe.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
-    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(iframe.getAttribute('src')).not.toContain('secret-key');
     expect(snippet).not.toContain('api-key');
+    expect(snippet).not.toContain('Security warning');
   });
 
-  it('includes iframe credentials only when explicitly requested', () => {
+  it('includes iframe credentials only when explicitly requested and adds a security warning', () => {
     const snippet = createHonuaMapIframeSnippet({
       serviceUrl: 'https://services.example.test/FeatureServer',
       apiKey: 'public-browser-key',
@@ -199,6 +201,17 @@ describe('honua map snippets', () => {
     const url = new URL(src ?? '');
 
     expect(url.searchParams.get('api-key')).toBe('public-browser-key');
+    expect(snippet).toContain('<!-- Security warning:');
+    expect(snippet).toContain('postMessage');
+
+    const reactSnippet = createHonuaMapReactIframeSnippet({
+      serviceUrl: 'https://services.example.test/FeatureServer',
+      apiKey: 'public-browser-key',
+    }, {
+      includeCredentials: true,
+    });
+    expect(reactSnippet).toContain('// Security warning:');
+    expect(reactSnippet).toContain('sandbox="allow-scripts allow-forms"');
   });
 
   it('serializes map options into iframe query parameters', () => {
@@ -674,11 +687,14 @@ describe('honua scene snippets', () => {
 
     expect(iframe.getAttribute('title')).toBe('Embedded scene');
     expect(iframe.getAttribute('loading')).toBe('lazy');
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(iframe.getAttribute('src')).toContain('https://cdn.honua.dev/embed/scene.html');
     expect(iframe.getAttribute('src')).toContain('tileset-url=');
     expect(iframe.getAttribute('src')).toContain('autoload=true');
     expect(iframe.getAttribute('src')).not.toContain('secret-token');
     expect(snippet).not.toContain('ion-token');
+    expect(snippet).not.toContain('Security warning');
   });
 
   it('serializes scene options into iframe query parameters', () => {
@@ -719,6 +735,7 @@ describe('honua scene snippets', () => {
     expect(url.searchParams.get('theme')).toBe('dark');
     expect(url.searchParams.get('autoload')).toBe('false');
     expect(url.searchParams.get('cesium-base-url')).toBe('https://cdn.example.test/cesium/');
+    expect(snippet).toContain('<!-- Security warning:');
   });
 
   it('applies custom scene iframe fallback options and preserves protocol-relative URLs', () => {

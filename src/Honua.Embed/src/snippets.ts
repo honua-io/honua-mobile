@@ -371,12 +371,19 @@ export function createHonuaSceneCdnSnippet(
   return `${script}\n\n${element}`;
 }
 
+const IFRAME_CREDENTIAL_WARNING =
+  'Security warning: passing credentials in iframe URL query strings exposes them to browser history, server logs, and Referer headers. Prefer postMessage configure commands or a backend proxy.';
+const ELEMENT_CREDENTIAL_WARNING =
+  'Security warning: embedded client credentials are visible to page visitors. Use a scoped browser key or route requests through a backend proxy.';
+const DEFAULT_IFRAME_SANDBOX = 'allow-scripts allow-forms';
+
 export function createHonuaMapIframeSnippet(
   options: HonuaMapEmbedOptions,
   snippetOptions: HonuaMapIframeSnippetOptions = {},
 ): string {
   const iframeUrl = snippetOptions.iframeUrl ?? 'https://cdn.honua.dev/embed/map.html';
-  const src = createIframeSrc(iframeUrl, mapQueryParameters(options, snippetOptions.includeCredentials ?? false), {
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
+  const src = createIframeSrc(iframeUrl, mapQueryParameters(options, includeCredentials), {
     parentOrigin: snippetOptions.parentOrigin,
   });
   const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded map');
@@ -384,8 +391,11 @@ export function createHonuaMapIframeSnippet(
   const lines = attributes.map(([name, value]) => (
     `${indent}${name}="${escapeHtmlAttribute(value)}"`
   ));
+  const markup = `<iframe\n${lines.join('\n')}>\n</iframe>`;
 
-  return `<iframe\n${lines.join('\n')}>\n</iframe>`;
+  return hasCredentialValue(includeCredentials, options.apiKey)
+    ? `<!-- ${IFRAME_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 export function createHonuaSceneIframeSnippet(
@@ -393,7 +403,8 @@ export function createHonuaSceneIframeSnippet(
   snippetOptions: HonuaSceneIframeSnippetOptions = {},
 ): string {
   const iframeUrl = snippetOptions.iframeUrl ?? 'https://cdn.honua.dev/embed/scene.html';
-  const src = createIframeSrc(iframeUrl, sceneQueryParameters(options, snippetOptions.includeCredentials ?? false), {
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
+  const src = createIframeSrc(iframeUrl, sceneQueryParameters(options, includeCredentials), {
     parentOrigin: snippetOptions.parentOrigin,
   });
   const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded scene');
@@ -401,8 +412,11 @@ export function createHonuaSceneIframeSnippet(
   const lines = attributes.map(([name, value]) => (
     `${indent}${name}="${escapeHtmlAttribute(value)}"`
   ));
+  const markup = `<iframe\n${lines.join('\n')}>\n</iframe>`;
 
-  return `<iframe\n${lines.join('\n')}>\n</iframe>`;
+  return hasCredentialValue(includeCredentials, options.ionToken)
+    ? `<!-- ${IFRAME_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 export function createHonuaMapReactSnippet(
@@ -415,6 +429,7 @@ export function createHonuaMapReactSnippet(
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
   const indent = snippetOptions.indent ?? '  ';
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const registration = createReactRegistrationSnippet(
     packageName,
     elementName,
@@ -422,13 +437,14 @@ export function createHonuaMapReactSnippet(
     indent,
   );
   const element = createReactElementMarkup(elementName, options, {
-    includeCredentials: snippetOptions.includeCredentials ?? false,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
     ...registration.imports,
     ...(registration.imports.length > 0 ? [''] : []),
+    ...(hasCredentialValue(includeCredentials, options.apiKey) ? [`// ${ELEMENT_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     ...registration.effectLines,
     `${indent}return (`,
@@ -446,12 +462,15 @@ export function createHonuaMapReactIframeSnippet(
   const componentName = snippetOptions.componentName ?? 'HonuaMapEmbed';
   assertJsIdentifier(componentName);
   const indent = snippetOptions.indent ?? '  ';
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const element = createReactIframeMarkup(options, {
     ...snippetOptions,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
+    ...(hasCredentialValue(includeCredentials, options.apiKey) ? [`// ${IFRAME_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     `${indent}return (`,
     element,
@@ -599,6 +618,7 @@ export function createHonuaSceneReactSnippet(
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
   const indent = snippetOptions.indent ?? '  ';
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const registration = createSceneReactRegistrationSnippet(
     packageName,
     elementName,
@@ -606,13 +626,14 @@ export function createHonuaSceneReactSnippet(
     indent,
   );
   const element = createSceneReactElementMarkup(elementName, options, {
-    includeCredentials: snippetOptions.includeCredentials ?? false,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
     ...registration.imports,
     ...(registration.imports.length > 0 ? [''] : []),
+    ...(hasCredentialValue(includeCredentials, options.ionToken) ? [`// ${ELEMENT_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     ...registration.effectLines,
     `${indent}return (`,
@@ -630,12 +651,15 @@ export function createHonuaSceneReactIframeSnippet(
   const componentName = snippetOptions.componentName ?? 'HonuaSceneEmbed';
   assertJsIdentifier(componentName);
   const indent = snippetOptions.indent ?? '  ';
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const element = createSceneReactIframeMarkup(options, {
     ...snippetOptions,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
+    ...(hasCredentialValue(includeCredentials, options.ionToken) ? [`// ${IFRAME_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     `${indent}return (`,
     element,
@@ -1085,7 +1109,10 @@ function createElementMarkup(
     ? `${config.indent}${name}`
     : `${config.indent}${name}="${escapeHtmlAttribute(value)}"`);
 
-  return `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  const markup = `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  return hasCredentialValue(config.includeCredentials, options.apiKey)
+    ? `<!-- ${ELEMENT_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 function createSceneElementMarkup(
@@ -1102,7 +1129,10 @@ function createSceneElementMarkup(
     ? `${config.indent}${name}`
     : `${config.indent}${name}="${escapeHtmlAttribute(value)}"`);
 
-  return `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  const markup = `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  return hasCredentialValue(config.includeCredentials, options.ionToken)
+    ? `<!-- ${ELEMENT_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 function createReactElementMarkup(
@@ -1224,7 +1254,7 @@ function iframeAttributes(
     ['title', custom?.title ?? defaultTitle],
     ['loading', custom?.loading ?? 'lazy'],
     ['referrerpolicy', custom?.referrerPolicy ?? 'strict-origin-when-cross-origin'],
-    ['sandbox', serializeSandbox(custom?.sandbox) ?? 'allow-scripts allow-same-origin allow-forms'],
+    ['sandbox', serializeSandbox(custom?.sandbox) ?? DEFAULT_IFRAME_SANDBOX],
     ['allow', custom?.allow],
     ['width', serializeAttributeValue(custom?.width)],
     ['height', serializeAttributeValue(custom?.height)],
@@ -1509,6 +1539,10 @@ function isAbsoluteUrl(value: string): boolean {
 
 function isProtocolRelativeUrl(value: string): boolean {
   return value.startsWith('//');
+}
+
+function hasCredentialValue(includeCredentials: boolean, credential: string | null | undefined): boolean {
+  return includeCredentials && typeof credential === 'string' && credential.trim().length > 0;
 }
 
 function isReadonlyStringArray(value: unknown): value is readonly string[] {

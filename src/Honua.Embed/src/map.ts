@@ -53,215 +53,259 @@ export interface HonuaMapSearchDetail {
 const DEFAULT_ZOOM = 10;
 const ELEMENT_NAME = 'honua-map';
 
+const MAP_STYLES = `
+  ${mapCss}
+  :host {
+    --honua-map-background: #f4f7f9;
+    --honua-map-foreground: #13212c;
+    --honua-map-muted: #566774;
+    --honua-map-accent: #1f7a8c;
+    --honua-map-surface: #ffffff;
+    --honua-map-border: rgba(19, 33, 44, 0.16);
+    --honua-map-control-size: 36px;
+    --honua-map-font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: block;
+    min-height: 280px;
+    color: var(--honua-map-foreground);
+    font-family: var(--honua-map-font-family);
+  }
+
+  :host([theme="dark"]) {
+    --honua-map-background: #101820;
+    --honua-map-foreground: #eef5f7;
+    --honua-map-muted: #a9b8bf;
+    --honua-map-accent: #4fb4c8;
+    --honua-map-surface: #15232d;
+    --honua-map-border: rgba(238, 245, 247, 0.2);
+  }
+
+  .map {
+    position: relative;
+    min-height: inherit;
+    height: 100%;
+    overflow: hidden;
+    background: var(--honua-map-background);
+    border: 1px solid var(--honua-map-border);
+    border-radius: 8px;
+    box-sizing: border-box;
+  }
+
+  .map:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--honua-map-accent) 60%, transparent);
+    outline-offset: 2px;
+  }
+
+  .surface {
+    position: absolute;
+    inset: 0;
+  }
+
+  .toolbar,
+  .layers,
+  .meta,
+  .controls,
+  .popup {
+    position: absolute;
+    z-index: 1;
+  }
+
+  .toolbar {
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    display: none;
+  }
+
+  :host([search]:not([search="false"]):not([search="0"]):not([search="no"])) .toolbar {
+    display: block;
+  }
+
+  .search {
+    display: flex;
+    max-width: 440px;
+    background: var(--honua-map-surface);
+    border: 1px solid var(--honua-map-border);
+    border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(19, 33, 44, 0.14);
+  }
+
+  input {
+    min-width: 0;
+    flex: 1;
+    height: 38px;
+    padding: 0 12px;
+    color: var(--honua-map-foreground);
+    background: transparent;
+    border: 0;
+    font: inherit;
+    outline: 0;
+  }
+
+  button {
+    width: var(--honua-map-control-size);
+    height: var(--honua-map-control-size);
+    color: var(--honua-map-foreground);
+    background: var(--honua-map-surface);
+    border: 1px solid var(--honua-map-border);
+    border-radius: 6px;
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  button:hover {
+    border-color: var(--honua-map-accent);
+  }
+
+  svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    fill: none;
+    pointer-events: none;
+  }
+
+  .search button {
+    height: 38px;
+    border-width: 0 0 0 1px;
+    border-radius: 0 8px 8px 0;
+  }
+
+  .controls {
+    right: 12px;
+    top: 12px;
+    display: none;
+    gap: 6px;
+    flex-direction: column;
+  }
+
+  .controls > button[data-action] {
+    display: none;
+  }
+
+  .controls[data-honua-extension-active="true"],
+  :host([interactive]:not([interactive="false"]):not([interactive="0"]):not([interactive="no"])) .controls {
+    display: flex;
+  }
+
+  :host([interactive]:not([interactive="false"]):not([interactive="0"]):not([interactive="no"])) .controls > button[data-action] {
+    display: block;
+  }
+
+  :host([search]:not([search="false"]):not([search="0"]):not([search="no"])) .controls {
+    top: 62px;
+  }
+
+  .extension-controls {
+    display: contents;
+  }
+
+  .layers {
+    left: 12px;
+    bottom: 12px;
+    display: flex;
+    max-width: calc(100% - 24px);
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .layer {
+    max-width: 180px;
+    overflow: hidden;
+    padding: 4px 8px;
+    color: var(--honua-map-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: color-mix(in srgb, var(--honua-map-surface) 88%, transparent);
+    border: 1px solid var(--honua-map-border);
+    border-radius: 999px;
+    font-size: 12px;
+  }
+
+  .meta {
+    right: 12px;
+    bottom: 12px;
+    max-width: min(420px, calc(100% - 24px));
+    color: var(--honua-map-muted);
+    font-size: 12px;
+    text-align: right;
+  }
+
+  .popup {
+    display: none;
+    min-width: 160px;
+    padding: 8px 10px;
+    color: var(--honua-map-foreground);
+    background: var(--honua-map-surface);
+    border: 1px solid var(--honua-map-border);
+    border-radius: 8px;
+    box-shadow: 0 14px 30px rgba(19, 33, 44, 0.16);
+    font-size: 13px;
+    pointer-events: none;
+  }
+
+  .popup[data-open="true"] {
+    display: block;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+`;
+
+let sharedMapStyleSheet: CSSStyleSheet | null | undefined;
+
+function getSharedMapStyleSheet(): CSSStyleSheet | null {
+  if (typeof CSSStyleSheet === 'undefined') {
+    return null;
+  }
+
+  if (sharedMapStyleSheet !== undefined) {
+    return sharedMapStyleSheet;
+  }
+
+  try {
+    const sheet = new CSSStyleSheet();
+    if (typeof sheet.replaceSync !== 'function') {
+      sharedMapStyleSheet = null;
+      return null;
+    }
+
+    sheet.replaceSync(MAP_STYLES);
+    sharedMapStyleSheet = sheet;
+    return sheet;
+  } catch {
+    sharedMapStyleSheet = null;
+    return null;
+  }
+}
+
+function applyMapStyles(root: ShadowRoot): void {
+  const sheet = getSharedMapStyleSheet();
+  if (sheet && 'adoptedStyleSheets' in root && Array.isArray(root.adoptedStyleSheets)) {
+    try {
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+      return;
+    } catch {
+      // Fall back to a per-root <style> element when adoptedStyleSheets is unsupported or read-only.
+    }
+  }
+
+  const style = document.createElement('style');
+  style.textContent = MAP_STYLES;
+  root.prepend(style);
+}
+
 const template = createHonuaTemplate(`
-  <style>
-    ${mapCss}
-    :host {
-      --honua-map-background: #f4f7f9;
-      --honua-map-foreground: #13212c;
-      --honua-map-muted: #566774;
-      --honua-map-accent: #1f7a8c;
-      --honua-map-surface: #ffffff;
-      --honua-map-border: rgba(19, 33, 44, 0.16);
-      --honua-map-control-size: 36px;
-      --honua-map-font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      display: block;
-      min-height: 280px;
-      color: var(--honua-map-foreground);
-      font-family: var(--honua-map-font-family);
-    }
-
-    :host([theme="dark"]) {
-      --honua-map-background: #101820;
-      --honua-map-foreground: #eef5f7;
-      --honua-map-muted: #a9b8bf;
-      --honua-map-accent: #4fb4c8;
-      --honua-map-surface: #15232d;
-      --honua-map-border: rgba(238, 245, 247, 0.2);
-    }
-
-    .map {
-      position: relative;
-      min-height: inherit;
-      height: 100%;
-      overflow: hidden;
-      background: var(--honua-map-background);
-      border: 1px solid var(--honua-map-border);
-      border-radius: 8px;
-      box-sizing: border-box;
-    }
-
-    .map:focus-visible {
-      outline: 3px solid color-mix(in srgb, var(--honua-map-accent) 60%, transparent);
-      outline-offset: 2px;
-    }
-
-    .surface {
-      position: absolute;
-      inset: 0;
-    }
-
-    .toolbar,
-    .layers,
-    .meta,
-    .controls,
-    .popup {
-      position: absolute;
-      z-index: 1;
-    }
-
-    .toolbar {
-      top: 12px;
-      left: 12px;
-      right: 12px;
-      display: none;
-    }
-
-    :host([search]:not([search="false"]):not([search="0"]):not([search="no"])) .toolbar {
-      display: block;
-    }
-
-    .search {
-      display: flex;
-      max-width: 440px;
-      background: var(--honua-map-surface);
-      border: 1px solid var(--honua-map-border);
-      border-radius: 8px;
-      box-shadow: 0 10px 28px rgba(19, 33, 44, 0.14);
-    }
-
-    input {
-      min-width: 0;
-      flex: 1;
-      height: 38px;
-      padding: 0 12px;
-      color: var(--honua-map-foreground);
-      background: transparent;
-      border: 0;
-      font: inherit;
-      outline: 0;
-    }
-
-    button {
-      width: var(--honua-map-control-size);
-      height: var(--honua-map-control-size);
-      color: var(--honua-map-foreground);
-      background: var(--honua-map-surface);
-      border: 1px solid var(--honua-map-border);
-      border-radius: 6px;
-      font: inherit;
-      font-size: 18px;
-      line-height: 1;
-      cursor: pointer;
-    }
-
-    button:hover {
-      border-color: var(--honua-map-accent);
-    }
-
-    svg {
-      width: 18px;
-      height: 18px;
-      stroke: currentColor;
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      fill: none;
-      pointer-events: none;
-    }
-
-    .search button {
-      height: 38px;
-      border-width: 0 0 0 1px;
-      border-radius: 0 8px 8px 0;
-    }
-
-    .controls {
-      right: 12px;
-      top: 12px;
-      display: none;
-      gap: 6px;
-      flex-direction: column;
-    }
-
-    .controls > button[data-action] {
-      display: none;
-    }
-
-    .controls[data-honua-extension-active="true"],
-    :host([interactive]:not([interactive="false"]):not([interactive="0"]):not([interactive="no"])) .controls {
-      display: flex;
-    }
-
-    :host([interactive]:not([interactive="false"]):not([interactive="0"]):not([interactive="no"])) .controls > button[data-action] {
-      display: block;
-    }
-
-    :host([search]:not([search="false"]):not([search="0"]):not([search="no"])) .controls {
-      top: 62px;
-    }
-
-    .extension-controls {
-      display: contents;
-    }
-
-    .layers {
-      left: 12px;
-      bottom: 12px;
-      display: flex;
-      max-width: calc(100% - 24px);
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .layer {
-      max-width: 180px;
-      overflow: hidden;
-      padding: 4px 8px;
-      color: var(--honua-map-foreground);
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      background: color-mix(in srgb, var(--honua-map-surface) 88%, transparent);
-      border: 1px solid var(--honua-map-border);
-      border-radius: 999px;
-      font-size: 12px;
-    }
-
-    .meta {
-      right: 12px;
-      bottom: 12px;
-      max-width: min(420px, calc(100% - 24px));
-      color: var(--honua-map-muted);
-      font-size: 12px;
-      text-align: right;
-    }
-
-    .popup {
-      display: none;
-      min-width: 160px;
-      padding: 8px 10px;
-      color: var(--honua-map-foreground);
-      background: var(--honua-map-surface);
-      border: 1px solid var(--honua-map-border);
-      border-radius: 8px;
-      box-shadow: 0 14px 30px rgba(19, 33, 44, 0.16);
-      font-size: 13px;
-      pointer-events: none;
-    }
-
-    .popup[data-open="true"] {
-      display: block;
-    }
-
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-    }
-  </style>
   <section class="map" role="application" aria-label="Embedded map">
     <div class="surface"></div>
     <form class="toolbar" part="toolbar">
@@ -317,6 +361,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
     assertHonuaDomAvailable(ELEMENT_NAME);
     this.#root = this.attachShadow({ mode: 'open' });
     this.#root.append(template.content.cloneNode(true));
+    applyMapStyles(this.#root);
     this.#extensionHost = createHonuaEmbedExtensionHost({
       target: 'map',
       element: this,
@@ -341,7 +386,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
       this.dispatchEvent(new CustomEvent('honua-map-ready', {
         bubbles: true,
         composed: true,
-        detail: this.config,
+        detail: this.#publicConfig(),
       }));
     }
   }
@@ -359,7 +404,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
     this.dispatchEvent(new CustomEvent('honua-map-config-change', {
       bubbles: true,
       composed: true,
-      detail: this.config,
+      detail: this.#publicConfig(),
     }));
     this.#extensionHost.configChanged();
   }
@@ -405,7 +450,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
     this.dispatchEvent(new CustomEvent<HonuaMapIdentifyDetail>('honua-map-identify', {
       bubbles: true,
       composed: true,
-      detail: { x, y, config: this.config },
+      detail: { x, y, config: this.#publicConfig() },
     }));
   }
 
@@ -425,7 +470,7 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
       this.dispatchEvent(new CustomEvent<HonuaMapSearchDetail>('honua-map-search', {
         bubbles: true,
         composed: true,
-        detail: { query, config: this.config },
+        detail: { query, config: this.#publicConfig() },
       }));
     };
 
@@ -468,6 +513,13 @@ export class HonuaMapElement extends HonuaHTMLElementBase {
         event.preventDefault();
         this.setAttribute('zoom', String(clampZoom((this.#renderer?.zoom() ?? this.config.zoom) - 1)));
       }
+    };
+  }
+
+  #publicConfig(): HonuaMapConfig {
+    return {
+      ...this.config,
+      apiKey: null,
     };
   }
 
