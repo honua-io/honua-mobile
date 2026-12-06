@@ -514,6 +514,39 @@ public sealed class MapAreaDownloaderTests : IDisposable
     }
 
     [Fact]
+    public async Task StageAndWriteChunkedPayloadAsync_WhenEncrypted_NeverWritesPlaintextToStagingStream()
+    {
+        const string sentinel = "TOP-SECRET-CHUNKED-OFFLINE-LAYER-SENTINEL-PAYLOAD";
+        var repeatedSecret = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(sentinel, 1024)));
+        await using var source = new NonSeekableMemoryStream(repeatedSecret);
+        await using var staging = new MemoryStream();
+        var buffer = new byte[16384];
+        byte[]? decryptedOutput = null;
+        byte[]? rawStagingSnapshot = null;
+
+        var totalBytes = await MapAreaDownloader.StageAndWriteChunkedPayloadAsync(
+            source,
+            staging,
+            buffer,
+            maxBytes: repeatedSecret.LongLength + 1024,
+            layerKey: "secret-chunked",
+            isEncrypted: true,
+            async (_, readBackStream, ct) =>
+            {
+                rawStagingSnapshot = staging.ToArray();
+                using var result = new MemoryStream();
+                await readBackStream.CopyToAsync(result, ct);
+                decryptedOutput = result.ToArray();
+            },
+            CancellationToken.None);
+
+        Assert.Equal(repeatedSecret.LongLength, totalBytes);
+        Assert.NotNull(rawStagingSnapshot);
+        Assert.DoesNotContain(sentinel, Encoding.UTF8.GetString(rawStagingSnapshot!), StringComparison.Ordinal);
+        Assert.Equal(repeatedSecret, decryptedOutput);
+    }
+
+    [Fact]
     public async Task DownloadAsync_WhenSecondRequiredLayerFails_RollsBackTransactionAtomically()
     {
         var storePath = Path.Combine(_rootDirectory, "rollback-sync-store.gpkg");

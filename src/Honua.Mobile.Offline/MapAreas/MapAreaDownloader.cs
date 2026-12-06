@@ -1,11 +1,12 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-using System.Globalization;
-using System.Text;
 using System.Buffers;
-using Microsoft.Data.Sqlite;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Honua.Mobile.Offline.GeoPackage;
+using Microsoft.Data.Sqlite;
 
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 
@@ -94,6 +95,7 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
         var layerCount = 0;
         long downloadedBytes = 0;
         var stagingDirectory = Path.GetDirectoryName(packagePath)!;
+        var isEncrypted = _encryptionKey is not null || _syncStore.IsEncrypted;
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(packageConnection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
@@ -121,6 +123,7 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
                     response.Content,
                     contentType,
                     request.MaxLayerPayloadBytes,
+                    isEncrypted,
                     ct).ConfigureAwait(false);
                 layerCount++;
                 downloadedBytes += payloadBytes;
@@ -209,6 +212,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         HttpContent content,
         string contentType,
         long maxBytes,
+        bool isEncrypted,
         CancellationToken ct)
     {
         if (content.Headers.ContentLength is long declaredLength)
@@ -229,6 +233,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
                     contentType,
                     declaredLength,
                     maxBytes,
+                    isEncrypted,
                     ct).ConfigureAwait(false);
             }
         }
@@ -241,6 +246,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
             content,
             contentType,
             maxBytes,
+            isEncrypted,
             ct).ConfigureAwait(false);
     }
 
@@ -252,6 +258,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         string contentType,
         long declaredLength,
         long maxBytes,
+        bool isEncrypted,
         CancellationToken ct)
     {
         await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -310,7 +317,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: isEncrypted);
         }
     }
 
@@ -322,11 +329,11 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         HttpContent content,
         string contentType,
         long maxBytes,
+        bool isEncrypted,
         CancellationToken ct)
     {
         var tempFilePath = Path.Combine(stagingDirectory, $".layer-staging-{Guid.NewGuid():N}.tmp");
         var buffer = ArrayPool<byte>.Shared.Rent(81920);
-
         try
         {
             await using var tempFile = new FileStream(
@@ -338,51 +345,30 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
                 FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
 
             await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            long totalRead = 0;
-            while (true)
-            {
-                var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
-                if (read == 0)
+            return await StageAndWriteChunkedPayloadAsync(
+                sourceStream,
+                tempFile,
+                buffer,
+                maxBytes,
+                layer.LayerKey,
+                isEncrypted,
+                async (totalRead, readBackStream, token) =>
                 {
-                    break;
-                }
+                    if (totalRead == 0)
+                    {
+                        await UpsertEmptyLayerPayloadAsync(connection, layer, sourceUrl, contentType, token).ConfigureAwait(false);
+                        return;
+                    }
 
-                totalRead += read;
-                if (totalRead > maxBytes)
-                {
-                    throw new InvalidOperationException(
-                        $"Layer '{layer.LayerKey}' payload size exceeds configured max ({maxBytes} bytes).");
-                }
-
-                await tempFile.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            }
-
-            if (totalRead == 0)
-            {
-                await UpsertEmptyLayerPayloadAsync(connection, layer, sourceUrl, contentType, ct).ConfigureAwait(false);
-                return 0;
-            }
-
-            tempFile.Position = 0;
-            var rowId = await UpsertZeroBlobLayerRowAsync(connection, layer, sourceUrl, contentType, totalRead, ct).ConfigureAwait(false);
-            await using var blob = new SqliteBlob(connection, "honua_layer_payloads", "payload_blob", rowId, readOnly: false);
-
-            while (true)
-            {
-                var read = await tempFile.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                await blob.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            }
-
-            return totalRead;
+                    var rowId = await UpsertZeroBlobLayerRowAsync(connection, layer, sourceUrl, contentType, totalRead, token).ConfigureAwait(false);
+                    await using var blob = new SqliteBlob(connection, "honua_layer_payloads", "payload_blob", rowId, readOnly: false);
+                    await CopyStreamToBlobAsync(readBackStream, blob, buffer, token).ConfigureAwait(false);
+                },
+                ct).ConfigureAwait(false);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: isEncrypted);
             if (File.Exists(tempFilePath))
             {
                 try
@@ -393,6 +379,127 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
                 {
                 }
             }
+        }
+    }
+
+    internal static async Task<long> StageAndWriteChunkedPayloadAsync(
+        Stream sourceStream,
+        Stream stagingStream,
+        byte[] buffer,
+        long maxBytes,
+        string layerKey,
+        bool isEncrypted,
+        Func<long, Stream, CancellationToken, Task> writeDestinationAsync,
+        CancellationToken ct)
+    {
+        byte[]? ephemeralKey = null;
+        byte[]? ephemeralIv = null;
+
+        try
+        {
+            using var aes = isEncrypted ? Aes.Create() : null;
+            if (aes is not null)
+            {
+                ephemeralKey = new byte[32];
+                ephemeralIv = new byte[16];
+                RandomNumberGenerator.Fill(ephemeralKey);
+                RandomNumberGenerator.Fill(ephemeralIv);
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = ephemeralKey;
+                aes.IV = ephemeralIv;
+            }
+
+            long totalRead;
+            if (aes is not null)
+            {
+                using var encryptor = aes.CreateEncryptor();
+                await using var encryptedWriter = new CryptoStream(stagingStream, encryptor, CryptoStreamMode.Write, leaveOpen: true);
+                totalRead = await CopyBoundedToStreamAsync(sourceStream, encryptedWriter, buffer, maxBytes, layerKey, ct).ConfigureAwait(false);
+                await encryptedWriter.FlushFinalBlockAsync(ct).ConfigureAwait(false);
+            }
+            else
+            {
+                totalRead = await CopyBoundedToStreamAsync(sourceStream, stagingStream, buffer, maxBytes, layerKey, ct).ConfigureAwait(false);
+            }
+
+            if (totalRead == 0)
+            {
+                await writeDestinationAsync(0, Stream.Null, ct).ConfigureAwait(false);
+                return 0;
+            }
+
+            stagingStream.Position = 0;
+            if (aes is not null)
+            {
+                using var decryptor = aes.CreateDecryptor();
+                await using var decryptedReader = new CryptoStream(stagingStream, decryptor, CryptoStreamMode.Read, leaveOpen: true);
+                await writeDestinationAsync(totalRead, decryptedReader, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await writeDestinationAsync(totalRead, stagingStream, ct).ConfigureAwait(false);
+            }
+
+            return totalRead;
+        }
+        finally
+        {
+            if (ephemeralKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(ephemeralKey);
+            }
+
+            if (ephemeralIv is not null)
+            {
+                CryptographicOperations.ZeroMemory(ephemeralIv);
+            }
+        }
+    }
+
+    private static async Task<long> CopyBoundedToStreamAsync(
+        Stream sourceStream,
+        Stream destinationStream,
+        byte[] buffer,
+        long maxBytes,
+        string layerKey,
+        CancellationToken ct)
+    {
+        long totalRead = 0;
+        while (true)
+        {
+            var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return totalRead;
+            }
+
+            totalRead += read;
+            if (totalRead > maxBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Layer '{layerKey}' payload size exceeds configured max ({maxBytes} bytes).");
+            }
+
+            await destinationStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task CopyStreamToBlobAsync(
+        Stream sourceStream,
+        SqliteBlob blob,
+        byte[] buffer,
+        CancellationToken ct)
+    {
+        while (true)
+        {
+            var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return;
+            }
+
+            await blob.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
     }
 
