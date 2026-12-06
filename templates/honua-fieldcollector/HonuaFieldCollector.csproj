@@ -63,10 +63,10 @@
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
 
 		<!-- Honua Mobile SDK -->
-		<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0-alpha.5" />
-		<PackageReference Include="Honua.Mobile.Maui.Maps" Version="0.1.0-alpha.5" />
-		<PackageReference Include="Honua.Mobile.Offline" Version="0.1.0-alpha.5" />
-		<PackageReference Include="Honua.Mobile.Sdk" Version="0.1.0-alpha.5" />
+		<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0-alpha.4" />
+		<PackageReference Include="Honua.Mobile.Maui.Maps" Version="0.1.0-alpha.4" />
+		<PackageReference Include="Honua.Mobile.Offline" Version="0.1.0-alpha.4" />
+		<PackageReference Include="Honua.Mobile.Sdk" Version="0.1.0-alpha.4" />
 
 		<NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
 	</ItemGroup>
