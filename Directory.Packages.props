@@ -1,0 +1,52 @@
+<Project>
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup Label="Honua SDK">
+    <PackageVersion Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.Field" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.GeoServices" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.Geometry" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.Grpc" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.Offline" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.OgcFeatures" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Include="Honua.Sdk.Scenes" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageVersion Condition="'$(HonuaMobileTasksPackageVersion)' != ''"
+                    Include="Honua.Mobile.Offline.Tasks" Version="[$(HonuaMobileTasksPackageVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup Label="MAUI and platform">
+    <PackageVersion Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageVersion Include="Microsoft.Maui.Essentials" Version="$(MauiVersion)" />
+    <PackageVersion Include="Xamarin.AndroidX.WebKit" Version="1.16.0.1" />
+  </ItemGroup>
+
+  <ItemGroup Label="Microsoft.Extensions (net11.0)">
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Label="SQLite and SQLCipher">
+    <!-- Microsoft.Data.Sqlite 11.0.0 pulls SQLitePCLRaw.bundle_e_sqlite3 3.0.5 + SQLite 3.53.4. -->
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+    <!-- Latest published SQLitePCLRaw.bundle_e_sqlcipher on nuget.org; no 3.x bundle exists yet (#493). -->
+    <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" />
+  </ItemGroup>
+
+  <ItemGroup Label="Migration tooling">
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+  </ItemGroup>
+
+  <ItemGroup Label="Testing">
+    <PackageVersion Include="coverlet.collector" Version="10.1.1" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageVersion Include="Testcontainers" Version="4.17.0" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="Xunit.SkippableFact" Version="1.5.85" />
+  </ItemGroup>
+
+</Project>

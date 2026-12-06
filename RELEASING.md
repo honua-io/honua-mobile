@@ -87,8 +87,8 @@ the source of the bundle changes.
 
 ## Cut the .NET package set
 
-1. Set the same `<PackageVersion>` in all five package projects. Merge to
-   protected `trunk` and let required CI pass.
+1. Set `<PackageVersion>` in `Directory.Build.props` (inherited by all five
+   package projects). Merge to protected `trunk` and let required CI pass.
 2. Run the release candidate dry run on that commit. Use the checked-in version.
 
    ```bash

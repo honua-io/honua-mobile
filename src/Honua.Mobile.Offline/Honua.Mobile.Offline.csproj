@@ -12,11 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Geometry" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Offline" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageReference Include="Honua.Sdk.Abstractions" />
+    <PackageReference Include="Honua.Sdk.Geometry" />
+    <PackageReference Include="Honua.Sdk.Offline" />
     <!-- The application selects exactly one native SQLite provider. -->
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -24,7 +24,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Honua.Mobile.Offline</PackageId>
-    <PackageVersion>0.1.0-alpha.5</PackageVersion>
     <Authors>Honua</Authors>
     <Description>Offline GeoPackage storage, sync queue, map area downloads, and conflict handling for Honua mobile apps.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

@@ -13,10 +13,12 @@
     <ApplicationVersion>1</ApplicationVersion>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Embed/dist/map-host</HonuaMapHostDirectory>
+      <!-- Multi-TFM / OS-conditional MAUI graph varies by host workload and RID. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageReference Include="Microsoft.Maui.Controls" />
     <ProjectReference Include="../../src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj" />
     <MauiAsset Include="../fixtures/maps/world.pmtiles" LogicalName="world.pmtiles" />
   </ItemGroup>

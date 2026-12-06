@@ -5,7 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Honua.Mobile.Sdk</PackageId>
-    <PackageVersion>0.1.0-alpha.5</PackageVersion>
     <Authors>Honua</Authors>
     <Description>Core mobile client for Honua feature queries, edits, scenes, and gRPC transport.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -29,11 +28,11 @@
 
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-    <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.GeoServices" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Grpc" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.OgcFeatures" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Scenes" Version="$(HonuaSdkDotNetTrainVersion)" />
+    <PackageReference Include="Honua.Sdk.Abstractions" />
+    <PackageReference Include="Honua.Sdk.GeoServices" />
+    <PackageReference Include="Honua.Sdk.Grpc" />
+    <PackageReference Include="Honua.Sdk.OgcFeatures" />
+    <PackageReference Include="Honua.Sdk.Scenes" />
   </ItemGroup>
 
 </Project>

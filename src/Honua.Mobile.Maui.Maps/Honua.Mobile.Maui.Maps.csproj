@@ -22,7 +22,6 @@
     <IsAotCompatible>true</IsAotCompatible>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <PackageId>Honua.Mobile.Maui.Maps</PackageId>
-    <PackageVersion>0.1.0-alpha.5</PackageVersion>
     <Authors>Honua</Authors>
     <Description>Cross-platform .NET MAUI map control, reactive map controller, NativeAOT bridge protocol, and virtual offline/proxy resource router for Honua mobile apps.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -31,6 +30,8 @@
     <RepositoryUrl>https://github.com/honua-io/honua-mobile</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>honua;mobile;maui;maps;geospatial;offline</PackageTags>
+      <!-- Multi-TFM / OS-conditional MAUI graph varies by host workload and RID. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -40,11 +41,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Condition="'$(TargetFramework)' == 'net11.0-android'" Include="Xamarin.AndroidX.WebKit" Version="1.16.0.1" />
-    <PackageReference Include="Honua.Sdk.Abstractions" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Geometry" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Honua.Sdk.Scenes" Version="$(HonuaSdkDotNetTrainVersion)" />
-    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0-android'" Include="Xamarin.AndroidX.WebKit" />
+    <PackageReference Include="Honua.Sdk.Abstractions" />
+    <PackageReference Include="Honua.Sdk.Geometry" />
+    <PackageReference Include="Honua.Sdk.Scenes" />
+    <PackageReference Include="Microsoft.Maui.Controls" />
   </ItemGroup>
 
   <ItemGroup>
