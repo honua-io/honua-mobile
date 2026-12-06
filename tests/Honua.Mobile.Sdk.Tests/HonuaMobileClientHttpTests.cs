@@ -567,7 +567,6 @@ public sealed class HonuaMobileClientHttpTests
         {
             BaseUri = new Uri("https://api.honua.test/api/"),
             PreferGrpcForFeatureQueries = false,
-            AllowGeoServicesQueryCompatibility = true,
         });
 
         var request = new FeatureAttachmentListRequest
