@@ -86,10 +86,10 @@ dotnet build
    - Install these packages:
 
 ```xml
-<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0-alpha.4" />
-<PackageReference Include="Honua.Mobile.Offline" Version="0.1.0-alpha.4" />
+<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0-alpha.5" />
+<PackageReference Include="Honua.Mobile.Offline" Version="0.1.0-alpha.5" />
 <PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" />
-<PackageReference Include="Honua.Mobile.Sdk" Version="0.1.0-alpha.4" />
+<PackageReference Include="Honua.Mobile.Sdk" Version="0.1.0-alpha.5" />
 ```
 
 ### Method 3: .NET CLI
@@ -100,10 +100,10 @@ dotnet new maui -n MyHonuaApp
 cd MyHonuaApp
 
 # Add Honua packages
-dotnet add package Honua.Mobile.Maui --version 0.1.0-alpha.4
-dotnet add package Honua.Mobile.Offline --version 0.1.0-alpha.4
+dotnet add package Honua.Mobile.Maui --version 0.1.0-alpha.5
+dotnet add package Honua.Mobile.Offline --version 0.1.0-alpha.5
 dotnet add package SQLitePCLRaw.bundle_e_sqlcipher --version 2.1.11
-dotnet add package Honua.Mobile.Sdk --version 0.1.0-alpha.4
+dotnet add package Honua.Mobile.Sdk --version 0.1.0-alpha.5
 
 # Restore packages
 dotnet restore
@@ -112,20 +112,20 @@ dotnet restore
 For offline assigned work, also install the adapter from nuget.org:
 
 ```bash
-dotnet add package Honua.Mobile.Offline.Tasks --version 0.1.0-alpha.4
+dotnet add package Honua.Mobile.Offline.Tasks --version 0.1.0-alpha.5
 ```
 
-The adapter uses the asset-request client in `Honua.Sdk.Field` 6.3.0.
+The adapter uses the asset-request client in `Honua.Sdk.Field` 6.4.0.
 See [offline assigned work](../offline-assigned-work.md) for queue and replay behavior.
 
 ### Method 4: Package Manager Console
 
 ```powershell
 # In Visual Studio Package Manager Console
-Install-Package Honua.Mobile.Maui -Version 0.1.0-alpha.4
-Install-Package Honua.Mobile.Offline -Version 0.1.0-alpha.4
+Install-Package Honua.Mobile.Maui -Version 0.1.0-alpha.5
+Install-Package Honua.Mobile.Offline -Version 0.1.0-alpha.5
 Install-Package SQLitePCLRaw.bundle_e_sqlcipher -Version 2.1.11
-Install-Package Honua.Mobile.Sdk -Version 0.1.0-alpha.4
+Install-Package Honua.Mobile.Sdk -Version 0.1.0-alpha.5
 ```
 
 ## Configuration

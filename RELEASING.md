@@ -55,9 +55,9 @@ package for that exact version must already be on nuget.org. The package-smoke
 job installs the locally packed mobile packages using only a local source and
 nuget.org, so a missing private-only dependency fails before publication.
 
-The mobile release uses the public Honua .NET SDK `6.3.0` train. The
+The mobile release uses the public Honua .NET SDK `6.4.0` train. The
 optional `Honua.Mobile.Offline.Tasks` adapter targets .NET 11 and uses the typed
-asset-request API in `Honua.Sdk.Field` `6.3.0`, pinned by
+asset-request API in `Honua.Sdk.Field` `6.4.0`, pinned by
 `HonuaWorkTasksSdkVersion` in `Directory.Build.props`.
 To validate a public Field SDK version before adopting it, supply
 `work_tasks_sdk_version` on a manual dry run. Signed releases require the
@@ -93,7 +93,7 @@ the source of the bundle changes.
 
    ```bash
    gh workflow run publish-dotnet-mobile.yml --ref trunk \
-     -f version=0.1.0-alpha.4 -f dry_run=true -f release_candidate=true
+     -f version=0.1.0-alpha.5 -f dry_run=true -f release_candidate=true
    ```
 
 3. Record the successful run ID and dispatch the signing workflow while the
@@ -102,7 +102,7 @@ the source of the bundle changes.
 
    ```bash
    gh workflow run sign-dotnet-mobile.yml --ref trunk \
-     -f version=0.1.0-alpha.4 -f candidate_run_id=RUN_ID
+     -f version=0.1.0-alpha.5 -f candidate_run_id=RUN_ID
    ```
 
    The signer checks the dry-run receipt and package versions, verifies the
