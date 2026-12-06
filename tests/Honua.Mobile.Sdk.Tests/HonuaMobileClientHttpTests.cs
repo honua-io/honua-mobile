@@ -559,6 +559,59 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
+    public async Task SendJsonAsync_OversizedErrorBody_TruncatesAtMaxErrorBodyChars()
+    {
+        var oversizedBody = new string('x', HonuaMobileClient.MaxErrorBodyChars + 20_000);
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
+            {
+                Content = new StringContent(oversizedBody, Encoding.UTF8, "text/plain"),
+            });
+        });
+
+        using var client = CreateClient(handler);
+        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.GetOgcCollectionsAsync());
+
+        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+        Assert.NotNull(ex.ResponseBody);
+        Assert.EndsWith(" [truncated]", ex.ResponseBody, StringComparison.Ordinal);
+        Assert.Equal(HonuaMobileClient.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
+    }
+
+    [Fact]
+    public async Task PatchOgcItemAsync_ReusesSharedClientAcrossSequentialCalls()
+    {
+        var calls = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var rev = Interlocked.Increment(ref calls);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"id":"building-1","revision":{{rev}}}""", Encoding.UTF8, "application/json"),
+            });
+        });
+
+        using var client = CreateClient(handler, maxResponseContentBufferSize: 8);
+        using var first = await client.PatchOgcItemAsync(new OgcPatchItemRequest
+        {
+            CollectionId = "buildings",
+            FeatureId = "building-1",
+            Patch = JsonSerializer.SerializeToElement(new { name = "First" }),
+        });
+        using var second = await client.PatchOgcItemAsync(new OgcPatchItemRequest
+        {
+            CollectionId = "buildings",
+            FeatureId = "building-1",
+            Patch = JsonSerializer.SerializeToElement(new { name = "Second" }),
+        });
+
+        Assert.Equal(2, handler.RequestCount);
+        Assert.Equal(1, first.RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal(2, second.RootElement.GetProperty("revision").GetInt32());
+    }
+
+    [Fact]
     public async Task QueryAsync_WithApiKey_SendsApiKeyHeader()
     {
         string? capturedApiKey = null;

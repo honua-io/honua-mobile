@@ -1,9 +1,11 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Sdk.Auth;
 
@@ -11,6 +13,8 @@ namespace Honua.Mobile.Sdk;
 
 public sealed partial class HonuaMobileClient
 {
+    internal const int MaxErrorBodyChars = 64 * 1024;
+    private const string ErrorBodyTruncatedSuffix = " [truncated]";
     internal async Task<JsonDocument> SendJsonAsync(
         HttpMethod method,
         string relativePath,
@@ -58,7 +62,7 @@ public sealed partial class HonuaMobileClient
         {
             if (!response.IsSuccessStatusCode)
             {
-                var raw = await response.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
+                var raw = await ReadBoundedErrorBodyAsync(response.Content, linkedCts.Token).ConfigureAwait(false);
                 throw new HonuaMobileApiException(
                     response.StatusCode,
                     $"Honua mobile request failed with status {(int)response.StatusCode} {response.ReasonPhrase}",
@@ -105,6 +109,62 @@ public sealed partial class HonuaMobileClient
         {
             response.Dispose();
         }
+    }
+
+    private static async Task<string> ReadBoundedErrorBodyAsync(HttpContent content, CancellationToken ct)
+    {
+        var encoding = ResolveContentEncoding(content);
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+
+        var buffer = ArrayPool<char>.Shared.Rent(4096);
+        try
+        {
+            var builder = new StringBuilder();
+            var remaining = MaxErrorBodyChars;
+            while (remaining > 0)
+            {
+                var toRead = Math.Min(buffer.Length, remaining);
+                var read = await reader.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    return builder.ToString();
+                }
+
+                builder.Append(buffer, 0, read);
+                remaining -= read;
+            }
+
+            // Probe for at least one additional character to detect truncation accurately.
+            var extra = await reader.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (extra > 0)
+            {
+                builder.Append(ErrorBodyTruncatedSuffix);
+            }
+
+            return builder.ToString();
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+        }
+    }
+
+    private static Encoding ResolveContentEncoding(HttpContent content)
+    {
+        var charset = content.Headers.ContentType?.CharSet;
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            try
+            {
+                return Encoding.GetEncoding(charset.Trim('"'));
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return Encoding.UTF8;
     }
 
     internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)

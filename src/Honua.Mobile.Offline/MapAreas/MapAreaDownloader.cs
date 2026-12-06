@@ -93,27 +93,45 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
 
         var layerCount = 0;
         long downloadedBytes = 0;
+        var stagingDirectory = Path.GetDirectoryName(packagePath)!;
 
-        foreach (var layer in request.Layers.OrderBy(layer => layer.Priority))
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(packageConnection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
         {
-            var url = ApplyTemplate(layer.SourceUrl, request);
-            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            foreach (var layer in request.Layers.OrderBy(layer => layer.Priority))
             {
-                if (layer.Required)
+                var url = ApplyTemplate(layer.SourceUrl, request);
+                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
                 {
-                    response.EnsureSuccessStatusCode();
+                    if (layer.Required)
+                    {
+                        response.EnsureSuccessStatusCode();
+                    }
+
+                    continue;
                 }
 
-                continue;
+                var contentType = layer.ContentType ?? response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+                var payloadBytes = await StreamLayerPayloadToStoreAsync(
+                    packageConnection,
+                    stagingDirectory,
+                    layer,
+                    url,
+                    response.Content,
+                    contentType,
+                    request.MaxLayerPayloadBytes,
+                    ct).ConfigureAwait(false);
+                layerCount++;
+                downloadedBytes += payloadBytes;
             }
 
-            var payload = await ReadBoundedPayloadAsync(response.Content, request.MaxLayerPayloadBytes, layer.LayerKey, ct).ConfigureAwait(false);
-            var contentType = layer.ContentType ?? response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
-
-            await UpsertLayerPayloadAsync(packageConnection, layer, url, payload, contentType, ct).ConfigureAwait(false);
-            layerCount++;
-            downloadedBytes += payload.LongLength;
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(packageConnection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(packageConnection).ConfigureAwait(false);
+            throw;
         }
 
         await _syncStore.InitializeAsync(ct).ConfigureAwait(false);
@@ -183,11 +201,205 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static async Task UpsertLayerPayloadAsync(
+    private static async Task<long> StreamLayerPayloadToStoreAsync(
+        SqliteConnection connection,
+        string stagingDirectory,
+        MapLayerDownloadSource layer,
+        string sourceUrl,
+        HttpContent content,
+        string contentType,
+        long maxBytes,
+        CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long declaredLength)
+        {
+            if (declaredLength > maxBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Layer '{layer.LayerKey}' payload size ({declaredLength} bytes) exceeds configured max ({maxBytes} bytes).");
+            }
+
+            if (declaredLength >= 0)
+            {
+                return await StreamKnownLengthPayloadToBlobAsync(
+                    connection,
+                    layer,
+                    sourceUrl,
+                    content,
+                    contentType,
+                    declaredLength,
+                    maxBytes,
+                    ct).ConfigureAwait(false);
+            }
+        }
+
+        return await StreamChunkedPayloadViaTempFileToBlobAsync(
+            connection,
+            stagingDirectory,
+            layer,
+            sourceUrl,
+            content,
+            contentType,
+            maxBytes,
+            ct).ConfigureAwait(false);
+    }
+
+    private static async Task<long> StreamKnownLengthPayloadToBlobAsync(
         SqliteConnection connection,
         MapLayerDownloadSource layer,
         string sourceUrl,
-        byte[] payload,
+        HttpContent content,
+        string contentType,
+        long declaredLength,
+        long maxBytes,
+        CancellationToken ct)
+    {
+        await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+
+        try
+        {
+            if (declaredLength == 0)
+            {
+                var probeRead = await sourceStream.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+                if (probeRead > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Layer '{layer.LayerKey}' payload exceeded declared Content-Length (0 bytes).");
+                }
+
+                await UpsertEmptyLayerPayloadAsync(connection, layer, sourceUrl, contentType, ct).ConfigureAwait(false);
+                return 0;
+            }
+
+            var rowId = await UpsertZeroBlobLayerRowAsync(connection, layer, sourceUrl, contentType, declaredLength, ct).ConfigureAwait(false);
+            await using var blob = new SqliteBlob(connection, "honua_layer_payloads", "payload_blob", rowId, readOnly: false);
+
+            long totalRead = 0;
+            while (true)
+            {
+                var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+                if (totalRead > maxBytes)
+                {
+                    throw new InvalidOperationException(
+                        $"Layer '{layer.LayerKey}' payload size exceeds configured max ({maxBytes} bytes).");
+                }
+
+                if (totalRead > declaredLength)
+                {
+                    throw new InvalidOperationException(
+                        $"Layer '{layer.LayerKey}' payload exceeded declared Content-Length ({declaredLength} bytes).");
+                }
+
+                await blob.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+
+            if (totalRead != declaredLength)
+            {
+                throw new InvalidOperationException(
+                    $"Layer '{layer.LayerKey}' payload truncated: expected {declaredLength} bytes, received {totalRead} bytes.");
+            }
+
+            return totalRead;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static async Task<long> StreamChunkedPayloadViaTempFileToBlobAsync(
+        SqliteConnection connection,
+        string stagingDirectory,
+        MapLayerDownloadSource layer,
+        string sourceUrl,
+        HttpContent content,
+        string contentType,
+        long maxBytes,
+        CancellationToken ct)
+    {
+        var tempFilePath = Path.Combine(stagingDirectory, $".layer-staging-{Guid.NewGuid():N}.tmp");
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+
+        try
+        {
+            await using var tempFile = new FileStream(
+                tempFilePath,
+                FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: 81920,
+                FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+
+            await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            long totalRead = 0;
+            while (true)
+            {
+                var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+                if (totalRead > maxBytes)
+                {
+                    throw new InvalidOperationException(
+                        $"Layer '{layer.LayerKey}' payload size exceeds configured max ({maxBytes} bytes).");
+                }
+
+                await tempFile.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+
+            if (totalRead == 0)
+            {
+                await UpsertEmptyLayerPayloadAsync(connection, layer, sourceUrl, contentType, ct).ConfigureAwait(false);
+                return 0;
+            }
+
+            tempFile.Position = 0;
+            var rowId = await UpsertZeroBlobLayerRowAsync(connection, layer, sourceUrl, contentType, totalRead, ct).ConfigureAwait(false);
+            await using var blob = new SqliteBlob(connection, "honua_layer_payloads", "payload_blob", rowId, readOnly: false);
+
+            while (true)
+            {
+                var read = await tempFile.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                await blob.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+
+            return totalRead;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            if (File.Exists(tempFilePath))
+            {
+                try
+                {
+                    File.Delete(tempFilePath);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+    }
+
+    private static async Task UpsertEmptyLayerPayloadAsync(
+        SqliteConnection connection,
+        MapLayerDownloadSource layer,
+        string sourceUrl,
         string contentType,
         CancellationToken ct)
     {
@@ -202,15 +414,49 @@ ON CONFLICT(layer_key) DO UPDATE SET
   payload_blob = excluded.payload_blob,
   downloaded_at_utc = excluded.downloaded_at_utc;
 ";
-
         cmd.Parameters.AddWithValue("$layer_key", layer.LayerKey);
         cmd.Parameters.AddWithValue("$source_url", sourceUrl);
         cmd.Parameters.AddWithValue("$priority", layer.Priority);
         cmd.Parameters.AddWithValue("$content_type", contentType);
-        cmd.Parameters.AddWithValue("$payload_blob", payload);
+        cmd.Parameters.AddWithValue("$payload_blob", Array.Empty<byte>());
         cmd.Parameters.AddWithValue("$downloaded_at_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<long> UpsertZeroBlobLayerRowAsync(
+        SqliteConnection connection,
+        MapLayerDownloadSource layer,
+        string sourceUrl,
+        string contentType,
+        long blobLength,
+        CancellationToken ct)
+    {
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = @"
+INSERT INTO honua_layer_payloads (layer_key, source_url, priority, content_type, payload_blob, downloaded_at_utc)
+VALUES ($layer_key, $source_url, $priority, $content_type, zeroblob($blob_length), $downloaded_at_utc)
+ON CONFLICT(layer_key) DO UPDATE SET
+  source_url = excluded.source_url,
+  priority = excluded.priority,
+  content_type = excluded.content_type,
+  payload_blob = excluded.payload_blob,
+  downloaded_at_utc = excluded.downloaded_at_utc;
+";
+            cmd.Parameters.AddWithValue("$layer_key", layer.LayerKey);
+            cmd.Parameters.AddWithValue("$source_url", sourceUrl);
+            cmd.Parameters.AddWithValue("$priority", layer.Priority);
+            cmd.Parameters.AddWithValue("$content_type", contentType);
+            cmd.Parameters.AddWithValue("$blob_length", blobLength);
+            cmd.Parameters.AddWithValue("$downloaded_at_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        await using var rowIdCmd = connection.CreateCommand();
+        rowIdCmd.CommandText = "SELECT rowid FROM honua_layer_payloads WHERE layer_key = $layer_key LIMIT 1;";
+        rowIdCmd.Parameters.AddWithValue("$layer_key", layer.LayerKey);
+        var rowId = await rowIdCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return Convert.ToInt64(rowId, CultureInfo.InvariantCulture);
     }
 
     private SqliteConnection OpenPackageConnection(string databasePath)
@@ -293,50 +539,5 @@ ON CONFLICT(layer_key) DO UPDATE SET
             : parentDirectoryPath + Path.DirectorySeparatorChar;
 
         return candidatePath.StartsWith(normalizedParent, comparison);
-    }
-
-    private static async Task<byte[]> ReadBoundedPayloadAsync(
-        HttpContent content,
-        long maxBytes,
-        string layerKey,
-        CancellationToken ct)
-    {
-        if (content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
-        {
-            throw new InvalidOperationException(
-                $"Layer '{layerKey}' payload size ({contentLength} bytes) exceeds configured max ({maxBytes} bytes).");
-        }
-
-        await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var memoryStream = new MemoryStream();
-        var buffer = ArrayPool<byte>.Shared.Rent(81920);
-
-        try
-        {
-            long totalRead = 0;
-            while (true)
-            {
-                var read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                totalRead += read;
-                if (totalRead > maxBytes)
-                {
-                    throw new InvalidOperationException(
-                        $"Layer '{layerKey}' payload size exceeds configured max ({maxBytes} bytes).");
-                }
-
-                memoryStream.Write(buffer, 0, read);
-            }
-
-            return memoryStream.ToArray();
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
     }
 }

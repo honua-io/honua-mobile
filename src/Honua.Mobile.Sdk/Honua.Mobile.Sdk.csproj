@@ -16,6 +16,12 @@
     <PackageTags>honua;mobile;geospatial;gis;grpc</PackageTags>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Honua.Mobile.Sdk.Tests" />
     <InternalsVisibleTo Include="Honua.Mobile.Offline" />

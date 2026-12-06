@@ -2,7 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 #if IOS || MACCATALYST
+using System.Buffers;
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Foundation;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Microsoft.Maui.ApplicationModel;
@@ -13,6 +16,7 @@ namespace Honua.Mobile.Maui.Maps;
 /// <summary>Serves a single packaged document, its worker and offline/proxy requests in the same WebKit origin.</summary>
 internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualResourceRouter? router) : NSObject, IWKUrlSchemeHandler
 {
+    private const int StreamChunkSizeBytes = 256 * 1024;
     // WebKit delivers start and stop on the main thread. All task callbacks use the same queue:
     // calling even didFailWithError after WebKit has stopped a task raises an Objective-C exception.
     private readonly Dictionary<IntPtr, CancellationTokenSource> _active = [];
@@ -106,16 +110,32 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
 
             if (response.Content is { } content)
             {
-                var buffer = new byte[64 * 1024];
-                int count;
-                while ((count = await content.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+                var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSizeBytes);
+                try
                 {
-                    await MainThread.InvokeOnMainThreadAsync(() =>
+                    int count;
+                    while ((count = await content.ReadAsync(buffer.AsMemory(0, StreamChunkSizeBytes), token).ConfigureAwait(false)) > 0)
                     {
-                        token.ThrowIfCancellationRequested();
-                        using var data = NSData.FromArray(count == buffer.Length ? buffer : buffer[..count]);
-                        task.DidReceiveData(data);
-                    }).ConfigureAwait(false);
+                        var bytesRead = count;
+                        await MainThread.InvokeOnMainThreadAsync(() =>
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                            try
+                            {
+                                using var data = NSData.FromBytes(pinned.AddrOfPinnedObject(), (nuint)bytesRead);
+                                task.DidReceiveData(data);
+                            }
+                            finally
+                            {
+                                pinned.Free();
+                            }
+                        }).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
             }
 
@@ -128,8 +148,9 @@ internal sealed class AppleMapSchemeHandler(string assetDirectory, HonuaVirtualR
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            Trace.TraceError("Apple map resource request failed for {0}: {1}", url?.AbsoluteString ?? "<null>", ex);
             await MainThread.InvokeOnMainThreadAsync(() =>
             {
                 if (!token.IsCancellationRequested)

@@ -222,6 +222,14 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => Features.GetFeaturesAsync(layerKey, ct);
 
     /// <inheritdoc />
+    public IAsyncEnumerable<string> StreamFeaturesAsync(string layerKey, CancellationToken ct = default)
+        => Features.StreamFeaturesAsync(layerKey, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<string>> GetFeaturesPageAsync(string layerKey, int limit, int offset = 0, CancellationToken ct = default)
+        => Features.GetFeaturesPageAsync(layerKey, limit, offset, ct);
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, BoundingBox boundingBox, CancellationToken ct = default)
         => Features.GetFeaturesAsync(layerKey, boundingBox, ct);
 

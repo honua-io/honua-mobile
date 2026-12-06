@@ -150,24 +150,31 @@ internal sealed class AppleHonuaMapRenderer : HonuaWebMapRenderer
         }
 
         Lifetime.Cancel();
-        await MainThread.InvokeOnMainThreadAsync(() =>
+        try
         {
-            _scheme?.CancelAll();
-            if (_web is { } web)
+            await MainThread.InvokeOnMainThreadAsync(() =>
             {
-                web.Configuration.UserContentController.RemoveScriptMessageHandler(Channel);
-                web.WeakNavigationDelegate = null;
-                web.StopLoading();
-                web.RemoveFromSuperview();
-                _web = null;
-                web.Dispose();
-            }
+                _scheme?.CancelAll();
+                if (_web is { } web)
+                {
+                    web.Configuration.UserContentController.RemoveScriptMessageHandler(Channel);
+                    web.WeakNavigationDelegate = null;
+                    web.StopLoading();
+                    web.RemoveFromSuperview();
+                    _web = null;
+                    web.Dispose();
+                }
 
-            _host?.Dispose();
-            _scheme?.Dispose();
-            _host = null;
-            _scheme = null;
-        });
+                _host?.Dispose();
+                _scheme?.Dispose();
+                _host = null;
+                _scheme = null;
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            Lifetime.Dispose();
+        }
     }
 
     private sealed class HostDelegate(AppleHonuaMapRenderer owner, HonuaBridgeInitMessage init) : WKNavigationDelegate, IWKScriptMessageHandler
