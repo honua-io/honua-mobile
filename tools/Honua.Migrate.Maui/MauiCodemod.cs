@@ -22,7 +22,7 @@ public sealed record MauiCodemodOptions
 
 /// <summary>
 /// Entry point for the ArcGIS Maps SDK for .NET (MAUI) → Honua codemod. Mirrors
-/// the JS <c>runEsriCompatCodemod</c> contract: collect source files, rewrite
+/// the JS migration codemod contract: collect source files, rewrite
 /// recognized constructs, optionally write changes, and return a structured
 /// parity report with auto/manual metrics and <c>TODO(honua-migrate)</c> markers.
 /// </summary>
