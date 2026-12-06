@@ -89,7 +89,8 @@ public sealed class HonuaMobileClientOptions
     /// <summary>
     /// Optional RFC 7469 SubjectPublicKeyInfo (SPKI) SHA-256 Base64 certificate pins (with or
     /// without a leading <c>sha256/</c> prefix). When non-empty, TLS connections require both
-    /// error-free platform chain validation and a matching leaf SPKI pin.
+    /// error-free platform chain validation and a matching SPKI pin in the validated certificate
+    /// chain (leaf, intermediate CA, or root CA).
     /// </summary>
     public IReadOnlyList<string> CertificatePins { get; init; } = [];
 

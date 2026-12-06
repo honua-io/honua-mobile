@@ -27,6 +27,8 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly HttpClient _sdkHttp;
     private readonly HttpClient _streamingSdkHttp;
     private readonly HonuaFeatureServerClient _featureServerClient;
+    private readonly HonuaFeatureServerClient _streamingFeatureServerClient;
+    private readonly HonuaFeatureServerClient _streamingRootFeatureServerClient;
     private readonly HonuaOgcFeaturesClient _ogcFeaturesClient;
     private readonly HonuaOgcFeaturesClient _streamingOgcFeaturesClient;
     private readonly HonuaSceneClient _sceneClient;
@@ -73,6 +75,13 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         _streamingSdkHttp = CreateSdkHttpClient(HttpCompletionOption.ResponseHeadersRead);
 
         _featureServerClient = new HonuaFeatureServerClient(_sdkHttp);
+        _streamingFeatureServerClient = new HonuaFeatureServerClient(_streamingSdkHttp);
+        _streamingRootFeatureServerClient = new HonuaFeatureServerClient(
+            _streamingSdkHttp,
+            new HonuaFeatureServerClientOptions
+            {
+                RootAddress = new Uri(_baseUri, "/"),
+            });
         _ogcFeaturesClient = new HonuaOgcFeaturesClient(_sdkHttp);
         _streamingOgcFeaturesClient = new HonuaOgcFeaturesClient(_streamingSdkHttp);
 
@@ -202,14 +211,14 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         => new(
             ex.StatusCode,
             $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            ex.ResponseBody,
+            BoundErrorBody(ex.ResponseBody),
             ex);
 
     private static HonuaMobileApiException ToMobileApiException(string provider, HonuaOgcFeaturesException ex)
         => new(
             ex.StatusCode,
             $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            ex.ResponseBody,
+            BoundErrorBody(ex.ResponseBody),
             ex);
 
     private CancellationTokenSource CreateLinkedDisposeCancellation(CancellationToken ct)

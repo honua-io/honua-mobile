@@ -4,9 +4,10 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Honua.Sdk.Abstractions.Features;
-using Honua.Sdk.OgcFeatures;
 using Honua.Sdk.OgcFeatures.Exceptions;
+using Honua.Sdk.OgcFeatures.Models;
 
 namespace Honua.Mobile.Sdk;
 
@@ -20,6 +21,9 @@ public sealed partial class HonuaMobileClient
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
     public async Task<JsonDocument> GetOgcCollectionsAsync(CancellationToken ct = default)
     {
+        // Honua.Sdk.OgcFeatures 6.4.0 ListCollectionsAsync strips top-level envelope metadata (such as
+        // discovery/pagination links) and buffers responses unboundedly; retain SendJsonAsync so callers
+        // receive the full JSON envelope with bounded streaming error reads.
         return await SendJsonAsync(
             HttpMethod.Get,
             "/ogc/features/collections",
@@ -40,6 +44,23 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (TryBuildOgcItemsParams(request, out var query))
+        {
+            try
+            {
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                using var response = await _streamingOgcFeaturesClient
+                    .GetItemsRawAsync(request.CollectionId, query, deadline.Token)
+                    .ConfigureAwait(false);
+                return await ParseJsonResponseAsync(response, deadline.Token).ConfigureAwait(false);
+            }
+            catch (HonuaOgcFeaturesException ex)
+            {
+                throw ToMobileApiException("OGC Features", ex);
+            }
+        }
+
+        // Non-standard response format strings outside OgcFeaturesFormat fall back to raw REST transport.
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items";
         return await SendJsonAsync(
             HttpMethod.Get,
@@ -85,6 +106,23 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // Honua.Sdk.OgcFeatures 6.4.0 CreateItemAsync does not yet accept an Idempotency-Key header.
+        if (string.IsNullOrWhiteSpace(idempotencyKey) && TryToOgcFeature(request.Feature, out var feature))
+        {
+            try
+            {
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var created = await _streamingOgcFeaturesClient
+                    .CreateItemAsync(request.CollectionId, feature, deadline.Token)
+                    .ConfigureAwait(false);
+                return JsonSerializer.SerializeToDocument(created, HonuaMobileOgcJsonContext.Default.OgcFeature);
+            }
+            catch (HonuaOgcFeaturesException ex)
+            {
+                throw ToMobileApiException("OGC Features", ex);
+            }
+        }
+
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items";
         return await SendJsonAsync(
             HttpMethod.Post,
@@ -106,6 +144,22 @@ public sealed partial class HonuaMobileClient
     public async Task<JsonDocument> ReplaceOgcItemAsync(OgcReplaceItemRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (TryToOgcFeature(request.Feature, out var feature))
+        {
+            try
+            {
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var replaced = await _streamingOgcFeaturesClient
+                    .UpdateItemAsync(request.CollectionId, request.FeatureId, feature, deadline.Token)
+                    .ConfigureAwait(false);
+                return JsonSerializer.SerializeToDocument(replaced, HonuaMobileOgcJsonContext.Default.OgcFeature);
+            }
+            catch (HonuaOgcFeaturesException ex)
+            {
+                throw ToMobileApiException("OGC Features", ex);
+            }
+        }
 
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items/{Uri.EscapeDataString(request.FeatureId)}";
         return await SendJsonAsync(
@@ -151,8 +205,109 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // HonuaOgcFeaturesClient.DeleteItemAsync (SDK 6.4.0) discards the HTTP response body,
+        // whereas DeleteOgcItemAsync preserves the raw server JSON acknowledgement.
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items/{Uri.EscapeDataString(request.FeatureId)}";
         return await SendJsonAsync(HttpMethod.Delete, path, null, null, ct).ConfigureAwait(false);
+    }
+
+    private static bool TryBuildOgcItemsParams(OgcItemsRequest request, out OgcItemsParams query)
+    {
+        OgcFeaturesFormat? format = null;
+        if (!string.IsNullOrWhiteSpace(request.ResponseFormat))
+        {
+            if (!TryParseOgcFeaturesFormat(request.ResponseFormat, out var parsedFormat))
+            {
+                query = default!;
+                return false;
+            }
+
+            format = parsedFormat;
+        }
+
+        query = new OgcItemsParams
+        {
+            Limit = request.Limit,
+            Offset = request.Offset,
+            Properties = request.PropertyNames is { Count: > 0 } propertyNames
+                ? string.Join(',', propertyNames)
+                : null,
+            Filter = string.IsNullOrWhiteSpace(request.CqlFilter) ? null : request.CqlFilter,
+            Format = format,
+        };
+        return true;
+    }
+
+    private static bool TryParseOgcFeaturesFormat(string responseFormat, out OgcFeaturesFormat format)
+    {
+        switch (responseFormat.Trim().ToLowerInvariant())
+        {
+            case "json":
+                format = OgcFeaturesFormat.Json;
+                return true;
+            case "geojson":
+                format = OgcFeaturesFormat.GeoJson;
+                return true;
+            case "html":
+                format = OgcFeaturesFormat.Html;
+                return true;
+            case "gml":
+                format = OgcFeaturesFormat.Gml;
+                return true;
+            case "csv":
+                format = OgcFeaturesFormat.Csv;
+                return true;
+            case "flatgeobuf":
+                format = OgcFeaturesFormat.FlatGeobuf;
+                return true;
+            case "parquet":
+                format = OgcFeaturesFormat.Parquet;
+                return true;
+            case "arrow":
+                format = OgcFeaturesFormat.Arrow;
+                return true;
+            default:
+                format = default;
+                return false;
+        }
+    }
+
+    private static bool TryToOgcFeature(JsonElement element, out OgcFeature feature)
+    {
+        feature = default!;
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        // Preserve any non-standard top-level extension fields or non-canonical casing by falling back to raw JSON transport.
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!property.Name.Equals("type", StringComparison.Ordinal) &&
+                !property.Name.Equals("id", StringComparison.Ordinal) &&
+                !property.Name.Equals("geometry", StringComparison.Ordinal) &&
+                !property.Name.Equals("properties", StringComparison.Ordinal) &&
+                !property.Name.Equals("links", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize(element, HonuaMobileOgcJsonContext.Default.OgcFeature);
+            if (parsed is null)
+            {
+                return false;
+            }
+
+            feature = parsed;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static IReadOnlyDictionary<string, string?> BuildOgcItemsQueryParameters(OgcItemsRequest request)
@@ -189,4 +344,12 @@ public sealed partial class HonuaMobileClient
 
     private static StringContent CreateJsonContent(JsonElement element, string mediaType)
         => new(element.GetRawText(), Encoding.UTF8, mediaType);
+}
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(OgcFeature))]
+internal sealed partial class HonuaMobileOgcJsonContext : JsonSerializerContext
+{
 }

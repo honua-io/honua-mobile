@@ -535,6 +535,84 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         Assert.True(pinnedClient.HasOwnedPinnedGrpcChannel);
     }
 
+    [Fact]
+    public void HonuaCertificatePinning_ChainPinning_MatchesLeafIntermediateOrRootCa()
+    {
+        using var rootKey = RSA.Create(2048);
+        using var intermediateKey = RSA.Create(2048);
+        using var leafKey = RSA.Create(2048);
+        using var otherLeafKey = RSA.Create(2048);
+        using var unrelatedCert = CreateSelfSignedCert("CN=unrelated.honua.test");
+
+        using var rootCert = CreateCaCert("CN=Honua Test Root CA", rootKey, issuerCert: null, issuerKey: null);
+        using var intermediateCert = CreateCaCert("CN=Honua Test Intermediate CA", intermediateKey, rootCert, rootKey);
+        using var leafCert = CreateLeafCert("CN=api.honua.test", leafKey, intermediateCert, intermediateKey);
+        using var otherLeafCert = CreateLeafCert("CN=other.honua.test", otherLeafKey, intermediateCert, intermediateKey);
+
+        using var validChain = BuildCustomTrustChain(leafCert, intermediateCert, rootCert);
+        using var otherLeafChain = BuildCustomTrustChain(otherLeafCert, intermediateCert, rootCert);
+        using var emptyChain = new X509Chain();
+
+        var leafPin = HonuaCertificatePinning.ComputeSpkiPin(leafCert);
+        var intermediatePin = HonuaCertificatePinning.ComputeSpkiPin(intermediateCert);
+        var rootPin = HonuaCertificatePinning.ComputeSpkiPin(rootCert);
+        var unrelatedPin = HonuaCertificatePinning.ComputeSpkiPin(unrelatedCert);
+
+        // Leaf, intermediate CA, and root CA pins all match against a valid chain.
+        Assert.True(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.None, [leafPin]));
+        Assert.True(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.None, [$"sha256/{intermediatePin}"]));
+        Assert.True(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.None, [rootPin]));
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.honua.test");
+        var intermediateCallback = HonuaCertificatePinning.CreateValidationCallback([$"sha256/{intermediatePin}"]);
+        Assert.NotNull(intermediateCallback);
+        Assert.True(intermediateCallback!(req, leafCert, validChain, SslPolicyErrors.None));
+
+        var remoteCallback = HonuaCertificatePinning.CreateRemoteCertificateValidationCallback([rootPin]);
+        Assert.NotNull(remoteCallback);
+        Assert.True(remoteCallback!(new object(), leafCert, validChain, SslPolicyErrors.None));
+
+        // Mismatched pin against the entire chain is rejected.
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.None, [unrelatedPin]));
+        Assert.False(intermediateCallback(req, unrelatedCert, validChain, SslPolicyErrors.None));
+
+        // Intermediate/root CA pins fail closed when chain is null.
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, null, SslPolicyErrors.None, [intermediatePin]));
+        Assert.False(intermediateCallback(req, leafCert, null, SslPolicyErrors.None));
+
+        // Empty/unbuilt chain fails closed even when the leaf pin matches.
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, emptyChain, SslPolicyErrors.None, [leafPin]));
+
+        // Chain anchored on a different leaf fails closed even if intermediate/root CA is pinned.
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, otherLeafChain, SslPolicyErrors.None, [intermediatePin]));
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, otherLeafChain, SslPolicyErrors.None, [rootPin]));
+
+        // Platform TLS errors always fail closed regardless of leaf/intermediate/root pin matches.
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.RemoteCertificateChainErrors, [leafPin, intermediatePin, rootPin]));
+        Assert.False(HonuaCertificatePinning.IsTrusted(leafCert, validChain, SslPolicyErrors.RemoteCertificateNameMismatch, [intermediatePin]));
+        Assert.False(intermediateCallback(req, leafCert, validChain, SslPolicyErrors.RemoteCertificateChainErrors));
+        Assert.False(remoteCallback(new object(), leafCert, validChain, SslPolicyErrors.RemoteCertificateChainErrors));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("sha256/")]
+    [InlineData("not-base64!")]
+    [InlineData("AAAA")]
+    [InlineData("sha1/47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")]
+    [InlineData("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFV=")]
+    public void HonuaCertificatePinning_MalformedPins_RejectedUpfrontAtCallbackAndHandlerCreation(string malformedPin)
+    {
+        Assert.Throws<ArgumentException>(() => HonuaCertificatePinning.CreateValidationCallback([malformedPin]));
+        Assert.Throws<ArgumentException>(() => HonuaCertificatePinning.CreateRemoteCertificateValidationCallback([malformedPin]));
+        Assert.Throws<ArgumentException>(() => HonuaCertificatePinning.CreatePinnedHttpClientHandler([malformedPin]));
+        Assert.Throws<ArgumentException>(() => HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([malformedPin]));
+
+        using var cert = CreateSelfSignedCert("CN=api.honua.test");
+        Assert.False(HonuaCertificatePinning.IsTrusted(cert, SslPolicyErrors.None, [malformedPin]));
+    }
+
     private static X509Certificate2 CreateSelfSignedCert(string subjectName)
     {
         using var rsa = RSA.Create(2048);
@@ -546,6 +624,72 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         return request.CreateSelfSigned(
             DateTimeOffset.UtcNow.AddDays(-1),
             DateTimeOffset.UtcNow.AddDays(30));
+    }
+
+    private static X509Certificate2 CreateCaCert(
+        string subjectName,
+        RSA subjectKey,
+        X509Certificate2? issuerCert,
+        RSA? issuerKey)
+    {
+        var request = new CertificateRequest(
+            subjectName,
+            subjectKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(certificateAuthority: true, hasPathLengthConstraint: false, pathLengthConstraint: 0, critical: true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, critical: false));
+
+        var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
+        var notAfter = DateTimeOffset.UtcNow.AddDays(30);
+        if (issuerCert is null || issuerKey is null)
+        {
+            return request.CreateSelfSigned(notBefore, notAfter);
+        }
+
+        var serial = RandomNumberGenerator.GetBytes(16);
+        serial[0] &= 0x7F;
+        return request.Create(issuerCert.SubjectName, X509SignatureGenerator.CreateForRSA(issuerKey, RSASignaturePadding.Pkcs1), notBefore, notAfter, serial);
+    }
+
+    private static X509Certificate2 CreateLeafCert(
+        string subjectName,
+        RSA leafKey,
+        X509Certificate2 issuerCert,
+        RSA issuerKey)
+    {
+        var request = new CertificateRequest(
+            subjectName,
+            leafKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(certificateAuthority: false, hasPathLengthConstraint: false, pathLengthConstraint: 0, critical: true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, critical: true));
+
+        var serial = RandomNumberGenerator.GetBytes(16);
+        serial[0] &= 0x7F;
+        return request.Create(
+            issuerCert.SubjectName,
+            X509SignatureGenerator.CreateForRSA(issuerKey, RSASignaturePadding.Pkcs1),
+            DateTimeOffset.UtcNow.AddDays(-1),
+            DateTimeOffset.UtcNow.AddDays(30),
+            serial);
+    }
+
+    private static X509Chain BuildCustomTrustChain(
+        X509Certificate2 leaf,
+        X509Certificate2 intermediate,
+        X509Certificate2 root)
+    {
+        var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(root);
+        chain.ChainPolicy.ExtraStore.Add(intermediate);
+        Assert.True(chain.Build(leaf));
+        Assert.Equal(3, chain.ChainElements.Count);
+        return chain;
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

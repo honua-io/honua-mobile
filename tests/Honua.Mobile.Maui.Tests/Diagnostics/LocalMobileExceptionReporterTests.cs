@@ -191,6 +191,64 @@ public sealed class LocalMobileExceptionReporterTests
     }
 
     [Fact]
+    public async Task ReportAsync_ConcurrentIdenticalExceptions_DeduplicatesAtomically()
+    {
+        var options = new MobileExceptionReportingOptions
+        {
+            Mode = MobileExceptionReportingMode.LocalOnly,
+            DuplicateWindow = TimeSpan.FromMinutes(10),
+        };
+        var queue = new BlockingExceptionReportQueue();
+        var reporter = new LocalMobileExceptionReporter(queue, options);
+        var exception = new InvalidOperationException("concurrent failure");
+        var context = new MobileExceptionReportContext { Source = "sync-worker" };
+
+        var firstTask = Task.Run(() => reporter.ReportAsync(exception, context));
+        await queue.WaitUntilFirstEnqueueStartedAsync();
+
+        var concurrentTasks = Enumerable.Range(0, 10)
+            .Select(_ => Task.Run(() => reporter.ReportAsync(exception, context)))
+            .ToArray();
+
+        await Task.WhenAll(concurrentTasks).WaitAsync(TimeSpan.FromSeconds(5));
+
+        queue.ReleaseFirstEnqueue();
+        await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, queue.EnqueueCallCount);
+        Assert.Single(queue.Reports);
+    }
+
+    [Fact]
+    public async Task ReportAsync_WhenInFlightEnqueueFails_ReleasesReservationForRetry()
+    {
+        var options = new MobileExceptionReportingOptions
+        {
+            Mode = MobileExceptionReportingMode.LocalOnly,
+            DuplicateWindow = TimeSpan.FromMinutes(10),
+        };
+        var queue = new BlockingExceptionReportQueue(failFirstEnqueue: true);
+        var reporter = new LocalMobileExceptionReporter(queue, options);
+        var exception = new InvalidOperationException("transient disk error");
+        var context = new MobileExceptionReportContext { Source = "sync-worker" };
+
+        var firstTask = Task.Run(() => reporter.ReportAsync(exception, context));
+        await queue.WaitUntilFirstEnqueueStartedAsync();
+
+        // While the first attempt is in flight, a concurrent duplicate is suppressed.
+        await reporter.ReportAsync(exception, context);
+        Assert.Equal(1, queue.EnqueueCallCount);
+
+        queue.ReleaseFirstEnqueue();
+        await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // After the first attempt fails with IOException, the reservation is released so a retry succeeds.
+        await reporter.ReportAsync(exception, context);
+        Assert.Equal(2, queue.EnqueueCallCount);
+        Assert.Single(queue.Reports);
+    }
+
+    [Fact]
     public async Task ExceptionHooks_TerminatingUnhandledExceptionWaitsForReportToQueue()
     {
         var reporter = new BlockingExceptionReporter();
@@ -353,6 +411,68 @@ public sealed class LocalMobileExceptionReporterTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class BlockingExceptionReportQueue : IMobileExceptionReportQueue
+    {
+        private readonly bool _failFirstEnqueue;
+        private readonly TaskCompletionSource _firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _enqueueCallCount;
+
+        public BlockingExceptionReportQueue(bool failFirstEnqueue = false)
+        {
+            _failFirstEnqueue = failFirstEnqueue;
+        }
+
+        public int EnqueueCallCount => Volatile.Read(ref _enqueueCallCount);
+
+        public List<MobileExceptionReport> Reports { get; } = [];
+
+        public async Task EnqueueAsync(MobileExceptionReport report, CancellationToken cancellationToken = default)
+        {
+            var callNumber = Interlocked.Increment(ref _enqueueCallCount);
+            if (callNumber == 1)
+            {
+                _firstStarted.TrySetResult();
+                await _releaseFirst.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (_failFirstEnqueue)
+                {
+                    throw new IOException("simulated disk failure");
+                }
+            }
+
+            lock (Reports)
+            {
+                Reports.Add(report);
+            }
+        }
+
+        public Task WaitUntilFirstEnqueueStartedAsync()
+            => _firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public void ReleaseFirstEnqueue()
+            => _releaseFirst.TrySetResult();
+
+        public async IAsyncEnumerable<QueuedMobileExceptionReport> ReadPendingAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            MobileExceptionReport[] snapshot;
+            lock (Reports)
+            {
+                snapshot = Reports.ToArray();
+            }
+
+            foreach (var report in snapshot)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return new QueuedMobileExceptionReport(report.Id, report);
+                await Task.Yield();
+            }
+        }
+
+        public Task DeleteAsync(QueuedMobileExceptionReport report, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
     }
 
     private sealed class BlockingExceptionReporter : IMobileExceptionReporter
