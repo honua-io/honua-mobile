@@ -20,6 +20,9 @@ interface MockCesiumWidgetSnapshot {
 }
 
 interface MockCesiumModule {
+  buildModuleUrl: {
+    setBaseUrl: ReturnType<typeof vi.fn>;
+  };
   Cesium3DTileset: {
     fromUrl: ReturnType<typeof vi.fn>;
   };
@@ -242,7 +245,7 @@ describe('honua-scene', () => {
     element.setAttribute('package-id', 'pkg-downtown');
     element.setAttribute('tileset-asset', 'tilesets/buildings/tileset.json');
     element.setAttribute('terrain-asset', 'terrain/layer.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     const resolver = vi.fn((request) => `https://cache.example.test/${request.packageId}/${request.path}`);
     element.packageAssetResolver = resolver;
@@ -345,7 +348,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/tileset.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -364,7 +367,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -394,7 +397,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/v1.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -417,7 +420,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/override.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -448,7 +451,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -488,7 +491,7 @@ describe('honua-scene', () => {
   it('uses the metadata-declared primary tileset for the public tileset getter and ready event', async () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     element.setAttribute('terrain-url', 'https://data.example.test/terrain');
     document.body.append(element);
@@ -524,7 +527,7 @@ describe('honua-scene', () => {
   it('does not emit honua-scene-ready when the metadata-declared primary fails to load', async () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     element.setAttribute('terrain-url', 'https://data.example.test/terrain');
     document.body.append(element);
@@ -569,7 +572,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -615,7 +618,7 @@ describe('honua-scene', () => {
     const element = document.createElement('honua-scene');
     element.setAttribute('package-id', 'pkg-downtown');
     element.setAttribute('tileset-asset', 'tilesets/buildings/tileset.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     element.packageAssetResolver = () => 'https://cache.example.test/tileset.json';
     document.body.append(element);
@@ -641,7 +644,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -669,7 +672,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -698,7 +701,7 @@ describe('honua-scene', () => {
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
     element.setAttribute('metadata-url', 'https://example.test/metadata.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -757,7 +760,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -829,7 +832,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/attribute-primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -877,7 +880,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('terrain-url', 'https://data.example.test/terrain');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -921,7 +924,7 @@ describe('honua-scene', () => {
     });
     const element = document.createElement('honua-scene');
     element.setAttribute('terrain-url', 'https://data.example.test/terrain');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1086,7 +1089,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1121,7 +1124,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1169,7 +1172,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/v1.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1225,7 +1228,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1290,7 +1293,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/v1.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
 
@@ -1366,7 +1369,7 @@ describe('honua-scene', () => {
 
     const webgl = mockWebGl();
     element.setAttribute('tileset-url', 'https://data.example.test/primary.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     await element.load();
     const widget = cesium.__mock.widgets[0];
     widget.scene.pickPosition.mockReturnValueOnce({ x: 100, y: 200, z: 300 });
@@ -1387,7 +1390,7 @@ describe('honua-scene', () => {
     const webgl = mockWebGl();
     const element = document.createElement('honua-scene');
     element.setAttribute('tileset-url', 'https://data.example.test/tileset.json');
-    element.setAttribute('cesium-base-url', 'data:text/css,');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
     element.setAttribute('ion-token', 'first-token');
     element.setAttribute('autoload', 'false');
     document.body.append(element);
@@ -1399,6 +1402,88 @@ describe('honua-scene', () => {
     await element.load();
 
     expect(cesium.Ion.defaultAccessToken).toBe('');
+    webgl.mockRestore();
+  });
+
+  it('validates cesium-base-url and rejects unsafe schemes before configuring Cesium or stylesheet links', async () => {
+    const webgl = mockWebGl();
+    const element = document.createElement('honua-scene');
+    element.setAttribute('tileset-url', 'https://data.example.test/tileset.json');
+    element.setAttribute('autoload', 'false');
+    document.body.append(element);
+
+    const allowedCases: Array<[string, string]> = [
+      ['https://cdn.example.test/cesium', 'https://cdn.example.test/cesium/'],
+      ['https://cdn.example.test/cesium/', 'https://cdn.example.test/cesium/'],
+      ['/assets/cesium', '/assets/cesium/'],
+      ['./cesium/', './cesium/'],
+      ['http://localhost:8080/cesium', 'http://localhost:8080/cesium/'],
+      ['http://127.0.0.1:4173/cesium/', 'http://127.0.0.1:4173/cesium/'],
+      ['http://[::1]:4173/cesium', 'http://[::1]:4173/cesium/'],
+    ];
+
+    for (const [input, expected] of allowedCases) {
+      element.setAttribute('cesium-base-url', input);
+      expect(element.config.cesiumBaseUrl).toBe(expected);
+    }
+
+    const rejectedCases = [
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'data:text/css,body{color:red}',
+      'vbscript:msgbox(1)',
+      'file:///etc/passwd',
+      'blob:https://example.test/id',
+      'http://evil.example.test/cesium/',
+      '//evil.example.test/cesium/',
+      '/\\evil.example.test/cesium/',
+      'https://user:pass@cdn.example.test/cesium/',
+      'https://cdn.example.test/cesium/?token=1',
+      'https://cdn.example.test/cesium/#frag',
+      'https://cdn.example.test/cesium/\nInjected',
+    ];
+
+    for (const rejected of rejectedCases) {
+      cesium.buildModuleUrl.setBaseUrl.mockClear();
+      element.setAttribute('cesium-base-url', rejected);
+      expect(element.config.cesiumBaseUrl).toBeNull();
+
+      await element.load();
+
+      expect(cesium.buildModuleUrl.setBaseUrl).toHaveBeenCalledOnce();
+      const configuredBaseUrl = cesium.buildModuleUrl.setBaseUrl.mock.calls[0]?.[0] as string;
+      expect(configuredBaseUrl).not.toContain(rejected);
+      const link = element.shadowRoot!.querySelector<HTMLLinkElement>('link[data-cesium-widgets]');
+      expect(link?.getAttribute('href')).toBe(`${configuredBaseUrl}Widgets/widgets.css`);
+    }
+
+    webgl.mockRestore();
+  });
+
+  it('redacts ionToken from scene DOM events while applying it to Cesium Ion', async () => {
+    const webgl = mockWebGl();
+    const element = document.createElement('honua-scene');
+    element.setAttribute('tileset-url', 'https://data.example.test/tileset.json');
+    element.setAttribute('cesium-base-url', '/assets/cesium/');
+    element.setAttribute('ion-token', 'secret-ion-token');
+    element.setAttribute('autoload', 'false');
+
+    const events: Array<{ type: string; detail: unknown }> = [];
+    for (const type of ['honua-scene-config-change', 'honua-scene-ready']) {
+      element.addEventListener(type, (event) => {
+        events.push({ type, detail: (event as CustomEvent).detail });
+      });
+    }
+
+    document.body.append(element);
+    element.setAttribute('height', '1500');
+    await element.load();
+
+    expect(cesium.Ion.defaultAccessToken).toBe('secret-ion-token');
+    expect(element.config.ionToken).toBe('secret-ion-token');
+    expect(events.map((item) => item.type)).toEqual(['honua-scene-config-change', 'honua-scene-ready']);
+    expect((events[0].detail as { ionToken: string | null }).ionToken).toBeNull();
+    expect((events[1].detail as { config: { ionToken: string | null } }).config.ionToken).toBeNull();
     webgl.mockRestore();
   });
 });

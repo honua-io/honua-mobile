@@ -67,13 +67,46 @@ function arrangeAndroidCanvas(map: MapLibre) {
   map.once('remove', () => cancelAnimationFrame(frame));
 }
 
+const ANDROID_HOST_ORIGIN = 'https://app.honua.local';
+
+function isTrustedHostMessage(
+  event: MessageEvent,
+  host: MapWindow,
+  windows: WindowsChannel | undefined,
+): boolean {
+  const origin = typeof event.origin === 'string' ? event.origin : '';
+  if (origin === ANDROID_HOST_ORIGIN) {
+    return true;
+  }
+
+  if (windows) {
+    const expectedOrigin = host.location.origin;
+    if (expectedOrigin !== '' && expectedOrigin !== 'null' && origin === expectedOrigin) {
+      return true;
+    }
+
+    // Edge WebView2 dispatches host messages on chrome.webview with an empty/undefined
+    // origin and event.source set to chrome.webview (or null in synthetic test harnesses).
+    return origin === '' && (
+      event.source === null
+      || event.source === undefined
+      || (event.source as unknown) === windows
+    );
+  }
+
+  // Android WebView.postWebMessage delivers host-originated MessageEvents on window
+  // with an empty origin ("") and null source; browser postMessage calls populate a
+  // non-empty origin (including "null" for opaque/sandboxed frames).
+  return origin === '' && event.source === null;
+}
+
 export function mountMapHost(host: MapWindow, container: HTMLElement) {
   if (host !== host.top) return;
   const windows = host.chrome?.webview;
   const android = host.honuaAndroid;
   const apple = host.webkit?.messageHandlers?.honuaMap;
   const applePage = host.location.protocol === 'honua-local:' && host.location.host === 'app';
-  const native = host.location.origin === 'https://app.honua.local' ? android : applePage ? apple : undefined;
+  const native = host.location.origin === ANDROID_HOST_ORIGIN ? android : applePage ? apple : undefined;
   if (!windows && !native) return;
 
   const fetch = host.fetch;
@@ -85,7 +118,11 @@ export function mountMapHost(host: MapWindow, container: HTMLElement) {
     if (windows) windows.postMessage(message);
     else native!.postMessage(JSON.stringify(message));
   }, native && native === android ? arrangeAndroidCanvas : undefined);
-  const receive = (event: Event) => bridge.receive((event as MessageEvent).data);
+  const receive = (event: Event) => {
+    const messageEvent = event as MessageEvent;
+    if (!isTrustedHostMessage(messageEvent, host, windows)) return;
+    bridge.receive(messageEvent.data);
+  };
   const target = windows ?? (native === android ? host : undefined);
   target?.addEventListener('message', receive);
   if (!target) {

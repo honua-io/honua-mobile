@@ -74,6 +74,13 @@ describe('honua map iframe fallback', () => {
     const flagConfig = parseHonuaMapIframeConfig(new URLSearchParams('search&interactive=false'));
     expect(flagConfig.options.search).toBe(true);
     expect(flagConfig.options.interactive).toBe(false);
+    expect(flagConfig.parentOrigin).toBeNull();
+
+    const wildcardOriginConfig = parseHonuaMapIframeConfig(new URLSearchParams('parent-origin=*'));
+    expect(wildcardOriginConfig.parentOrigin).toBeNull();
+
+    const javascriptOriginConfig = parseHonuaMapIframeConfig(new URLSearchParams('parent-origin=javascript:alert(1)'));
+    expect(javascriptOriginConfig.parentOrigin).toBeNull();
 
     const invalidOriginConfig = parseHonuaMapIframeConfig(new URLSearchParams('parent-origin=portal.example.test'));
     expect(invalidOriginConfig.parentOrigin).toBeNull();
@@ -133,6 +140,113 @@ describe('honua map iframe fallback', () => {
     }));
 
     expect(parent.postMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not forward events or accept configure commands when parent-origin is unset or wildcard', () => {
+    for (const parentOriginParam of [null, '*']) {
+      document.body.replaceChildren();
+      const url = new URL('/embed/map.html', window.location.href);
+      url.searchParams.set('api-key', 'secret-map-key');
+      if (parentOriginParam !== null) {
+        url.searchParams.set('parent-origin', parentOriginParam);
+      }
+      window.history.replaceState(null, '', url);
+      const parent = {
+        postMessage: vi.fn<(message: HonuaMapIframeMessage, targetOrigin: string) => void>(),
+      };
+
+      const runtime = hydrateHonuaMapIframe({ parent });
+      runtime.element.dispatchEvent(new CustomEvent('honua-map-search', {
+        detail: { query: 'hydrants' },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          source: 'honua-map-host',
+          version: 1,
+          type: 'honua-map-configure',
+          options: { basemap: 'satellite' },
+        },
+        origin: 'https://evil.example.test',
+        source: parent as unknown as MessageEventSource,
+      }));
+
+      expect(runtime.config.parentOrigin).toBeNull();
+      expect(parent.postMessage).not.toHaveBeenCalled();
+      expect(runtime.element.hasAttribute('basemap')).toBe(false);
+    }
+
+    const wildcardTargetParent = {
+      postMessage: vi.fn<(message: HonuaMapIframeMessage, targetOrigin: string) => void>(),
+    };
+    const runtime = hydrateHonuaMapIframe({ parent: wildcardTargetParent, targetOrigin: '*' });
+    window.dispatchEvent(new MessageEvent('message', {
+      data: {
+        source: 'honua-map-host',
+        version: 1,
+        type: 'honua-map-configure',
+        options: { basemap: 'dark' },
+      },
+      origin: 'https://evil.example.test',
+      source: wildcardTargetParent as unknown as MessageEventSource,
+    }));
+    expect(wildcardTargetParent.postMessage).not.toHaveBeenCalled();
+    expect(runtime.element.hasAttribute('basemap')).toBe(false);
+  });
+
+  it('strips apiKey and ionToken from forwarded map iframe events', () => {
+    const url = new URL('/embed/map.html', window.location.href);
+    url.searchParams.set('service-url', 'https://services.example.test/FeatureServer');
+    url.searchParams.set('api-key', 'super-secret-map-key');
+    url.searchParams.set('identify', 'true');
+    url.searchParams.set('parent-origin', 'https://portal.example.test');
+    window.history.replaceState(null, '', url);
+    const parent = {
+      postMessage: vi.fn<(message: HonuaMapIframeMessage, targetOrigin: string) => void>(),
+    };
+
+    const runtime = hydrateHonuaMapIframe({ parent });
+    runtime.element.setAttribute('zoom', '14');
+    runtime.element.identifyAt(12, 34);
+    runtime.element.dispatchEvent(new CustomEvent('honua-map-config-change', {
+      detail: {
+        serviceUrl: 'https://services.example.test/FeatureServer',
+        apiKey: 'leaked-synthetic-key',
+        ionToken: 'leaked-ion-token',
+      },
+    }));
+
+    expect(parent.postMessage.mock.calls.length).toBeGreaterThanOrEqual(4);
+    for (const [message, targetOrigin] of parent.postMessage.mock.calls) {
+      expect(targetOrigin).toBe('https://portal.example.test');
+      const serialized = JSON.stringify(message);
+      expect(serialized).not.toContain('super-secret-map-key');
+      expect(serialized).not.toContain('leaked-synthetic-key');
+      expect(serialized).not.toContain('leaked-ion-token');
+      expect(serialized).not.toContain('"apiKey"');
+      expect(serialized).not.toContain('"ionToken"');
+    }
+
+    runtime.disconnect();
+  });
+
+  it('rejects wildcard origin filters in iframe message listeners', () => {
+    const listener = vi.fn<(message: HonuaMapIframeMessage, event: MessageEvent) => void>();
+    const disconnect = addHonuaMapIframeMessageListener(listener, {
+      origin: '*',
+    });
+
+    window.dispatchEvent(new MessageEvent('message', {
+      data: {
+        source: 'honua-map-iframe',
+        version: 1,
+        type: 'honua-map-ready',
+        detail: {},
+      },
+      origin: 'https://evil.example.test',
+    }));
+
+    disconnect();
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it('does not forward events when parent-origin is invalid', () => {
@@ -415,6 +529,63 @@ describe('honua map iframe fallback', () => {
     }));
 
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects scene configure commands when parent-origin is unset or wildcard and strips ionToken from events', () => {
+    for (const parentOriginParam of [null, '*']) {
+      document.body.replaceChildren();
+      const url = new URL('/embed/scene.html', window.location.href);
+      url.searchParams.set('ion-token', 'secret-ion-token');
+      url.searchParams.set('autoload', 'false');
+      if (parentOriginParam !== null) {
+        url.searchParams.set('parent-origin', parentOriginParam);
+      }
+      window.history.replaceState(null, '', url);
+      const parent = {
+        postMessage: vi.fn<(message: HonuaSceneIframeMessage, targetOrigin: string) => void>(),
+      };
+
+      const runtime = hydrateHonuaSceneIframe({ parent });
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          source: 'honua-scene-host',
+          version: 1,
+          type: 'honua-scene-configure',
+          options: { theme: 'light' },
+        },
+        origin: 'https://evil.example.test',
+        source: parent as unknown as MessageEventSource,
+      }));
+
+      expect(runtime.config.parentOrigin).toBeNull();
+      expect(parent.postMessage).not.toHaveBeenCalled();
+      expect(runtime.element.hasAttribute('theme')).toBe(false);
+    }
+
+    document.body.replaceChildren();
+    const url = new URL('/embed/scene.html', window.location.href);
+    url.searchParams.set('ion-token', 'secret-ion-token');
+    url.searchParams.set('autoload', 'false');
+    url.searchParams.set('parent-origin', 'https://portal.example.test');
+    window.history.replaceState(null, '', url);
+    const parent = {
+      postMessage: vi.fn<(message: HonuaSceneIframeMessage, targetOrigin: string) => void>(),
+    };
+
+    const runtime = hydrateHonuaSceneIframe({ parent });
+    runtime.element.dispatchEvent(new CustomEvent('honua-scene-ready', {
+      detail: {
+        config: { tilesetUrl: 'https://tiles.example.test/tileset.json', ionToken: 'secret-ion-token' },
+        widget: {},
+        tileset: {},
+      },
+    }));
+
+    expect(parent.postMessage).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(parent.postMessage.mock.calls[0]?.[0]);
+    expect(serialized).not.toContain('secret-ion-token');
+    expect(serialized).not.toContain('"ionToken"');
+    runtime.disconnect();
   });
 });
 
@@ -713,5 +884,62 @@ describe('honua scene iframe fallback', () => {
     }));
 
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects scene configure commands when parent-origin is unset or wildcard and strips ionToken from events', () => {
+    for (const parentOriginParam of [null, '*']) {
+      document.body.replaceChildren();
+      const url = new URL('/embed/scene.html', window.location.href);
+      url.searchParams.set('ion-token', 'secret-ion-token');
+      url.searchParams.set('autoload', 'false');
+      if (parentOriginParam !== null) {
+        url.searchParams.set('parent-origin', parentOriginParam);
+      }
+      window.history.replaceState(null, '', url);
+      const parent = {
+        postMessage: vi.fn<(message: HonuaSceneIframeMessage, targetOrigin: string) => void>(),
+      };
+
+      const runtime = hydrateHonuaSceneIframe({ parent });
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          source: 'honua-scene-host',
+          version: 1,
+          type: 'honua-scene-configure',
+          options: { theme: 'light' },
+        },
+        origin: 'https://evil.example.test',
+        source: parent as unknown as MessageEventSource,
+      }));
+
+      expect(runtime.config.parentOrigin).toBeNull();
+      expect(parent.postMessage).not.toHaveBeenCalled();
+      expect(runtime.element.hasAttribute('theme')).toBe(false);
+    }
+
+    document.body.replaceChildren();
+    const url = new URL('/embed/scene.html', window.location.href);
+    url.searchParams.set('ion-token', 'secret-ion-token');
+    url.searchParams.set('autoload', 'false');
+    url.searchParams.set('parent-origin', 'https://portal.example.test');
+    window.history.replaceState(null, '', url);
+    const parent = {
+      postMessage: vi.fn<(message: HonuaSceneIframeMessage, targetOrigin: string) => void>(),
+    };
+
+    const runtime = hydrateHonuaSceneIframe({ parent });
+    runtime.element.dispatchEvent(new CustomEvent('honua-scene-ready', {
+      detail: {
+        config: { tilesetUrl: 'https://tiles.example.test/tileset.json', ionToken: 'secret-ion-token' },
+        widget: {},
+        tileset: {},
+      },
+    }));
+
+    expect(parent.postMessage).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(parent.postMessage.mock.calls[0]?.[0]);
+    expect(serialized).not.toContain('secret-ion-token');
+    expect(serialized).not.toContain('"ionToken"');
+    runtime.disconnect();
   });
 });

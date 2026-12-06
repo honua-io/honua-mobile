@@ -257,7 +257,7 @@ export function createHonuaMapSnippet(
 
   const includeScript = snippetOptions.includeScript ?? true;
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const element = createElementMarkup(elementName, options, {
     includeCredentials: snippetOptions.includeCredentials ?? false,
     indent,
@@ -292,7 +292,7 @@ export function createHonuaSceneSnippet(
 
   const includeScript = snippetOptions.includeScript ?? true;
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const element = createSceneElementMarkup(elementName, options, {
     includeCredentials: snippetOptions.includeCredentials ?? false,
     indent,
@@ -327,7 +327,7 @@ export function createHonuaMapCdnSnippet(
 
   const includeScript = snippetOptions.includeScript ?? true;
   const scriptUrl = snippetOptions.scriptUrl ?? 'https://cdn.honua.dev/embed.js';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const element = createElementMarkup(elementName, options, {
     includeCredentials: snippetOptions.includeCredentials ?? false,
     indent,
@@ -350,7 +350,7 @@ export function createHonuaSceneCdnSnippet(
 
   const includeScript = snippetOptions.includeScript ?? true;
   const scriptUrl = snippetOptions.scriptUrl ?? 'https://cdn.honua.dev/embed.js';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const element = createSceneElementMarkup(elementName, options, {
     includeCredentials: snippetOptions.includeCredentials ?? false,
     indent,
@@ -371,21 +371,37 @@ export function createHonuaSceneCdnSnippet(
   return `${script}\n\n${element}`;
 }
 
+const IFRAME_CREDENTIAL_WARNING =
+  'Security warning: passing credentials in iframe URL query strings exposes them to browser history, server logs, and Referer headers. Prefer postMessage configure commands or a backend proxy.';
+const ELEMENT_CREDENTIAL_WARNING =
+  'Security warning: embedded client credentials are visible to page visitors. Use a scoped browser key or route requests through a backend proxy.';
+const DEFAULT_IFRAME_SANDBOX = 'allow-scripts allow-forms';
+const CROSS_ORIGIN_IFRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms';
+
 export function createHonuaMapIframeSnippet(
   options: HonuaMapEmbedOptions,
   snippetOptions: HonuaMapIframeSnippetOptions = {},
 ): string {
   const iframeUrl = snippetOptions.iframeUrl ?? 'https://cdn.honua.dev/embed/map.html';
-  const src = createIframeSrc(iframeUrl, mapQueryParameters(options, snippetOptions.includeCredentials ?? false), {
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
+  const src = createIframeSrc(iframeUrl, mapQueryParameters(options, includeCredentials), {
     parentOrigin: snippetOptions.parentOrigin,
   });
-  const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded map');
-  const indent = snippetOptions.indent ?? '  ';
+  const attributes = iframeAttributes(
+    src,
+    snippetOptions.iframe,
+    'Embedded map',
+    defaultIframeSandbox(iframeUrl, snippetOptions.parentOrigin),
+  );
+  const indent = normalizeIndent(snippetOptions.indent);
   const lines = attributes.map(([name, value]) => (
     `${indent}${name}="${escapeHtmlAttribute(value)}"`
   ));
+  const markup = `<iframe\n${lines.join('\n')}>\n</iframe>`;
 
-  return `<iframe\n${lines.join('\n')}>\n</iframe>`;
+  return hasCredentialValue(includeCredentials, options.apiKey)
+    ? `<!-- ${IFRAME_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 export function createHonuaSceneIframeSnippet(
@@ -393,16 +409,25 @@ export function createHonuaSceneIframeSnippet(
   snippetOptions: HonuaSceneIframeSnippetOptions = {},
 ): string {
   const iframeUrl = snippetOptions.iframeUrl ?? 'https://cdn.honua.dev/embed/scene.html';
-  const src = createIframeSrc(iframeUrl, sceneQueryParameters(options, snippetOptions.includeCredentials ?? false), {
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
+  const src = createIframeSrc(iframeUrl, sceneQueryParameters(options, includeCredentials), {
     parentOrigin: snippetOptions.parentOrigin,
   });
-  const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded scene');
-  const indent = snippetOptions.indent ?? '  ';
+  const attributes = iframeAttributes(
+    src,
+    snippetOptions.iframe,
+    'Embedded scene',
+    defaultIframeSandbox(iframeUrl, snippetOptions.parentOrigin),
+  );
+  const indent = normalizeIndent(snippetOptions.indent);
   const lines = attributes.map(([name, value]) => (
     `${indent}${name}="${escapeHtmlAttribute(value)}"`
   ));
+  const markup = `<iframe\n${lines.join('\n')}>\n</iframe>`;
 
-  return `<iframe\n${lines.join('\n')}>\n</iframe>`;
+  return hasCredentialValue(includeCredentials, options.ionToken)
+    ? `<!-- ${IFRAME_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 export function createHonuaMapReactSnippet(
@@ -414,7 +439,8 @@ export function createHonuaMapReactSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-map';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const registration = createReactRegistrationSnippet(
     packageName,
     elementName,
@@ -422,13 +448,14 @@ export function createHonuaMapReactSnippet(
     indent,
   );
   const element = createReactElementMarkup(elementName, options, {
-    includeCredentials: snippetOptions.includeCredentials ?? false,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
     ...registration.imports,
     ...(registration.imports.length > 0 ? [''] : []),
+    ...(hasCredentialValue(includeCredentials, options.apiKey) ? [`// ${ELEMENT_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     ...registration.effectLines,
     `${indent}return (`,
@@ -445,13 +472,16 @@ export function createHonuaMapReactIframeSnippet(
 ): string {
   const componentName = snippetOptions.componentName ?? 'HonuaMapEmbed';
   assertJsIdentifier(componentName);
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const element = createReactIframeMarkup(options, {
     ...snippetOptions,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
+    ...(hasCredentialValue(includeCredentials, options.apiKey) ? [`// ${IFRAME_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     `${indent}return (`,
     element,
@@ -467,7 +497,7 @@ export function createHonuaMapVueSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-map';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const registration = createVueRegistrationLines(
     packageName,
     elementName,
@@ -497,7 +527,7 @@ export function createHonuaMapVueIframeSnippet(
   options: HonuaMapEmbedOptions,
   snippetOptions: HonuaMapVueIframeSnippetOptions = {},
 ): string {
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const iframe = createHonuaMapIframeSnippet(options, {
     ...snippetOptions,
     indent,
@@ -521,7 +551,7 @@ export function createHonuaMapAngularSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-map';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const registration = createAngularRegistrationSnippet(
     packageName,
     elementName,
@@ -544,7 +574,7 @@ export function createHonuaMapAngularIframeSnippet(
   assertJsIdentifier(componentName);
   const selector = snippetOptions.selector ?? 'honua-map-embed';
   assertCustomElementName(selector);
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const iframe = createHonuaMapIframeSnippet(options, {
     ...snippetOptions,
     indent,
@@ -598,7 +628,8 @@ export function createHonuaSceneReactSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-scene';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const registration = createSceneReactRegistrationSnippet(
     packageName,
     elementName,
@@ -606,13 +637,14 @@ export function createHonuaSceneReactSnippet(
     indent,
   );
   const element = createSceneReactElementMarkup(elementName, options, {
-    includeCredentials: snippetOptions.includeCredentials ?? false,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
     ...registration.imports,
     ...(registration.imports.length > 0 ? [''] : []),
+    ...(hasCredentialValue(includeCredentials, options.ionToken) ? [`// ${ELEMENT_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     ...registration.effectLines,
     `${indent}return (`,
@@ -629,13 +661,16 @@ export function createHonuaSceneReactIframeSnippet(
 ): string {
   const componentName = snippetOptions.componentName ?? 'HonuaSceneEmbed';
   assertJsIdentifier(componentName);
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
+  const includeCredentials = snippetOptions.includeCredentials ?? false;
   const element = createSceneReactIframeMarkup(options, {
     ...snippetOptions,
+    includeCredentials,
     indent: `${indent}${indent}`,
   });
 
   return [
+    ...(hasCredentialValue(includeCredentials, options.ionToken) ? [`// ${IFRAME_CREDENTIAL_WARNING}`] : []),
     `export function ${componentName}() {`,
     `${indent}return (`,
     element,
@@ -651,7 +686,7 @@ export function createHonuaSceneVueSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-scene';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const registration = createSceneVueRegistrationLines(
     packageName,
     elementName,
@@ -681,7 +716,7 @@ export function createHonuaSceneVueIframeSnippet(
   options: HonuaSceneEmbedOptions,
   snippetOptions: HonuaSceneVueIframeSnippetOptions = {},
 ): string {
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const iframe = createHonuaSceneIframeSnippet(options, {
     ...snippetOptions,
     indent,
@@ -705,7 +740,7 @@ export function createHonuaSceneAngularSnippet(
   const elementName = snippetOptions.elementName ?? 'honua-scene';
   assertCustomElementName(elementName);
   const packageName = snippetOptions.packageName ?? '@honua-io/embed';
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const registration = createSceneAngularRegistrationSnippet(
     packageName,
     elementName,
@@ -728,7 +763,7 @@ export function createHonuaSceneAngularIframeSnippet(
   assertJsIdentifier(componentName);
   const selector = snippetOptions.selector ?? 'honua-scene-embed';
   assertCustomElementName(selector);
-  const indent = snippetOptions.indent ?? '  ';
+  const indent = normalizeIndent(snippetOptions.indent);
   const iframe = createHonuaSceneIframeSnippet(options, {
     ...snippetOptions,
     indent,
@@ -1085,7 +1120,10 @@ function createElementMarkup(
     ? `${config.indent}${name}`
     : `${config.indent}${name}="${escapeHtmlAttribute(value)}"`);
 
-  return `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  const markup = `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  return hasCredentialValue(config.includeCredentials, options.apiKey)
+    ? `<!-- ${ELEMENT_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 function createSceneElementMarkup(
@@ -1102,7 +1140,10 @@ function createSceneElementMarkup(
     ? `${config.indent}${name}`
     : `${config.indent}${name}="${escapeHtmlAttribute(value)}"`);
 
-  return `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  const markup = `<${elementName}\n${lines.join('\n')}>\n</${elementName}>`;
+  return hasCredentialValue(config.includeCredentials, options.ionToken)
+    ? `<!-- ${ELEMENT_CREDENTIAL_WARNING} -->\n${markup}`
+    : markup;
 }
 
 function createReactElementMarkup(
@@ -1153,8 +1194,13 @@ function createReactIframeMarkup(
   const src = createIframeSrc(iframeUrl, mapQueryParameters(options, snippetOptions.includeCredentials ?? false), {
     parentOrigin: snippetOptions.parentOrigin,
   });
-  const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded map');
-  const indent = snippetOptions.indent ?? '    ';
+  const attributes = iframeAttributes(
+    src,
+    snippetOptions.iframe,
+    'Embedded map',
+    defaultIframeSandbox(iframeUrl, snippetOptions.parentOrigin),
+  );
+  const indent = normalizeIndent(snippetOptions.indent, '    ');
   const attributeIndent = `${indent}  `;
   const lines = attributes.map(([name, value]) => {
     const attributeName = reactIframeAttributeName(name);
@@ -1172,8 +1218,13 @@ function createSceneReactIframeMarkup(
   const src = createIframeSrc(iframeUrl, sceneQueryParameters(options, snippetOptions.includeCredentials ?? false), {
     parentOrigin: snippetOptions.parentOrigin,
   });
-  const attributes = iframeAttributes(src, snippetOptions.iframe, 'Embedded scene');
-  const indent = snippetOptions.indent ?? '    ';
+  const attributes = iframeAttributes(
+    src,
+    snippetOptions.iframe,
+    'Embedded scene',
+    defaultIframeSandbox(iframeUrl, snippetOptions.parentOrigin),
+  );
+  const indent = normalizeIndent(snippetOptions.indent, '    ');
   const attributeIndent = `${indent}  `;
   const lines = attributes.map(([name, value]) => {
     const attributeName = reactIframeAttributeName(name);
@@ -1218,13 +1269,14 @@ function iframeAttributes(
   src: string,
   custom: HonuaMapIframeAttributes | undefined,
   defaultTitle: string,
+  defaultSandbox: string = DEFAULT_IFRAME_SANDBOX,
 ): Array<[string, string]> {
   return [
     ['src', src],
     ['title', custom?.title ?? defaultTitle],
     ['loading', custom?.loading ?? 'lazy'],
     ['referrerpolicy', custom?.referrerPolicy ?? 'strict-origin-when-cross-origin'],
-    ['sandbox', serializeSandbox(custom?.sandbox) ?? 'allow-scripts allow-same-origin allow-forms'],
+    ['sandbox', serializeSandbox(custom?.sandbox) ?? defaultSandbox],
     ['allow', custom?.allow],
     ['width', serializeAttributeValue(custom?.width)],
     ['height', serializeAttributeValue(custom?.height)],
@@ -1509,6 +1561,61 @@ function isAbsoluteUrl(value: string): boolean {
 
 function isProtocolRelativeUrl(value: string): boolean {
   return value.startsWith('//');
+}
+
+function defaultIframeSandbox(iframeUrl: string, parentOrigin: string | null | undefined): string {
+  const parsedParentOrigin = parseHttpOrigin(parentOrigin);
+  if (!parsedParentOrigin) {
+    return DEFAULT_IFRAME_SANDBOX;
+  }
+
+  const parsedIframeOrigin = parseHttpOrigin(iframeUrl);
+  if (!parsedIframeOrigin || parsedIframeOrigin === parsedParentOrigin) {
+    return DEFAULT_IFRAME_SANDBOX;
+  }
+
+  return CROSS_ORIGIN_IFRAME_SANDBOX;
+}
+
+function parseHttpOrigin(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || !isAbsoluteUrl(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin === 'null') {
+      return null;
+    }
+
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeIndent(value: string | undefined, fallback = '  '): string {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  let normalized = '';
+  for (const char of value) {
+    if (char === ' ') {
+      normalized += ' ';
+    } else if (char === '\t') {
+      normalized += '\t';
+    } else {
+      throw new Error('Snippet indentation may only contain spaces or tabs.');
+    }
+  }
+
+  return normalized;
+}
+
+function hasCredentialValue(includeCredentials: boolean, credential: string | null | undefined): boolean {
+  return includeCredentials && typeof credential === 'string' && credential.trim().length > 0;
 }
 
 function isReadonlyStringArray(value: unknown): value is readonly string[] {
