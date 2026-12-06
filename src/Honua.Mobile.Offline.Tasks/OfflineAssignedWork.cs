@@ -74,6 +74,9 @@ public sealed record AssignedWorkSnapshot(IReadOnlyList<WorkTask> Tasks, IReadOn
 public sealed class OfflineAssignedWork
 {
     private const string Collection = "honua.assigned-work.v1";
+    private const int MaxRefreshCasAttempts = 8;
+    private const int MaxUpdateCasAttempts = 16;
+    private const int MaxBackoffDelayMilliseconds = 250;
     private readonly GeoPackageSyncStore _store;
     private readonly WorkTaskClient _client;
     private readonly AssignedWorkScope _scope;
@@ -118,7 +121,7 @@ public sealed class OfflineAssignedWork
         Func<AssignedWorkScope, WorkTask, CancellationToken, Task<AssignedAssetSummary?>>? readAssetSummary,
         CancellationToken ct)
     {
-        while (true)
+        for (var attempt = 0; attempt < MaxRefreshCasAttempts; attempt++)
         {
             var revision = (await ReadAsync(ct).ConfigureAwait(false)).TaskRevision;
             var tasks = new Dictionary<Guid, WorkTask>();
@@ -186,7 +189,13 @@ public sealed class OfflineAssignedWork
 
             if (deniedAssets.Count > 0)
                 await InvalidateDeniedSummariesAsync(deniedAssets).ConfigureAwait(false);
+
+            if (attempt + 1 < MaxRefreshCasAttempts)
+                await DelayCasRetryAsync(attempt, ct).ConfigureAwait(false);
         }
+
+        throw new InvalidOperationException(
+            $"Unable to commit assigned-work refresh after {MaxRefreshCasAttempts} concurrent retry attempts.");
     }
 
     private Task InvalidateDeniedSummariesAsync(Dictionary<Guid, string> deniedAssets)
@@ -460,7 +469,7 @@ public sealed class OfflineAssignedWork
 
     private async Task<bool> UpdateAsync(Func<AssignedWorkSnapshot, AssignedWorkSnapshot?> update, CancellationToken ct)
     {
-        while (true)
+        for (var attempt = 0; attempt < MaxUpdateCasAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             var document = await _store.GetDocumentAsync(Collection, _id, ct).ConfigureAwait(false);
@@ -471,7 +480,21 @@ public sealed class OfflineAssignedWork
                 Collection, new OfflineDocument(_id, JsonSerializer.Serialize(next, AssignedWorkJson.Default.AssignedWorkSnapshot)),
                 document?.Json, ct).ConfigureAwait(false))
                 return true;
+
+            if (attempt + 1 < MaxUpdateCasAttempts)
+                await DelayCasRetryAsync(attempt, ct).ConfigureAwait(false);
         }
+
+        throw new InvalidOperationException(
+            $"Unable to commit assigned-work update after {MaxUpdateCasAttempts} concurrent retry attempts.");
+    }
+
+    private static Task DelayCasRetryAsync(int attempt, CancellationToken ct)
+    {
+        var baseMs = Math.Min(MaxBackoffDelayMilliseconds, 1 << Math.Min(attempt, 8));
+        var jitterMs = Random.Shared.Next(1, Math.Max(2, baseMs));
+        var delayMs = Math.Min(MaxBackoffDelayMilliseconds, baseMs + jitterMs);
+        return Task.Delay(delayMs, ct);
     }
 
     private static AssignedWorkSnapshot Read(OfflineDocument? document)

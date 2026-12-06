@@ -28,6 +28,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private readonly HttpClient _streamingSdkHttp;
     private readonly HonuaFeatureServerClient _featureServerClient;
     private readonly HonuaOgcFeaturesClient _ogcFeaturesClient;
+    private readonly HonuaOgcFeaturesClient _streamingOgcFeaturesClient;
     private readonly HonuaSceneClient _sceneClient;
     private readonly HonuaMobileClientOptions _options;
     private readonly IAuthTokenProvider? _authTokenProvider;
@@ -73,6 +74,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
         _featureServerClient = new HonuaFeatureServerClient(_sdkHttp);
         _ogcFeaturesClient = new HonuaOgcFeaturesClient(_sdkHttp);
+        _streamingOgcFeaturesClient = new HonuaOgcFeaturesClient(_streamingSdkHttp);
 
         var grpcAddress = options.GrpcEndpoint ?? options.BaseUri;
         _canUseGrpcEndpoint = grpcAddress.Scheme is "http" or "https";

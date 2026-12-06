@@ -85,6 +85,7 @@ public sealed class ScenePackageDownloaderTests : IDisposable
             {
                 Content = new ByteArrayContent(payload[5..]),
             };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(5, payload.Length - 1, payload.Length);
             response.Headers.ETag = EntityTagHeaderValue.Parse("\"meta-2\"");
             return Task.FromResult(response);
         }));
@@ -349,6 +350,121 @@ public sealed class ScenePackageDownloaderTests : IDisposable
             downloader.DownloadAsync(CreateRequest(manifest, outputDirectory: outputDirectory), cts.Token));
 
         Assert.False(Directory.Exists(Path.Combine(outputDirectory, "pkg_downtown_honolulu_2026_04.partial")));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("wrong-start")]
+    [InlineData("wrong-length")]
+    public async Task DownloadAsync_ResumeWithInvalidContentRange_ThrowsAndRejectsAppend(string failureMode)
+    {
+        var payload = Encoding.UTF8.GetBytes("0123456789abcdef");
+        var manifest = CreateManifest(
+            CreateAsset("scene-metadata", HonuaScenePackageAssetTypes.SceneMetadata, "metadata/scene.json", payload, "\"meta-2\""));
+        var outputDirectory = Path.Combine(_rootDirectory, "packages");
+        var partialPath = Path.Combine(outputDirectory, "pkg_downtown_honolulu_2026_04.partial", "metadata", "scene.json.partial");
+        Directory.CreateDirectory(Path.GetDirectoryName(partialPath)!);
+        await File.WriteAllBytesAsync(partialPath, payload[..5]);
+
+        var store = CreateStore();
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(payload[5..]),
+            };
+            response.Headers.ETag = EntityTagHeaderValue.Parse("\"meta-2\"");
+            if (failureMode == "wrong-start")
+            {
+                response.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, payload.Length - 6, payload.Length);
+            }
+            else if (failureMode == "wrong-length")
+            {
+                response.Content.Headers.ContentRange = new ContentRangeHeaderValue(5, payload.Length - 1, payload.Length + 10);
+            }
+
+            return Task.FromResult(response);
+        }));
+        var downloader = new ScenePackageDownloader(httpClient, store);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            downloader.DownloadAsync(CreateRequest(manifest, outputDirectory: outputDirectory)));
+
+        Assert.Contains("Content-Range", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_LargeMultiChunkAsset_ThrottlesProgressReportsAndEmitsFinalProgress()
+    {
+        var payload = new byte[1_024 * 1_024];
+        Random.Shared.NextBytes(payload);
+        var manifest = CreateManifest(
+            CreateAsset("scene-metadata", HonuaScenePackageAssetTypes.SceneMetadata, "metadata/chunked.bin", payload));
+        var store = CreateStore();
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new SmallChunkReadStream(payload, chunkSize: 2048)),
+            };
+            return Task.FromResult(response);
+        }));
+
+        var reports = new List<ScenePackageDownloadProgress>();
+        var progress = new SynchronousProgress<ScenePackageDownloadProgress>(reports.Add);
+        var request = new ScenePackageDownloadRequest
+        {
+            Manifest = manifest,
+            AssetBaseUri = new Uri("https://cdn.honua.test/packages/pkg_downtown_honolulu_2026_04/"),
+            OutputDirectory = Path.Combine(_rootDirectory, "packages"),
+            UtcNow = Now,
+            Progress = progress,
+        };
+
+        var downloader = new ScenePackageDownloader(httpClient, store);
+        var result = await downloader.DownloadAsync(request);
+
+        Assert.Equal(payload.Length, result.DownloadedBytes);
+        Assert.NotEmpty(reports);
+        // 1 MiB in 2 KiB reads = 512 read iterations; throttling at >= 1% or >= 100ms keeps reports well below 512.
+        Assert.InRange(reports.Count, 2, 120);
+        Assert.Equal(payload.Length, reports[^1].DownloadedBytes);
+    }
+
+    private sealed class SynchronousProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
+    private sealed class SmallChunkReadStream(byte[] data, int chunkSize) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var available = data.Length - _position;
+            if (available <= 0)
+            {
+                return 0;
+            }
+
+            var toCopy = Math.Min(Math.Min(count, available), chunkSize);
+            Buffer.BlockCopy(data, _position, buffer, offset, toCopy);
+            _position += toCopy;
+            return toCopy;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     public void Dispose()

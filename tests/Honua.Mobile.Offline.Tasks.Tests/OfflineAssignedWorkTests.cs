@@ -588,6 +588,27 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task RefreshAsync_BoundsConcurrentCasRetriesAndThrowsWhenExhausted()
+    {
+        var task = MakeTask(Guid.NewGuid());
+        using var concurrentHttp = CreateClient(_ => Task.FromResult(Ok(new WorkTaskPage { Items = [task] })));
+        var concurrentWriter = await OpenAsync(concurrentHttp, Scope);
+
+        var attempts = 0;
+        using var contendingHttp = CreateClient(async _ =>
+        {
+            attempts++;
+            await concurrentWriter.RefreshAsync();
+            return Ok(new WorkTaskPage { Items = [task] });
+        });
+        var adapter = await OpenAsync(contendingHttp, Scope);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.RefreshAsync());
+        Assert.Contains("concurrent retry attempts", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(8, attempts);
+    }
+
     private sealed class CancelOnDisposeResponse(HttpStatusCode statusCode, Action cancel)
         : HttpResponseMessage(statusCode)
     {

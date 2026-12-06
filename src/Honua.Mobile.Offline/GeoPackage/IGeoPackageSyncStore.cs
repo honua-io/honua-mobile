@@ -1,6 +1,7 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Runtime.CompilerServices;
 using Honua.Sdk.Abstractions.Features;
 using Microsoft.Data.Sqlite;
 
@@ -204,6 +205,59 @@ public interface IGeoPackageSyncStore
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Feature JSON strings for the specified layer.</returns>
     Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default);
+
+    /// <summary>
+    /// Streams non-expired cached feature JSON payloads for a given layer ordered by object ID
+    /// without materializing the full layer in memory.
+    /// </summary>
+    /// <param name="layerKey">The layer identifier.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>An asynchronous sequence of feature JSON strings for the specified layer.</returns>
+    async IAsyncEnumerable<string> StreamFeaturesAsync(
+        string layerKey,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var features = await GetFeaturesAsync(layerKey, ct).ConfigureAwait(false);
+        foreach (var feature in features)
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return feature;
+        }
+    }
+
+    /// <summary>
+    /// Retrieves a bounded page of non-expired cached feature JSON payloads for a given layer ordered by object ID.
+    /// </summary>
+    /// <param name="layerKey">The layer identifier.</param>
+    /// <param name="limit">Maximum number of features to return (must be greater than zero).</param>
+    /// <param name="offset">Zero-based number of features to skip.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Feature JSON strings for the requested page.</returns>
+    async Task<IReadOnlyList<string>> GetFeaturesPageAsync(
+        string layerKey,
+        int limit,
+        int offset = 0,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
+        var features = await GetFeaturesAsync(layerKey, ct).ConfigureAwait(false);
+        if (offset >= features.Count)
+        {
+            return [];
+        }
+
+        var count = Math.Min(limit, features.Count - offset);
+        var page = new List<string>(count);
+        for (var i = 0; i < count; i++)
+        {
+            page.Add(features[offset + i]);
+        }
+
+        return page;
+    }
 
     /// <summary>
     /// Retrieves cached feature JSON payloads whose stored feature envelope intersects <paramref name="boundingBox"/>.

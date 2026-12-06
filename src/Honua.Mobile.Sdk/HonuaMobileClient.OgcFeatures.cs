@@ -131,8 +131,7 @@ public sealed partial class HonuaMobileClient
         try
         {
             using var deadline = CreateStreamingRequestDeadline(ct);
-            var client = new HonuaOgcFeaturesClient(_streamingSdkHttp);
-            return await client.PatchItemDocumentAsync(request, deadline.Token).ConfigureAwait(false);
+            return await _streamingOgcFeaturesClient.PatchItemDocumentAsync(request, deadline.Token).ConfigureAwait(false);
         }
         catch (HonuaOgcFeaturesException ex)
         {

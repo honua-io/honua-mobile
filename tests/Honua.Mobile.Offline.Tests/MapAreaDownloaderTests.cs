@@ -408,6 +408,218 @@ public sealed class MapAreaDownloaderTests : IDisposable
         Assert.Throws<ArgumentException>(() => new MapAreaDownloader(httpClient, store, invalidKey));
     }
 
+    [Fact]
+    public async Task DownloadAsync_StreamsChunkedPayloadWithoutContentLength_WritesExactBlobAndCleansTempFiles()
+    {
+        var storePath = Path.Combine(_rootDirectory, "chunked-sync-store.gpkg");
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var outputDirectory = Path.Combine(_rootDirectory, "chunked-packages");
+        var payload = new byte[220_000];
+        Random.Shared.NextBytes(payload);
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new NonSeekableMemoryStream(payload)),
+            };
+            return Task.FromResult(response);
+        }));
+
+        var downloader = new MapAreaDownloader(httpClient, store);
+        var result = await downloader.DownloadAsync(new MapAreaDownloadRequest
+        {
+            AreaId = "chunked-area",
+            Name = "Chunked Area",
+            BoundingBox = new BoundingBox(-158.30, 21.20, -157.60, 21.60),
+            OutputDirectory = outputDirectory,
+            MinZoom = 10,
+            MaxZoom = 14,
+            Layers =
+            [
+                new MapLayerDownloadSource
+                {
+                    LayerKey = "chunked-layer",
+                    SourceUrl = "https://tiles.honua.test/chunked",
+                },
+            ],
+        });
+
+        Assert.Equal(1, result.DownloadedLayerCount);
+        Assert.Equal(payload.LongLength, result.DownloadedBytes);
+        Assert.Empty(Directory.GetFiles(outputDirectory, "*.tmp"));
+
+        await using var packageConnection = OpenSqliteConnection(result.GeoPackagePath);
+        await packageConnection.OpenAsync();
+        await using var readCmd = packageConnection.CreateCommand();
+        readCmd.CommandText = "SELECT payload_blob FROM honua_layer_payloads WHERE layer_key = 'chunked-layer';";
+        var stored = (byte[]?)await readCmd.ExecuteScalarAsync();
+        Assert.Equal(payload, stored);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_EncryptedStore_StreamsKnownLengthAndChunkedLargePayloads()
+    {
+        const string key = "stream-encrypted-key";
+        var storePath = Path.Combine(_rootDirectory, "stream-encrypted-sync-store.gpkg");
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = storePath,
+            EncryptionKey = key,
+        });
+        var outputDirectory = Path.Combine(_rootDirectory, "stream-encrypted-packages");
+        var knownPayload = new byte[200_000];
+        var chunkedPayload = new byte[180_000];
+        Random.Shared.NextBytes(knownPayload);
+        Random.Shared.NextBytes(chunkedPayload);
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            HttpContent content = request.RequestUri!.AbsolutePath.EndsWith("known", StringComparison.Ordinal)
+                ? new ByteArrayContent(knownPayload)
+                : new StreamContent(new NonSeekableMemoryStream(chunkedPayload));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }));
+
+        var downloader = new MapAreaDownloader(httpClient, store);
+        var result = await downloader.DownloadAsync(new MapAreaDownloadRequest
+        {
+            AreaId = "encrypted-stream-area",
+            Name = "Encrypted Stream Area",
+            BoundingBox = new BoundingBox(-158.30, 21.20, -157.60, 21.60),
+            OutputDirectory = outputDirectory,
+            MinZoom = 10,
+            MaxZoom = 14,
+            Layers =
+            [
+                new MapLayerDownloadSource { LayerKey = "known", SourceUrl = "https://tiles.honua.test/known", Priority = 1 },
+                new MapLayerDownloadSource { LayerKey = "chunked", SourceUrl = "https://tiles.honua.test/chunked", Priority = 2 },
+            ],
+        });
+
+        Assert.Equal(2, result.DownloadedLayerCount);
+        Assert.Equal(knownPayload.LongLength + chunkedPayload.LongLength, result.DownloadedBytes);
+        Assert.Empty(Directory.GetFiles(outputDirectory, "*.tmp"));
+
+        await using var keyedConnection = store.CreatePackageConnection(result.GeoPackagePath, readOnly: true);
+        await keyedConnection.OpenAsync();
+
+        await using var knownCmd = keyedConnection.CreateCommand();
+        knownCmd.CommandText = "SELECT payload_blob FROM honua_layer_payloads WHERE layer_key = 'known';";
+        Assert.Equal(knownPayload, (byte[]?)await knownCmd.ExecuteScalarAsync());
+
+        await using var chunkedCmd = keyedConnection.CreateCommand();
+        chunkedCmd.CommandText = "SELECT payload_blob FROM honua_layer_payloads WHERE layer_key = 'chunked';";
+        Assert.Equal(chunkedPayload, (byte[]?)await chunkedCmd.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task StageAndWriteChunkedPayloadAsync_WhenEncrypted_NeverWritesPlaintextToStagingStream()
+    {
+        const string sentinel = "TOP-SECRET-CHUNKED-OFFLINE-LAYER-SENTINEL-PAYLOAD";
+        var repeatedSecret = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(sentinel, 1024)));
+        await using var source = new NonSeekableMemoryStream(repeatedSecret);
+        await using var staging = new MemoryStream();
+        var buffer = new byte[16384];
+        byte[]? decryptedOutput = null;
+        byte[]? rawStagingSnapshot = null;
+
+        var totalBytes = await MapAreaDownloader.StageAndWriteChunkedPayloadAsync(
+            source,
+            staging,
+            buffer,
+            maxBytes: repeatedSecret.LongLength + 1024,
+            layerKey: "secret-chunked",
+            isEncrypted: true,
+            async (_, readBackStream, ct) =>
+            {
+                rawStagingSnapshot = staging.ToArray();
+                using var result = new MemoryStream();
+                await readBackStream.CopyToAsync(result, ct);
+                decryptedOutput = result.ToArray();
+            },
+            CancellationToken.None);
+
+        Assert.Equal(repeatedSecret.LongLength, totalBytes);
+        Assert.NotNull(rawStagingSnapshot);
+        Assert.DoesNotContain(sentinel, Encoding.UTF8.GetString(rawStagingSnapshot!), StringComparison.Ordinal);
+        Assert.Equal(repeatedSecret, decryptedOutput);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_WhenSecondRequiredLayerFails_RollsBackTransactionAtomically()
+    {
+        var storePath = Path.Combine(_rootDirectory, "rollback-sync-store.gpkg");
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var outputDirectory = Path.Combine(_rootDirectory, "rollback-packages");
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("layer1", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("layer-one-payload")),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        }));
+
+        var downloader = new MapAreaDownloader(httpClient, store);
+        await Assert.ThrowsAsync<HttpRequestException>(() => downloader.DownloadAsync(new MapAreaDownloadRequest
+        {
+            AreaId = "atomic-rollback",
+            Name = "Atomic Rollback",
+            BoundingBox = new BoundingBox(-158.30, 21.20, -157.60, 21.60),
+            OutputDirectory = outputDirectory,
+            MinZoom = 10,
+            MaxZoom = 14,
+            Layers =
+            [
+                new MapLayerDownloadSource { LayerKey = "layer1", SourceUrl = "https://tiles.honua.test/layer1", Priority = 1, Required = true },
+                new MapLayerDownloadSource { LayerKey = "layer2", SourceUrl = "https://tiles.honua.test/layer2", Priority = 2, Required = true },
+            ],
+        }));
+
+        var packagePath = Path.Combine(outputDirectory, "atomic-rollback.gpkg");
+        Assert.Equal(0L, await CountLayerPayloadsAsync(store, packagePath));
+    }
+
+    private sealed class NonSeekableMemoryStream : Stream
+    {
+        private readonly byte[] _data;
+        private int _position;
+
+        public NonSeekableMemoryStream(byte[] data) => _data = data;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var available = _data.Length - _position;
+            if (available <= 0)
+            {
+                return 0;
+            }
+
+            var toCopy = Math.Min(Math.Min(count, available), 16 * 1024);
+            Buffer.BlockCopy(_data, _position, buffer, offset, toCopy);
+            _position += toCopy;
+            return toCopy;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_rootDirectory))

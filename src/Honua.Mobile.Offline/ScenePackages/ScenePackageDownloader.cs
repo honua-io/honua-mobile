@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Buffers;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -19,6 +20,7 @@ namespace Honua.Mobile.Offline.ScenePackages;
 /// </summary>
 public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
 {
+    private static readonly TimeSpan ProgressReportInterval = TimeSpan.FromMilliseconds(100);
     private readonly HttpClient _httpClient;
     private readonly IGeoPackageSyncStore _syncStore;
 
@@ -97,8 +99,8 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                     $"Scene package '{request.Manifest.PackageId}' did not pass final validation: {FormatIssues(finalValidation)}");
             }
 
-            var manifestPath = await WriteManifestAsync(stagingDirectory, request.Manifest, ct).ConfigureAwait(false);
-            manifestPath = Path.Combine(readyDirectory, "manifest.json");
+            await WriteManifestAsync(stagingDirectory, request.Manifest, ct).ConfigureAwait(false);
+            var manifestPath = Path.Combine(readyDirectory, "manifest.json");
 
             var state = request.Manifest.Validate(utcNow, downloadedAssetKeys).State;
             var storedBytes = SumDownloadedAssetBytes(request.Manifest, downloadedAssetKeys);
@@ -210,6 +212,10 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             throw new InvalidOperationException(
                 $"Scene package asset '{assetKey}' did not return a resumable HTTP 206 response.");
         }
+        else if (resumeBytes > 0)
+        {
+            ValidateResumeContentRange(assetKey, resumeBytes, expectedBytes, response.Content.Headers.ContentRange);
+        }
 
         response.EnsureSuccessStatusCode();
         ValidateEtag(asset, response);
@@ -270,6 +276,10 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         await using var target = new FileStream(partialPath, FileMode.Append, FileAccess.Write, FileShare.Read);
         var buffer = ArrayPool<byte>.Shared.Rent(81920);
         var bytesRead = 0L;
+        var percentBaseBytes = declaredBytes is > 0 ? declaredBytes.Value : expectedBytes;
+        var progressByteStep = percentBaseBytes > 0 ? Math.Max(1L, percentBaseBytes / 100) : 0L;
+        var lastReportedBytes = -1L;
+        var lastReportTimestamp = 0L;
 
         try
         {
@@ -298,14 +308,43 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                 }
 
                 await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                progress?.Report(new ScenePackageDownloadProgress
+                if (progress is not null)
                 {
-                    AssetKey = assetKey,
-                    CompletedAssetCount = completedAssetCount,
-                    TotalAssetCount = totalAssetCount,
-                    DownloadedBytes = packageTotalBytes,
-                    DeclaredBytes = declaredBytes,
-                });
+                    var nowTimestamp = Stopwatch.GetTimestamp();
+                    var shouldReport = lastReportedBytes < 0 ||
+                        (progressByteStep > 0 && packageTotalBytes - lastReportedBytes >= progressByteStep) ||
+                        Stopwatch.GetElapsedTime(lastReportTimestamp, nowTimestamp) >= ProgressReportInterval;
+
+                    if (shouldReport)
+                    {
+                        progress.Report(new ScenePackageDownloadProgress
+                        {
+                            AssetKey = assetKey,
+                            CompletedAssetCount = completedAssetCount,
+                            TotalAssetCount = totalAssetCount,
+                            DownloadedBytes = packageTotalBytes,
+                            DeclaredBytes = declaredBytes,
+                        });
+                        lastReportedBytes = packageTotalBytes;
+                        lastReportTimestamp = nowTimestamp;
+                    }
+                }
+            }
+
+            if (progress is not null && bytesRead > 0)
+            {
+                var finalPackageBytes = downloadedPackageBytes + bytesRead;
+                if (finalPackageBytes != lastReportedBytes)
+                {
+                    progress.Report(new ScenePackageDownloadProgress
+                    {
+                        AssetKey = assetKey,
+                        CompletedAssetCount = completedAssetCount,
+                        TotalAssetCount = totalAssetCount,
+                        DownloadedBytes = finalPackageBytes,
+                        DeclaredBytes = declaredBytes,
+                    });
+                }
             }
         }
         finally
@@ -364,7 +403,35 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         }
     }
 
-    private static async Task<string> WriteManifestAsync(
+    private static void ValidateResumeContentRange(
+        string assetKey,
+        long resumeBytes,
+        long expectedBytes,
+        ContentRangeHeaderValue? contentRange)
+    {
+        if (contentRange is null ||
+            !string.Equals(contentRange.Unit, "bytes", StringComparison.OrdinalIgnoreCase) ||
+            !contentRange.HasRange ||
+            contentRange.From != resumeBytes)
+        {
+            throw new InvalidOperationException(
+                $"Scene package asset '{assetKey}' HTTP 206 response has a missing or mismatched Content-Range start offset (expected {resumeBytes}).");
+        }
+
+        if (contentRange.HasLength && contentRange.Length != expectedBytes)
+        {
+            throw new InvalidOperationException(
+                $"Scene package asset '{assetKey}' HTTP 206 Content-Range total length ({contentRange.Length}) does not match manifest bytes ({expectedBytes}).");
+        }
+
+        if (contentRange.To.HasValue && (contentRange.To.Value < resumeBytes || contentRange.To.Value >= expectedBytes))
+        {
+            throw new InvalidOperationException(
+                $"Scene package asset '{assetKey}' HTTP 206 Content-Range end offset ({contentRange.To.Value}) is out of bounds for manifest bytes ({expectedBytes}).");
+        }
+    }
+
+    private static async Task WriteManifestAsync(
         string stagingDirectory,
         HonuaScenePackageManifest manifest,
         CancellationToken ct)
@@ -376,7 +443,6 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             manifest,
             HonuaMobileScenePackageJsonContext.Default.HonuaScenePackageManifest,
             ct).ConfigureAwait(false);
-        return manifestPath;
     }
 
     private static ScenePackageRecord BuildCatalogRecord(
