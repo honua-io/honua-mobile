@@ -30,8 +30,15 @@ public sealed partial class MainPage : ContentPage
 
     private async void OnShowMapAreaCountClicked(object? sender, EventArgs e)
     {
-        await _syncStore.InitializeAsync();
-        var areas = await _syncStore.ListMapAreasAsync();
-        StatusLabel.Text = $"Map areas downloaded: {areas.Count}";
+        try
+        {
+            await _syncStore.InitializeAsync();
+            var areas = await _syncStore.ListMapAreasAsync();
+            StatusLabel.Text = $"Map areas downloaded: {areas.Count}";
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = $"Map area error: {ex.Message}";
+        }
     }
 }

@@ -424,6 +424,169 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
+    public async Task CreateOgcItemAsync_WithIdempotencyKey_SendsIdempotencyHeader()
+    {
+        string? capturedKey = null;
+        string? capturedPath = null;
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            capturedPath = request.RequestUri!.PathAndQuery;
+            capturedKey = request.Headers.TryGetValues("Idempotency-Key", out var values)
+                ? values.FirstOrDefault()
+                : null;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"type":"Feature","id":"building-2"}""", Encoding.UTF8, "application/json"),
+            });
+        });
+
+        using var client = CreateClient(handler);
+        using var result = await client.CreateOgcItemAsync(
+            new OgcCreateItemRequest
+            {
+                CollectionId = "buildings",
+                Feature = JsonSerializer.SerializeToElement(new OgcFeature
+                {
+                    Properties = new Dictionary<string, JsonElement>
+                    {
+                        ["name"] = JsonSerializer.SerializeToElement("Annex"),
+                    },
+                }),
+            },
+            idempotencyKey: "ogc-op:123");
+
+        Assert.Equal("/ogc/features/collections/buildings/items", capturedPath);
+        Assert.Equal("ogc-op:123", capturedKey);
+        Assert.Equal("building-2", result.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ReplaceOgcItemAsync_DelegatesThroughSdkClientAndPreservesResponse()
+    {
+        HttpMethod? capturedMethod = null;
+        string? capturedPath = null;
+        string? capturedMediaType = null;
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            capturedMethod = request.Method;
+            capturedPath = request.RequestUri!.PathAndQuery;
+            capturedMediaType = request.Content?.Headers.ContentType?.MediaType;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"type":"Feature","id":"building-1","properties":{"replaced":true}}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            });
+        });
+
+        using var client = CreateClient(handler);
+        using var result = await client.ReplaceOgcItemAsync(new OgcReplaceItemRequest
+        {
+            CollectionId = "buildings",
+            FeatureId = "building-1",
+            Feature = JsonSerializer.SerializeToElement(new OgcFeature
+            {
+                Id = JsonSerializer.SerializeToElement("building-1"),
+                Properties = new Dictionary<string, JsonElement>
+                {
+                    ["name"] = JsonSerializer.SerializeToElement("HQ Replaced"),
+                },
+            }),
+        });
+
+        Assert.Equal(HttpMethod.Put, capturedMethod);
+        Assert.Equal("/ogc/features/collections/buildings/items/building-1?f=json", capturedPath);
+        Assert.Equal("application/geo+json", capturedMediaType);
+        Assert.True(result.RootElement.GetProperty("properties").GetProperty("replaced").GetBoolean());
+    }
+
+    [Fact]
+    public async Task GetOgcItemsAsync_ForwardsQueryParametersThroughSdkClientAndPreservesEnvelopeMetadata()
+    {
+        string? capturedPathAndQuery = null;
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            capturedPathAndQuery = request.RequestUri!.PathAndQuery;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"type":"FeatureCollection","features":[],"numberMatched":12,"numberReturned":0,"timeStamp":"2026-12-06T00:00:00Z"}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            });
+        });
+
+        using var client = CreateClient(handler);
+        using var result = await client.GetOgcItemsAsync(new OgcItemsRequest
+        {
+            CollectionId = "buildings",
+            Limit = 25,
+            Offset = 5,
+            PropertyNames = ["name", "status"],
+            CqlFilter = "status = 'open'",
+        });
+
+        Assert.NotNull(capturedPathAndQuery);
+        Assert.StartsWith("/ogc/features/collections/buildings/items?", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Contains("f=json", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Contains("limit=25", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Contains("offset=5", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Contains("properties=name%2Cstatus", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Contains("filter=status%20%3D%20%27open%27", capturedPathAndQuery, StringComparison.Ordinal);
+        Assert.Equal(12, result.RootElement.GetProperty("numberMatched").GetInt32());
+        Assert.Equal("2026-12-06T00:00:00Z", result.RootElement.GetProperty("timeStamp").GetString());
+    }
+
+    [Fact]
+    public async Task ListAttachmentsAsync_ReusesStreamingClientsAcrossPrimaryAndFallbackCalls()
+    {
+        var seenPaths = new List<string>();
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            seenPaths.Add(path);
+            if (path.EndsWith("/42/attachments", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
+                {
+                    Content = new StringContent("""{"error":{"code":404,"message":"not found"}}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"attachmentGroups":[{"parentObjectId":42,"attachmentInfos":[{"id":7,"name":"photo.jpg","contentType":"image/jpeg","size":1024}]}]}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            });
+        });
+
+        using var client = CreateClient(handler, new HonuaMobileClientOptions
+        {
+            BaseUri = new Uri("https://api.honua.test/api/"),
+            PreferGrpcForFeatureQueries = false,
+            AllowGeoServicesQueryCompatibility = true,
+        });
+
+        var request = new FeatureAttachmentListRequest
+        {
+            Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+            ObjectId = 42,
+        };
+
+        var first = await client.ListAttachmentsAsync(request);
+        var second = await client.ListAttachmentsAsync(request);
+
+        Assert.Equal(7, Assert.Single(first).AttachmentId);
+        Assert.Equal(7, Assert.Single(second).AttachmentId);
+        Assert.Equal(4, seenPaths.Count);
+        Assert.Equal("/rest/services/assets/FeatureServer/0/queryAttachments", seenPaths[1]);
+        Assert.Equal("/rest/services/assets/FeatureServer/0/queryAttachments", seenPaths[3]);
+    }
+
+    [Fact]
     public async Task PatchOgcItemAsync_SendsMergePatchAndPreservesRawAcknowledgement()
     {
         const string patch = """{"properties":{"name":"HQ","obsolete":null}}""";

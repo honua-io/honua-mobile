@@ -3,7 +3,6 @@
 
 using System.Net;
 using Honua.Sdk.Abstractions.Features;
-using Honua.Sdk.GeoServices.FeatureServer;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
 
@@ -42,19 +41,14 @@ public sealed partial class HonuaMobileClient
             try
             {
                 using var deadline = CreateStreamingRequestDeadline(ct);
-                var featureClient = new HonuaFeatureServerClient(_streamingSdkHttp);
-                return await featureClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
+                return await _streamingFeatureServerClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
             catch (HonuaFeatureServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
                 ct.ThrowIfCancellationRequested();
                 // The legacy layer query is rooted at the server origin even when the per-feature URL has a prefix.
                 using var deadline = CreateStreamingRequestDeadline(ct);
-                var layerClient = new HonuaFeatureServerClient(_streamingSdkHttp, new HonuaFeatureServerClientOptions
-                {
-                    RootAddress = new Uri(_baseUri, "/"),
-                });
-                return await layerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
+                return await _streamingRootFeatureServerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
             }
         }
         catch (HonuaFeatureServerException ex)

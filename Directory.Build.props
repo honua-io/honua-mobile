@@ -21,7 +21,7 @@
       release. Provenance is recorded in tests/conformance/UPSTREAM.md. Bump this
       pin (and UPSTREAM.md) in lockstep when adopting a newer fixture release.
     -->
-    <HonuaConformanceFixturesVersion>0.1.0-alpha.1</HonuaConformanceFixturesVersion>
+    <HonuaConformanceFixturesVersion>1.6.0</HonuaConformanceFixturesVersion>
     <HonuaConformanceFixturesRepository>honua-io/geospatial-grpc</HonuaConformanceFixturesRepository>
   </PropertyGroup>
 

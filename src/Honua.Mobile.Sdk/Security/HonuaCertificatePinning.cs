@@ -12,8 +12,10 @@ namespace Honua.Mobile.Sdk.Security;
 /// </summary>
 /// <remarks>
 /// Pinning is strictly <b>additive</b> to platform TLS chain validation: a certificate with any
-/// <see cref="SslPolicyErrors"/> is always rejected. When one or more pins are configured, the leaf
-/// certificate's SubjectPublicKeyInfo SHA-256 Base64 digest must also match a configured pin
+/// <see cref="SslPolicyErrors"/> is always rejected. When one or more pins are configured and
+/// platform chain validation succeeds, at least one certificate in the validated
+/// <see cref="X509Chain"/> (leaf, intermediate CA, or root CA) — or the leaf certificate when no
+/// chain is supplied — must match a configured SubjectPublicKeyInfo SHA-256 Base64 digest
 /// (RFC 7469 format, with or without a leading <c>sha256/</c> prefix). When no pins are configured,
 /// normal platform validation applies so self-hosted deployments are never broken unexpectedly.
 /// </remarks>
@@ -31,7 +33,7 @@ public static class HonuaCertificatePinning
     /// Computes the Base64-encoded SHA-256 digest of <paramref name="certificate"/>'s
     /// SubjectPublicKeyInfo (RFC 7469 SPKI pin form, without the <c>sha256/</c> prefix).
     /// </summary>
-    /// <param name="certificate">The leaf certificate to pin.</param>
+    /// <param name="certificate">The certificate to compute the SPKI pin for.</param>
     /// <returns>The Base64-encoded SPKI SHA-256 pin.</returns>
     public static string ComputeSpkiPin(X509Certificate2 certificate)
     {
@@ -48,6 +50,26 @@ public static class HonuaCertificatePinning
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins (empty disables pinning).</param>
     /// <returns><see langword="true"/> when the certificate is trusted; otherwise <see langword="false"/>.</returns>
     public static bool IsTrusted(X509Certificate2? leaf, SslPolicyErrors errors, IReadOnlyCollection<string> pins)
+        => IsTrusted(leaf, chain: null, errors, pins);
+
+    /// <summary>
+    /// Evaluates whether a presented server certificate and its validated chain are trusted under
+    /// the configured pin set.
+    /// </summary>
+    /// <param name="leaf">The presented leaf certificate (<see langword="null"/> fails closed when pinning is active).</param>
+    /// <param name="chain">
+    /// The platform-validated <see cref="X509Chain"/>. When supplied, any certificate in
+    /// <see cref="X509Chain.ChainElements"/> (leaf, intermediate CA, or root CA) may satisfy a configured pin
+    /// once the chain is verified to be non-empty and anchored on <paramref name="leaf"/>.
+    /// </param>
+    /// <param name="errors">TLS policy errors reported by the platform validator.</param>
+    /// <param name="pins">Configured Base64 SPKI SHA-256 pins (empty disables pinning).</param>
+    /// <returns><see langword="true"/> when the certificate chain is trusted; otherwise <see langword="false"/>.</returns>
+    public static bool IsTrusted(
+        X509Certificate2? leaf,
+        X509Chain? chain,
+        SslPolicyErrors errors,
+        IReadOnlyCollection<string> pins)
     {
         ArgumentNullException.ThrowIfNull(pins);
 
@@ -67,18 +89,8 @@ public static class HonuaCertificatePinning
             return false;
         }
 
-        var presented = ComputeSpkiPin(leaf);
-        foreach (var pin in pins)
-        {
-            var normalized = NormalizePin(pin);
-            if (!string.IsNullOrEmpty(normalized) &&
-                string.Equals(normalized, presented, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        var normalizedPins = NormalizeValidPins(pins);
+        return IsTrustedNormalized(leaf, chain, errors, normalizedPins);
     }
 
     /// <summary>
@@ -88,6 +100,7 @@ public static class HonuaCertificatePinning
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
     /// <returns>A validation callback, or <see langword="null"/> when pinning is disabled.</returns>
+    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
     public static Func<HttpRequestMessage, X509Certificate2?, X509Chain?, SslPolicyErrors, bool>?
         CreateValidationCallback(IReadOnlyCollection<string> pins)
     {
@@ -97,8 +110,8 @@ public static class HonuaCertificatePinning
             return null;
         }
 
-        var normalizedPins = NormalizePins(pins);
-        return (_, certificate, _, errors) => IsTrustedNormalized(certificate, errors, normalizedPins);
+        var normalizedPins = NormalizeAndValidatePins(pins);
+        return (_, certificate, chain, errors) => IsTrustedNormalized(certificate, chain, errors, normalizedPins);
     }
 
     /// <summary>
@@ -115,6 +128,7 @@ public static class HonuaCertificatePinning
     /// be determined is always pinned (fail closed).
     /// </param>
     /// <returns>A validation callback, or <see langword="null"/> when pinning is disabled.</returns>
+    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
     public static RemoteCertificateValidationCallback? CreateRemoteCertificateValidationCallback(
         IReadOnlyCollection<string> pins,
         IReadOnlyCollection<string>? pinnedHosts = null)
@@ -125,18 +139,18 @@ public static class HonuaCertificatePinning
             return null;
         }
 
-        var normalizedPins = NormalizePins(pins);
+        var normalizedPins = NormalizeAndValidatePins(pins);
         var normalizedHosts = NormalizeHosts(pinnedHosts);
-        return (sender, certificate, _, errors) =>
+        return (sender, certificate, chain, errors) =>
         {
             var targetHost = (sender as SslStream)?.TargetHostName;
             if (certificate is null or X509Certificate2)
             {
-                return IsTrustedForHost(targetHost, certificate as X509Certificate2, errors, normalizedPins, normalizedHosts);
+                return IsTrustedForHost(targetHost, certificate as X509Certificate2, chain, errors, normalizedPins, normalizedHosts);
             }
 
             using var converted = new X509Certificate2(certificate);
-            return IsTrustedForHost(targetHost, converted, errors, normalizedPins, normalizedHosts);
+            return IsTrustedForHost(targetHost, converted, chain, errors, normalizedPins, normalizedHosts);
         };
     }
 
@@ -146,12 +160,13 @@ public static class HonuaCertificatePinning
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
     /// <returns>A configured <see cref="HttpClientHandler"/>.</returns>
+    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
     public static HttpClientHandler CreatePinnedHttpClientHandler(IReadOnlyCollection<string> pins)
     {
         ArgumentNullException.ThrowIfNull(pins);
 
-        var handler = new HttpClientHandler();
         var callback = CreateValidationCallback(pins);
+        var handler = new HttpClientHandler();
         if (callback is not null)
         {
             handler.ServerCertificateCustomValidationCallback = callback;
@@ -173,6 +188,7 @@ public static class HonuaCertificatePinning
     /// Optional lifetime for pooled connections. Defaults to <see cref="DefaultPooledConnectionLifetime"/>.
     /// </param>
     /// <returns>A configured <see cref="SocketsHttpHandler"/>.</returns>
+    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
     public static SocketsHttpHandler CreatePinnedSocketsHttpHandler(
         IReadOnlyCollection<string> pins,
         IReadOnlyCollection<string>? pinnedHosts = null,
@@ -180,12 +196,12 @@ public static class HonuaCertificatePinning
     {
         ArgumentNullException.ThrowIfNull(pins);
 
+        var callback = CreateRemoteCertificateValidationCallback(pins, pinnedHosts);
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = pooledConnectionLifetime ?? DefaultPooledConnectionLifetime,
         };
 
-        var callback = CreateRemoteCertificateValidationCallback(pins, pinnedHosts);
         if (callback is not null)
         {
             handler.SslOptions.RemoteCertificateValidationCallback = callback;
@@ -199,6 +215,21 @@ public static class HonuaCertificatePinning
         X509Certificate2? leaf,
         SslPolicyErrors errors,
         string[] normalizedPins,
+        HashSet<string>? normalizedPinnedHosts)
+        => IsTrustedForHost(
+            targetHost,
+            leaf,
+            chain: null,
+            errors,
+            new HashSet<string>(normalizedPins, StringComparer.Ordinal),
+            normalizedPinnedHosts);
+
+    internal static bool IsTrustedForHost(
+        string? targetHost,
+        X509Certificate2? leaf,
+        X509Chain? chain,
+        SslPolicyErrors errors,
+        HashSet<string> normalizedPins,
         HashSet<string>? normalizedPinnedHosts)
     {
         // Pinning is additive: platform chain/name errors always reject, for every host.
@@ -216,7 +247,7 @@ public static class HonuaCertificatePinning
             return true;
         }
 
-        return IsTrustedNormalized(leaf, errors, normalizedPins);
+        return IsTrustedNormalized(leaf, chain, errors, normalizedPins);
     }
 
     internal static HashSet<string>? NormalizeHosts(IReadOnlyCollection<string>? hosts)
@@ -257,51 +288,87 @@ public static class HonuaCertificatePinning
 
     private static bool IsTrustedNormalized(
         X509Certificate2? leaf,
+        X509Chain? chain,
         SslPolicyErrors errors,
-        string[] normalizedPins)
+        HashSet<string> normalizedPins)
     {
         if (errors != SslPolicyErrors.None)
         {
             return false;
         }
 
-        if (leaf is null || normalizedPins.Length == 0)
+        if (leaf is null || normalizedPins.Count == 0)
         {
             return false;
         }
 
-        var presented = ComputeSpkiPin(leaf);
-        foreach (var pin in normalizedPins)
+        if (chain is not null)
         {
-            if (string.Equals(pin, presented, StringComparison.Ordinal))
+            // An explicitly provided chain must be populated and anchored on the presented leaf certificate.
+            if (chain.ChainElements.Count == 0)
             {
-                return true;
+                return false;
             }
+
+            var chainLeaf = chain.ChainElements[0].Certificate;
+            if (chainLeaf is null || !chainLeaf.RawDataMemory.Span.SequenceEqual(leaf.RawDataMemory.Span))
+            {
+                return false;
+            }
+
+            foreach (X509ChainElement element in chain.ChainElements)
+            {
+                var elementCert = element.Certificate;
+                if (elementCert is not null && normalizedPins.Contains(ComputeSpkiPin(elementCert)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
-        return false;
+        return normalizedPins.Contains(ComputeSpkiPin(leaf));
     }
 
-    private static string[] NormalizePins(IReadOnlyCollection<string> pins)
+    internal static HashSet<string> NormalizeAndValidatePins(IReadOnlyCollection<string> pins)
     {
-        var list = new List<string>(pins.Count);
+        var set = new HashSet<string>(pins.Count, StringComparer.Ordinal);
         foreach (var pin in pins)
         {
-            var normalized = NormalizePin(pin);
-            if (!string.IsNullOrEmpty(normalized))
+            if (!TryNormalizePin(pin, out var normalized))
             {
-                list.Add(normalized);
+                throw new ArgumentException(
+                    "Certificate pin must be a valid Base64-encoded SHA-256 SPKI digest (optionally prefixed with 'sha256/').",
+                    nameof(pins));
+            }
+
+            set.Add(normalized);
+        }
+
+        return set;
+    }
+
+    private static HashSet<string> NormalizeValidPins(IReadOnlyCollection<string> pins)
+    {
+        var set = new HashSet<string>(pins.Count, StringComparer.Ordinal);
+        foreach (var pin in pins)
+        {
+            if (TryNormalizePin(pin, out var normalized))
+            {
+                set.Add(normalized);
             }
         }
 
-        return list.ToArray();
+        return set;
     }
 
-    private static string? NormalizePin(string? pin)
+    private static bool TryNormalizePin(string? pin, out string normalizedPin)
     {
+        normalizedPin = string.Empty;
         if (string.IsNullOrWhiteSpace(pin))
         {
-            return null;
+            return false;
         }
 
         var trimmed = pin.Trim();
@@ -310,6 +377,25 @@ public static class HonuaCertificatePinning
             trimmed = trimmed[Sha256Prefix.Length..].Trim();
         }
 
-        return trimmed;
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        Span<byte> decoded = stackalloc byte[SHA256.HashSizeInBytes];
+        if (!Convert.TryFromBase64String(trimmed, decoded, out var bytesWritten) ||
+            bytesWritten != SHA256.HashSizeInBytes)
+        {
+            return false;
+        }
+
+        var canonical = Convert.ToBase64String(decoded);
+        if (!string.Equals(trimmed, canonical, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        normalizedPin = canonical;
+        return true;
     }
 }

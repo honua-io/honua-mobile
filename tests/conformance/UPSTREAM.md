@@ -21,15 +21,15 @@ downstream helper published by `geospatial-grpc#19`). This is the same
 
 | Field | Value |
 | --- | --- |
-| Fixture version | `0.1.0-alpha.1` |
+| Fixture version | `1.6.0` |
 | Pinned in | `Directory.Build.props` → `<HonuaConformanceFixturesVersion>` |
 | Upstream repo | `honua-io/geospatial-grpc` |
-| GitHub Release / tag | `v0.1.0-alpha.1` |
-| Release commit | `216a00193c36822aa980d2b371f7d9eef06a176b` |
-| Release published | `2026-05-30T22:00:50Z` |
-| Tarball asset | `conformance-fixtures-0.1.0-alpha.1.tar.gz` |
-| Tarball SHA-256 | `e43deb8831dc8e4dc570b5b339ecb7619240b8bdaa439704cdf7f44bb0826a17` |
-| Schema mapping | fixture version maps **1:1** to the `geospatial.v1` schema at tag `v0.1.0-alpha.1` (enforced upstream by `conformance/check-version.sh` == `Geospatial.Grpc.csproj <Version>`) |
+| GitHub Release / tag | `v1.6.0` |
+| Release commit | `aae439e8a6547aef6ce0308db4c4dafdc9254094` |
+| Release published | `2026-11-30T00:39:44Z` |
+| Tarball asset | `conformance-fixtures-1.6.0.tar.gz` |
+| Tarball SHA-256 | `122425a4e5943cb2285e4d784491a3d53bd1fa2b5dbd301b1625c60cebf4c8ac` |
+| Schema mapping | fixture version maps **1:1** to the `geospatial.v1` schema at tag `v1.6.0` (enforced upstream by `conformance/check-version.sh` == `Geospatial.Grpc.csproj <Version>`) |
 
 The fixture version is a **pin, not "latest"**, so the live suite is
 deterministic and a fixture set unambiguously corresponds to one
