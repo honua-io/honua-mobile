@@ -399,7 +399,7 @@ public sealed class ScenePackageDownloaderTests : IDisposable
         var payload = new byte[1_024 * 1_024];
         Random.Shared.NextBytes(payload);
         var manifest = CreateManifest(
-            CreateAsset("scene-tiles", HonuaScenePackageAssetTypes.ThreeDimensionalTileset, "tilesets/chunked.bin", payload));
+            CreateAsset("scene-metadata", HonuaScenePackageAssetTypes.SceneMetadata, "metadata/chunked.bin", payload));
         var store = CreateStore();
         using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
         {

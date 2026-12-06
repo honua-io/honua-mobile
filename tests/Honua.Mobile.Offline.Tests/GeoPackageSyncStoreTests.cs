@@ -1404,8 +1404,7 @@ WHERE operation_id = $operation_id;
     [Fact]
     public async Task DeleteFeaturesAsync_MoreThan500Features_DeletesInChunksAcrossTablesAndRtree()
     {
-        var dbPath = Path.Combine(_tempDir, "chunked-delete.gpkg");
-        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = dbPath });
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
         await store.InitializeAsync();
 
         var features = new List<string>(650);
@@ -1413,7 +1412,7 @@ WHERE operation_id = $operation_id;
         {
             var lon = -158.0 + (i * 0.001);
             var lat = 21.3 + (i * 0.001);
-            features.Add($$"""{"attributes":{"OBJECTID":{{i}},"name":"item-{{i}}"},"geometry":{"x":{{lon.ToString(System.Globalization.CultureInfo.InvariantCulture)}},"y":{{lat.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}}""");
+            features.Add($"{{\"attributes\":{{\"OBJECTID\":{i},\"name\":\"item-{i}\"}},\"geometry\":{{\"x\":{lon.ToString(CultureInfo.InvariantCulture)},\"y\":{lat.ToString(CultureInfo.InvariantCulture)}}}}}");
         }
 
         await store.UpsertFeaturesAsync("chunk_layer", features);
@@ -1429,7 +1428,7 @@ WHERE operation_id = $operation_id;
         var bboxMatches = await store.GetFeaturesAsync("chunk_layer", new BoundingBox(-159.0, 20.0, -150.0, 30.0));
         Assert.Equal(50, bboxMatches.Count);
 
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString());
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _databasePath }.ToString());
         await connection.OpenAsync();
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = $"SELECT COUNT(*) FROM \"{NativeReplicaFeatureStore.GetOgcFeatureTableName("chunk_layer")}\";";
@@ -1439,11 +1438,10 @@ WHERE operation_id = $operation_id;
     [Fact]
     public async Task StreamFeaturesAsync_AndGetFeaturesPageAsync_StreamAndPageNonExpiredFeaturesInOrder()
     {
-        var dbPath = Path.Combine(_tempDir, "stream-page.gpkg");
         var time = new MutableTimeProvider(new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero));
         await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
-            DatabasePath = dbPath,
+            DatabasePath = _databasePath,
             DefaultFeatureCacheTtl = TimeSpan.FromMinutes(10),
             TimeProvider = time,
         });
@@ -1453,7 +1451,7 @@ WHERE operation_id = $operation_id;
         time.Advance(TimeSpan.FromMinutes(11));
 
         var fresh = Enumerable.Range(2, 7)
-            .Select(i => $$"""{"attributes":{"OBJECTID":{{i}},"name":"f-{{i}}"},"geometry":{"x":-157.8,"y":21.3}}""")
+            .Select(i => $"{{\"attributes\":{{\"OBJECTID\":{i},\"name\":\"f-{i}\"}},\"geometry\":{{\"x\":-157.8,\"y\":21.3}}}}")
             .ToArray();
         await store.UpsertFeaturesAsync("paged_layer", fresh);
 
@@ -1485,25 +1483,24 @@ WHERE operation_id = $operation_id;
     [Fact]
     public async Task EvictExpiredFeaturesAsync_MoreThan500ExpiredFeatures_EvictsInChunks()
     {
-        var dbPath = Path.Combine(_tempDir, "chunked-evict.gpkg");
         var time = new MutableTimeProvider(new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero));
         await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
-            DatabasePath = dbPath,
+            DatabasePath = _databasePath,
             DefaultFeatureCacheTtl = TimeSpan.FromMinutes(5),
             TimeProvider = time,
         });
         await store.InitializeAsync();
 
         var expiredBatch = Enumerable.Range(1, 550)
-            .Select(i => $$"""{"attributes":{"OBJECTID":{{i}},"status":"old"},"geometry":{"x":-157.8,"y":21.3}}""")
+            .Select(i => $"{{\"attributes\":{{\"OBJECTID\":{i},\"status\":\"old\"}},\"geometry\":{{\"x\":-157.8,\"y\":21.3}}}}")
             .ToArray();
         await store.UpsertFeaturesAsync("evict_layer", expiredBatch);
 
         time.Advance(TimeSpan.FromMinutes(6));
 
         var liveBatch = Enumerable.Range(551, 5)
-            .Select(i => $$"""{"attributes":{"OBJECTID":{{i}},"status":"live"},"geometry":{"x":-157.8,"y":21.3}}""")
+            .Select(i => $"{{\"attributes\":{{\"OBJECTID\":{i},\"status\":\"live\"}},\"geometry\":{{\"x\":-157.8,\"y\":21.3}}}}")
             .ToArray();
         await store.UpsertFeaturesAsync("evict_layer", liveBatch);
 
@@ -1513,7 +1510,7 @@ WHERE operation_id = $operation_id;
         var remaining = await store.GetFeaturesAsync("evict_layer");
         Assert.Equal(5, remaining.Count);
 
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString());
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _databasePath }.ToString());
         await connection.OpenAsync();
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = $"SELECT COUNT(*) FROM \"{NativeReplicaFeatureStore.GetOgcFeatureTableName("evict_layer")}\";";
