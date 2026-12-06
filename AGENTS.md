@@ -7,8 +7,8 @@ mobile GIS runtime** for .NET MAUI and [Honua Server](https://github.com/honua-i
 built to power field collection, inspection, routing, offline viewers, 3D/AR,
 and third-party MAUI applications. It is designed to compose directly with
 `Honua.Sdk.*` packages and is proved in production by vertical apps such as
-`honua-field-app`. It also ships `@honua-io/embed`, a framework-agnostic web
-component package for embedding maps/scenes.
+`honua-field-app`. Its MAUI map control renders MapLibre in a platform WebView
+from the host page in `src/Honua.Mobile.MapHost`.
 
 This repo owns **reusable mobile runtime behavior** and display/app integration:
 encrypted offline stores, mobile endpoint security and SPKI certificate pinning,
@@ -26,8 +26,8 @@ ownership boundary.
   Android SDK; iOS targets need macOS + Xcode.
 - **Honua .NET SDK** (`Honua.Sdk.*`) uses the version pinned in
   `Directory.Build.props` and restores from nuget.org.
-- **TypeScript / Vite / Vitest** — `src/Honua.Embed` (`@honua-io/embed`), with
-  Cesium, MapLibre, deck.gl; React/Vue/Angular wrappers.
+- **TypeScript / Vite / Vitest** — `src/Honua.Mobile.MapHost`, the private
+  MapLibre + PMTiles WebView host bundled into `Honua.Mobile.Maui.Maps`.
 - gRPC + Protobuf for transport; GeoPackage/SQLite for offline storage.
 
 ## Setup
@@ -38,7 +38,7 @@ Consumers of legacy private Mobile package IDs need read access to the
 
 ## Commands
 
-Full local validation baseline (restore, build, test, smoke, format, embed
+Full local validation baseline (restore, build, test, smoke, format, map host
 build/tests). The solution includes the platform smoke app. Install the
 matching MAUI workloads and platform SDKs for your host before running it:
 
@@ -63,13 +63,13 @@ dotnet format src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj --verify-no-changes
 # (also Offline and equivalent for Maui)
 ```
 
-Embed web component package (`src/Honua.Embed`):
+Map WebView host (`src/Honua.Mobile.MapHost`):
 
 ```bash
-npm ci    --prefix src/Honua.Embed
-npm run build     --prefix src/Honua.Embed
-npm test          --prefix src/Honua.Embed   # vitest run
-npm run typecheck --prefix src/Honua.Embed
+npm ci            --prefix src/Honua.Mobile.MapHost
+npm run build     --prefix src/Honua.Mobile.MapHost
+npm test          --prefix src/Honua.Mobile.MapHost   # vitest run
+npm run typecheck --prefix src/Honua.Mobile.MapHost
 ```
 
 Opt-in test env vars: set `HONUA_MOBILE_LIVE_SERVER_TESTS=1` for live-server
@@ -111,7 +111,8 @@ src/
   Honua.Mobile.Offline/        Composable encrypted SQLite stores, GeoPackageSyncStore facade, SDK sync adapters, tile/map-area/scene stores
   Honua.Mobile.Offline.Tasks/  Opt-in offline assigned-work & durable asset-request replay adapter
   Honua.Mobile.Maui/           MAUI DI registration, native display, location/geofencing, exception reporting
-  Honua.Embed/                 @honua-io/embed web component package (TS/Vite); tests in tests/
+  Honua.Mobile.Maui.Maps/      MAUI map control and native WebView handlers
+  Honua.Mobile.MapHost/        MapLibre WebView host page (TS/Vite); tests in tests/
 apps/
   Honua.Mobile.App/            Reference MAUI application
 tests/                         Sdk / Offline / Offline.Tasks / Maui / ServerIntegration /
@@ -135,7 +136,7 @@ geocoding, and other server APIs compose directly from `Honua.Sdk.*` using
   - **Belongs here:** MAUI registration/DI glue, app lifecycle, native storage
     (GeoPackage/SQLite placement & lifecycle), background sync scheduling,
     reachability, permissions, camera/GPS/sensors, reusable native map and
-    capture integrations, the `@honua/embed` viewer package, and adapters
+    capture integrations, the map WebView host, and adapters
     that translate SDK contracts into mobile runtime behavior.
   - **Honua Field** owns the product’s capture screens, draft and outbox
     presentation, conflict choices, and phone/tablet layouts.

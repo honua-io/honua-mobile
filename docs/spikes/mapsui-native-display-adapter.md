@@ -102,7 +102,7 @@ CRS instead of warping tiles client-side.
 
 Web display remains MapLibre GL JS and deck.gl first. The browser adapter uses
 the same SDK source descriptors and feature query pages, then translates them to
-GeoJSON or binary deck.gl attributes inside `@honua/embed`.
+GeoJSON or binary deck.gl attributes inside the JavaScript SDK.
 
 Native .NET display should follow the same contract flow:
 

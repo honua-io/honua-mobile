@@ -1,3 +1,5 @@
+> This repository no longer ships the `<honua-scene>` web component this page refers to. Scene metadata discovery and offline scene package storage remain. See [field runtime scope](field-runtime-scope.md).
+
 # Offline 3D Scene Packages
 
 This policy defines how Honua mobile clients should package, cache, validate,

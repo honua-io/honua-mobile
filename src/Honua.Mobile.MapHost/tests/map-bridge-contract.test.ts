@@ -12,8 +12,8 @@ const csharpContractsPath = resolve(
   repoRoot,
   'src/Honua.Mobile.Maui.Maps/Contracts/HonuaMapContracts.cs',
 );
-const tsContractPath = resolve(repoRoot, 'src/Honua.Embed/src/map-bridge-contract.ts');
-const tsBridgePath = resolve(repoRoot, 'src/Honua.Embed/src/map-host-bridge.ts');
+const tsContractPath = resolve(repoRoot, 'src/Honua.Mobile.MapHost/src/map-bridge-contract.ts');
+const tsBridgePath = resolve(repoRoot, 'src/Honua.Mobile.MapHost/src/map-host-bridge.ts');
 
 function toCamelCase(name: string): string {
   return name.charAt(0).toLowerCase() + name.slice(1);

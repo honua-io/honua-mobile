@@ -97,10 +97,10 @@ jobs:
         run: dotnet build apps/Honua.Mobile.App/Honua.Mobile.App.csproj -f net11.0-android -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=True
 
       - name: Build the offline 2D map host
-        working-directory: src/Honua.Embed
+        working-directory: src/Honua.Mobile.MapHost
         run: |
           npm ci
-          npm run build:map-host
+          npm run build
           node ./node_modules/@playwright/test/cli.js install chromium
 
       - name: Verify all five NuGet target selections and render the installed host

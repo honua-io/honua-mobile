@@ -13,7 +13,6 @@
 Last reviewed December 1, 2026.
 
 This roadmap tracks Mobile’s work under [#1](https://github.com/honua-io/honua-mobile/issues/1).
-Embeddable map packaging closed in [#10](https://github.com/honua-io/honua-mobile/issues/10).
 The release and acceptance work below spans Mobile, Field, the shared .NET SDK and infrastructure.
 
 | Priority | Next action | Acceptance |
@@ -34,8 +33,6 @@ All five Mobile 0.1.0-alpha.3 packages are public. Field’s opt-in Android buil
 | 3D, scene, and AR dependency order | [Mobile 3D and AR Dependency Matrix](mobile-3d-ar-dependency-matrix.md) |
 | Offline 3D package policy | [Offline 3D Scene Packages](offline-3d-scene-packages.md) |
 | Protected scene auth handoff | [Protected 3D Scene Auth](protected-3d-scene-auth.md) |
-| Web scene rendering surface | [3D Scene Embed](3d-scene-embed.md) |
-| Web map embedding surface | [Embeddable Map](embeddable-map.md) |
 
 ## Status Vocabulary
 
@@ -45,7 +42,7 @@ capabilities:
 | Status | Meaning | Source of truth |
 |--------|---------|-----------------|
 | Implemented | Source exists in this repository and belongs in mobile. | [Feature Map](../features/README.md) plus `src/`, `apps/`, `examples/`, and `templates/`. |
-| Validated | Automated tests or CI jobs exercise the behavior. | [Validation Strategy](validation-strategy.md), `tests/`, `src/Honua.Embed/tests/`, and CI job status. |
+| Validated | Automated tests or CI jobs exercise the behavior. | [Validation Strategy](validation-strategy.md), `tests/`, `src/Honua.Mobile.MapHost/tests/`, and CI job status. |
 | Backlog | Product parity need is identified but not fully implemented or validated. | The backlog index below and linked GitHub issues. |
 | Cross-repo dependency | Required contracts or server behavior belong outside this repo. | Linked `honua-sdk-dotnet` or `honua-server` issues and dependency docs. |
 
@@ -56,7 +53,7 @@ capabilities:
 | Phase 0 foundation | Complete; its planning documents were retired in favour of the Feature Map and Validation Strategy. | Keeps #1 anchored to parity, innovation, and test gates instead of reopening broad discovery. |
 | SDK contract alignment | Baseline documented and partially migrated to published `Honua.Sdk.*` packages. | New portable contracts should land in `honua-sdk-dotnet`; mobile should stay limited to adapters, DI, native storage, renderer integration, and lifecycle behavior. |
 | Offline mobile runtime | Mobile-owned runtime behavior is established around GeoPackage/SQLite, queueing, file placement, app lifecycle, local package intake, assignment packets, lifecycle transitions, and export evidence. | Remaining work should extend the runtime through SDK contracts instead of adding provider-neutral clients here. The staging origin and fixture for #92 are tracked in [IaC #30](https://github.com/honua-io/honua-iac/issues/30). |
-| Display and embed | The web adapter, native .NET evaluation and embeddable map packaging have closed. | The planned move of the browser package to the JavaScript SDK is tracked for 2027.1 in [#425](https://github.com/honua-io/honua-mobile/issues/425). |
+| Display | The MAUI map renders MapLibre in a platform WebView; the browser embed package was removed. | Browser map components belong to the JavaScript SDK. |
 | 3D, offline scene, and AR/VR | Scene, browser offline cache, and anchoring decision slices are closed; first AR/3D workflow GA validation remains #225. | #225 should attach ARCore/ARKit adapter and physical-device evidence before GA closure. |
 | Field location behavior | Geofencing acquisition/background location is closed as a mobile-owned runtime slice. | Future geofence work should continue consuming SDK contracts while mobile owns permissions, sensors, background behavior, and battery policy. |
 | Plugins | Mobile/web host runtime scope is closed; non-UI manifests and permission contracts remain shared SDK/server concerns. | Server plugin APIs remain tracked in honua-io/honua-server#347 and should not be redefined in mobile. |
@@ -126,13 +123,13 @@ contract/acceptance tests.
 
 | Issue | Role in #1 | Closure criteria | Dependencies and source docs | Disposition |
 |-------|------------|------------------|------------------------------|-------------|
-| #10 Embeddable map component | Beta product/API packaging for a white-label `<honua-map>` integration surface. | Drop-in component exposes theming, camera/options, events, auth/cache boundaries, and a working sample over the approved display adapter. | Depends on #50 for web display architecture; see [Embeddable Map](embeddable-map.md). | Closed. The packaged component uses the #50 web adapter. |
+| #10 Embeddable map component | Beta product/API packaging for a white-label `<honua-map>` integration surface. | Drop-in component exposes theming, camera/options, events, auth/cache boundaries, and a working sample over the approved display adapter. | Depends on #50 for web display architecture. | Closed. The browser package was later removed; browser map components belong to the JavaScript SDK. |
 | #12 3D / Scene services | GA umbrella for 3D visualization, terrain, building layers, CesiumJS, and related scene service capability. | Close only after server 3D serving/registry/terrain/elevation/generation/I3S decisions and client SDK/render/offline hooks are complete or explicitly split into follow-up epics. | Depends on honua-io/honua-server#837 through #844, SDK scene contracts, #42, #38, and #23; see [Mobile 3D and AR Dependency Matrix](mobile-3d-ar-dependency-matrix.md). | Closed. Remaining AR/3D GA evidence is tracked by #225. |
 | #16 Plugin client SDK | GA host/runtime plugin framework for mobile and web. | Hosts can load/register approved plugins, surface UI extension points, enforce sandbox/signing/permission rules, and consume shared non-UI manifests from SDK/server contracts. | Consumes SDK-owned plugin manifests from `Honua.Sdk.Abstractions`; server plugin API dependency remains honua-io/honua-server#347. See [Mobile Contract Harmonization](mobile-contract-harmonization.md). | Closed for mobile/web host runtime scope; server plugin behavior remains outside this repo. |
 | #23 AR/VR field workflow enablement | GA field overlay workflow over scene, device pose, camera, and field context. | Native or WebXR prototype uses the selected #38 anchoring strategy, documents platform support and calibration limits, and has sample/test coverage for the first field workflow. | Depends on #38, #12 scene foundations, protected scene auth, and offline scene policy where disconnected AR is in scope. | Closed as enablement. GA physical-device evidence remains #225. |
 | #38 Native scene anchoring spike | Decision spike for ARKit, ARCore, WebXR, and MAUI anchoring strategy. | Device capability requirements, anchoring comparison, accuracy/calibration risks, and first prototype target are documented and accepted. | Feeds #23; see [Mobile 3D and AR Dependency Matrix](mobile-3d-ar-dependency-matrix.md). | Closed decision slice. |
-| #42 Browser offline 3D scene cache adapter | Browser/WebView package-local asset resolution for `<honua-scene>`. | Adapter strategy is selected, package-local URLs resolve 3D Tiles/terrain/textures/metadata, stale/expired/revoked states match policy, and browser/WebView tests or fixtures cover cache behavior. | Depends on #36, #40, and #41; see [Offline 3D Scene Packages](offline-3d-scene-packages.md). | Closed browser/WebView offline scene slice. |
-| #50 Web display adapter | P1 web display adapter using MapLibre GL JS and deck.gl over SDK feature data. | `FeatureQueryResult` pages or streams render through the adapter with base map, camera, picking/highlighting, overlays, and DOM/test coverage. | Feeds #10 and informs display scope in [Mobile Contract Harmonization](mobile-contract-harmonization.md). | Closed. The packaged component shipped in #10. |
+| #42 Browser offline 3D scene cache adapter | Browser/WebView package-local asset resolution for `<honua-scene>`. | Adapter strategy is selected, package-local URLs resolve 3D Tiles/terrain/textures/metadata, stale/expired/revoked states match policy, and browser/WebView tests or fixtures cover cache behavior. | Depends on #36, #40, and #41; see [Offline 3D Scene Packages](offline-3d-scene-packages.md). | Closed. The browser cache adapter was removed with the browser package. |
+| #50 Web display adapter | P1 web display adapter using MapLibre GL JS and deck.gl over SDK feature data. | `FeatureQueryResult` pages or streams render through the adapter with base map, camera, picking/highlighting, overlays, and DOM/test coverage. | Feeds #10 and informs display scope in [Mobile Contract Harmonization](mobile-contract-harmonization.md). | Closed. The browser adapter was removed; the MAUI map host renders MapLibre in a WebView. |
 | #51 Geofencing acquisition and background location | Mobile-owned device location acquisition, permissions, and battery-aware background behavior. | Mobile maps location streams into SDK geofence/event contracts, handles iOS/Android permission/background lifecycle, and includes enter/exit/proximity sample or fixture coverage. | Depends on SDK geofence evaluation contracts; mobile owns sensors and lifecycle behavior. | Closed mobile runtime slice. |
 | #57 Mapsui-inspired native .NET display evaluation | Decision spike for native .NET display adapter direction. | Decision record states whether to use Mapsui, borrow architecture patterns, or reject it; follow-up adapter scope and prototype/test criteria are clear. | Informs future native display after #50/#10; see display ownership in [Mobile Contract Harmonization](mobile-contract-harmonization.md). | Closed evaluation slice. |
 
@@ -142,7 +139,7 @@ contract/acceptance tests.
 |------------------|----------------|
 | `honua-sdk-dotnet` | Owns portable feature, edit, attachment, scene, field, offline, geofence evaluation, geometry, and future plugin contracts consumed by mobile. |
 | `honua-server` | Owns hosted 3D Tiles, scene registry, terrain, elevation, generated tiles, I3S compatibility, plugin server APIs, and other backend behavior needed before mobile production work can close. |
-| `honua-mobile` | Owns MAUI registration, native storage, GeoPackage/SQLite lifecycle, background sync scheduling, permissions, camera/media capture, GPS/location acquisition, display/embed packaging, browser/WebView cache adapters, and AR/VR host integration. |
+| `honua-mobile` | Owns MAUI registration, native storage, GeoPackage/SQLite lifecycle, background sync scheduling, permissions, camera/media capture, GPS/location acquisition, the MAUI map WebView host, and AR/VR host integration. |
 | `honua-field` | Owns installed capture workflows, draft compatibility and app upgrade acceptance. The first GIS capture task is the published form’s offline location picker. [Field #223](https://github.com/honua-io/honua-field/issues/223) |
 | `honua-iac` | Owns the seeded staging deployment needed for Mobile’s cloud acceptance. [IaC #30](https://github.com/honua-io/honua-iac/issues/30) |
 

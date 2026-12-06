@@ -344,11 +344,6 @@ claiming live server coverage that is only satisfied by the loopback stub.
 When `HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL` is set, the seed must match the
 schema in the selected Honua Server image.
 
-The embed package also has an opt-in live metadata fetch check for
-`<honua-scene>`. Set `HONUA_EMBED_LIVE_SCENE_METADATA_URL` to a
-`honua-scene-metadata/v1` document and optionally set
-`HONUA_EMBED_LIVE_SCENE_ID` before running `npm test --prefix src/Honua.Embed`.
-
 ## Conflict Resolution
 
 `OfflineSyncEngine` defaults to `ManualReview` so conflicting edits are not

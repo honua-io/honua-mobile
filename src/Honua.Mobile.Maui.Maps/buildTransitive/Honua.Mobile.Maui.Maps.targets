@@ -25,6 +25,6 @@
   <Target Name="RequireHonuaMapHost" BeforeTargets="PrepareForBuild"
           Condition="'$(_HonuaMapsPlatform)' == 'android' or '$(_HonuaMapsPlatform)' == 'ios' or '$(_HonuaMapsPlatform)' == 'maccatalyst' or ('$(TargetFramework)' != '' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows')">
     <Error Condition="!Exists('$(HonuaMapHostDirectory)/map-host.html')"
-           Text="Missing Honua map-host.html under $(HonuaMapHostDirectory). For a source checkout, run npm ci --prefix src/Honua.Embed and npm run build:map-host --prefix src/Honua.Embed." />
+           Text="Missing Honua map-host.html under $(HonuaMapHostDirectory). For a source checkout, run npm ci --prefix src/Honua.Mobile.MapHost and npm run build --prefix src/Honua.Mobile.MapHost." />
   </Target>
 </Project>

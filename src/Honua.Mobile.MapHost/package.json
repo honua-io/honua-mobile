@@ -1,0 +1,25 @@
+{
+  "name": "@honua-io/mobile-map-host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "MapLibre WebView host page for the Honua MAUI map control.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:browser": "playwright test --config e2e/playwright.config.mjs"
+  },
+  "dependencies": {
+    "maplibre-gl": "^6.20.0",
+    "pmtiles": "^4.5.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "happy-dom": "^21.0.4",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,3 +1,5 @@
+> This repository no longer ships the `<honua-scene>` web component this page refers to. Scene metadata discovery and offline scene package storage remain. See [field runtime scope](field-runtime-scope.md).
+
 # Protected 3D Scene Auth Handoff
 
 Protected 3D Tiles and terrain assets need a renderer-safe auth handoff because

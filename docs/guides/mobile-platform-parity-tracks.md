@@ -1,3 +1,5 @@
+> This repository no longer ships the `<honua-scene>` web component this page refers to. Scene metadata discovery and offline scene package storage remain. See [field runtime scope](field-runtime-scope.md).
+
 # Mobile Platform Parity Tracks
 
 Last reviewed: 2026-05-04.
