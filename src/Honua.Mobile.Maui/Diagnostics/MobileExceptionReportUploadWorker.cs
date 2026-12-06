@@ -36,10 +36,10 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
 
     public async Task FlushPendingAsync(CancellationToken cancellationToken = default)
     {
-        await _flushGate.WaitAsync(cancellationToken);
+        await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await FlushPendingCoreAsync(cancellationToken);
+            await FlushPendingCoreAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -56,7 +56,7 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
 
         var attempted = 0;
         var seenQueueIds = new HashSet<string>(StringComparer.Ordinal);
-        await foreach (var queued in _queue.ReadPendingAsync(cancellationToken))
+        await foreach (var queued in _queue.ReadPendingAsync(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -81,7 +81,7 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
             try
             {
                 attempted++;
-                sent = await _uploader.UploadAsync(queued.Report, cancellationToken);
+                sent = await _uploader.UploadAsync(queued.Report, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -95,7 +95,7 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
 
             if (sent)
             {
-                await _queue.DeleteAsync(queued, cancellationToken);
+                await _queue.DeleteAsync(queued, cancellationToken).ConfigureAwait(false);
                 ClearRetry(queued.QueueId);
                 continue;
             }

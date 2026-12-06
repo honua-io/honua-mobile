@@ -17,7 +17,8 @@ public sealed class LocalMobileExceptionReporter : IMobileExceptionReporter
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<LocalMobileExceptionReporter>? _logger;
     private readonly object _dedupeGate = new();
-    private readonly Dictionary<string, DateTimeOffset> _recentFingerprints = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FingerprintEntry> _recentFingerprints = new(StringComparer.Ordinal);
+    private long _nextReservationToken;
 
     public LocalMobileExceptionReporter(
         IMobileExceptionReportQueue queue,
@@ -48,19 +49,27 @@ public sealed class LocalMobileExceptionReporter : IMobileExceptionReporter
         var reportContext = context ?? new MobileExceptionReportContext();
         var report = BuildReport(exception, reportContext, now);
 
-        if (IsDuplicate(report.Fingerprint, now))
+        if (!TryReserveFingerprint(report.Fingerprint, now, out var reservationToken))
         {
             return;
         }
 
+        var enqueued = false;
         try
         {
-            await _queue.EnqueueAsync(report, cancellationToken);
-            TrackFingerprint(report.Fingerprint, now);
+            await _queue.EnqueueAsync(report, cancellationToken).ConfigureAwait(false);
+            enqueued = true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             _logger?.LogWarning(ex, "Failed to queue sanitized mobile exception report");
+        }
+        finally
+        {
+            if (!enqueued && reservationToken != 0)
+            {
+                ReleaseFingerprintReservation(report.Fingerprint, reservationToken);
+            }
         }
     }
 
@@ -114,45 +123,59 @@ public sealed class LocalMobileExceptionReporter : IMobileExceptionReporter
         };
     }
 
-    private bool IsDuplicate(string fingerprint, DateTimeOffset occurredAtUtc)
+    private bool TryReserveFingerprint(string fingerprint, DateTimeOffset occurredAtUtc, out long reservationToken)
     {
         if (_options.DuplicateWindow == TimeSpan.Zero)
         {
-            return false;
+            reservationToken = 0;
+            return true;
         }
 
         lock (_dedupeGate)
         {
-            foreach (var (knownFingerprint, lastSeen) in _recentFingerprints.ToArray())
+            List<string>? expired = null;
+            foreach (var (knownFingerprint, entry) in _recentFingerprints)
             {
-                if (occurredAtUtc - lastSeen > _options.DuplicateWindow)
+                if (occurredAtUtc - entry.RecordedAtUtc > _options.DuplicateWindow)
+                {
+                    (expired ??= []).Add(knownFingerprint);
+                }
+            }
+
+            if (expired is not null)
+            {
+                foreach (var knownFingerprint in expired)
                 {
                     _recentFingerprints.Remove(knownFingerprint);
                 }
             }
 
             if (_recentFingerprints.TryGetValue(fingerprint, out var previous) &&
-                occurredAtUtc - previous <= _options.DuplicateWindow)
+                occurredAtUtc - previous.RecordedAtUtc <= _options.DuplicateWindow)
             {
-                return true;
+                reservationToken = 0;
+                return false;
             }
 
-            return false;
+            reservationToken = ++_nextReservationToken;
+            _recentFingerprints[fingerprint] = new FingerprintEntry(occurredAtUtc, reservationToken);
+            return true;
         }
     }
 
-    private void TrackFingerprint(string fingerprint, DateTimeOffset occurredAtUtc)
+    private void ReleaseFingerprintReservation(string fingerprint, long reservationToken)
     {
-        if (_options.DuplicateWindow == TimeSpan.Zero)
-        {
-            return;
-        }
-
         lock (_dedupeGate)
         {
-            _recentFingerprints[fingerprint] = occurredAtUtc;
+            if (_recentFingerprints.TryGetValue(fingerprint, out var current) &&
+                current.Token == reservationToken)
+            {
+                _recentFingerprints.Remove(fingerprint);
+            }
         }
     }
+
+    private readonly record struct FingerprintEntry(DateTimeOffset RecordedAtUtc, long Token);
 
     private static string CreateFingerprint(Exception exception, string source, string? sanitizedMessage)
     {

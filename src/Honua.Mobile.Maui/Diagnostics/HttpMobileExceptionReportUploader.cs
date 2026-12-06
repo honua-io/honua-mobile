@@ -67,7 +67,7 @@ public sealed class HttpMobileExceptionReportUploader : IMobileExceptionReportUp
             using var response = await _httpClient.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {

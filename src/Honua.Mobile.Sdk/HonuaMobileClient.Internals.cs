@@ -60,55 +60,70 @@ public sealed partial class HonuaMobileClient
 
         try
         {
-            if (!response.IsSuccessStatusCode)
-            {
-                var raw = await ReadBoundedErrorBodyAsync(response.Content, linkedCts.Token).ConfigureAwait(false);
-                throw new HonuaMobileApiException(
-                    response.StatusCode,
-                    $"Honua mobile request failed with status {(int)response.StatusCode} {response.ReasonPhrase}",
-                    raw);
-            }
-
-            // 204 No Content (and other success-without-body responses) carry no JSON
-            // payload — surface them as an empty object so callers can pattern-match
-            // on JsonValueKind.Object without parsing failures.
-            if (response.StatusCode == HttpStatusCode.NoContent
-                || response.Content.Headers.ContentLength == 0)
-            {
-                return JsonDocument.Parse("{}");
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(linkedCts.Token).ConfigureAwait(false);
-            try
-            {
-                return await JsonDocument.ParseAsync(stream, default, linkedCts.Token).ConfigureAwait(false);
-            }
-            catch (JsonException ex)
-            {
-                // Preserve the prior contract: whitespace-only / missing bodies parse as
-                // an empty object (some servers omit Content-Length on empty payloads),
-                // anything else surfaces as a HonuaMobileApiException with the invalid payload.
-                if (ex.LineNumber == 0 && ex.BytePositionInLine == 0)
-                {
-                    return JsonDocument.Parse("{}");
-                }
-
-                // A success response whose body is malformed/truncated JSON is a
-                // transport-level garble (a bad upstream/proxy response), not a client
-                // error. Attribute it a 502 so downstream classification treats it as a
-                // retryable transport failure instead of a meaningless Code 0 /
-                // non-retryable InvalidOperation (StatusCode would otherwise default to 0).
-                throw new HonuaMobileApiException(
-                    HttpStatusCode.BadGateway,
-                    "Honua mobile request returned invalid JSON.",
-                    responseBody: null,
-                    innerException: ex);
-            }
+            return await ParseJsonResponseAsync(response, linkedCts.Token).ConfigureAwait(false);
         }
         finally
         {
             response.Dispose();
         }
+    }
+
+    private static async Task<JsonDocument> ParseJsonResponseAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            var raw = await ReadBoundedErrorBodyAsync(response.Content, ct).ConfigureAwait(false);
+            throw new HonuaMobileApiException(
+                response.StatusCode,
+                $"Honua mobile request failed with status {(int)response.StatusCode} {response.ReasonPhrase}",
+                raw);
+        }
+
+        // 204 No Content (and other success-without-body responses) carry no JSON
+        // payload — surface them as an empty object so callers can pattern-match
+        // on JsonValueKind.Object without parsing failures.
+        if (response.StatusCode == HttpStatusCode.NoContent
+            || response.Content.Headers.ContentLength == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await JsonDocument.ParseAsync(stream, default, ct).ConfigureAwait(false);
+        }
+        catch (JsonException ex)
+        {
+            // Preserve the prior contract: whitespace-only / missing bodies parse as
+            // an empty object (some servers omit Content-Length on empty payloads),
+            // anything else surfaces as a HonuaMobileApiException with the invalid payload.
+            if (ex.LineNumber == 0 && ex.BytePositionInLine == 0)
+            {
+                return JsonDocument.Parse("{}");
+            }
+
+            // A success response whose body is malformed/truncated JSON is a
+            // transport-level garble (a bad upstream/proxy response), not a client
+            // error. Attribute it a 502 so downstream classification treats it as a
+            // retryable transport failure instead of a meaningless Code 0 /
+            // non-retryable InvalidOperation (StatusCode would otherwise default to 0).
+            throw new HonuaMobileApiException(
+                HttpStatusCode.BadGateway,
+                "Honua mobile request returned invalid JSON.",
+                responseBody: null,
+                innerException: ex);
+        }
+    }
+
+    private static string? BoundErrorBody(string? body)
+    {
+        if (body is null || body.Length <= MaxErrorBodyChars)
+        {
+            return body;
+        }
+
+        return string.Concat(body.AsSpan(0, MaxErrorBodyChars), ErrorBodyTruncatedSuffix);
     }
 
     private static async Task<string> ReadBoundedErrorBodyAsync(HttpContent content, CancellationToken ct)

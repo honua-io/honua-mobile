@@ -9,6 +9,7 @@
     "contracts/",
     "CONTRIBUTING.md",
     "Directory.Build.props",
+    "Directory.Packages.props",
     "docs/",
     "examples/",
     "global.json",
