@@ -1,0 +1,6 @@
+<Project>
+  <!-- Templates are instantiated standalone outside this repository. -->
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

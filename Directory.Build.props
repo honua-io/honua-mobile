@@ -1,5 +1,8 @@
 <Project>
   <PropertyGroup>
+    <!-- Single source of truth for all five published Honua.Mobile.* NuGet packages. -->
+    <PackageVersion Condition="'$(PackageVersion)' == ''">0.1.0-alpha.5</PackageVersion>
+
     <!-- Released Honua .NET SDK train with net11.0 assets. -->
     <HonuaSdkDotNetTrainVersion>6.4.0</HonuaSdkDotNetTrainVersion>
     <HonuaSdkDotNetTrainTag>dotnet-sdk-v6.4.0</HonuaSdkDotNetTrainTag>
@@ -26,15 +29,16 @@
   </PropertyGroup>
 
   <!--
-    NuGet audit suppression for GHSA-2m69-gcr7-jv3q (NU1903) against the native
-    SQLitePCLRaw e_sqlite3 library (2.1.x). The advisory is fixed in the 3.x
-    SQLitePCLRaw line, but SQLitePCLRaw.bundle_green has no 3.x release yet, so
-    there is no compatible upgrade path on the current line. The bundled native
-    library is shipped with the app rather than dynamically loaded. Remove this
-    suppression once a 3.x bundle_green (or patched 2.1.x lib.e_sqlite3) is
-    available and pinned.
+    Supply-chain hardening: hash-pin the transitive graph for platform-neutral
+    net11.0 libraries, tools, and tests via committed packages.lock.json files.
+    Multi-TFM MAUI app/platform projects opt out with RestorePackagesWithLockFile=false
+    because their resolved graph varies by OS workload and RID.
+    Variant restores (RID-specific Android/iOS/Windows builds, NuGet package-mode
+    adapter tests, or custom SDK dry runs) redirect to obj/variant.packages.lock.json
+    so they never clobber the committed neutral lockfiles.
   -->
-  <ItemGroup>
-    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
-  </ItemGroup>
+  <PropertyGroup>
+    <RestorePackagesWithLockFile Condition="'$(RestorePackagesWithLockFile)' == ''">true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' != '' or '$(RuntimeIdentifiers)' != '' or '$(HonuaMobileTasksPackageVersion)' != '' or '$(HonuaWorkTasksSdkVersion)' != '$(HonuaSdkDotNetTrainVersion)'">$(MSBuildProjectDirectory)/obj/variant.packages.lock.json</NuGetLockFilePath>
+  </PropertyGroup>
 </Project>

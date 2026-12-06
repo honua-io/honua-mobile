@@ -41,7 +41,7 @@ for mode in stock sqlcipher; do
     cp "$script_dir/package-smoke/OfflineStorage.cs" "$consumer/Program.cs"
     # Run each provider in its own executable. Match the SQLCipher pins in
     # honua-field/Directory.Packages.props and the stock Mobile driver version.
-    references='<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />'
+    references='<PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />'
     if [[ "$mode" == sqlcipher ]]; then
         references='<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" />'
@@ -58,7 +58,6 @@ for mode in stock sqlcipher; do
   <ItemGroup>
     <PackageReference Include="Honua.Mobile.Offline" Version="[$version]" />
     $references
-    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
   </ItemGroup>
 </Project>
 XML

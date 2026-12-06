@@ -27,12 +27,14 @@ def release_candidate(root: Path, version: str, commit: str) -> dict:
         raise ValueError("Expected a canonical Mobile NuGet major.minor.patch version")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Expected the full candidate commit SHA")
-    tasks_sdk = ET.parse(root / "Directory.Build.props").findtext(".//HonuaWorkTasksSdkVersion", "").strip()
+    build_props = ET.parse(root / "Directory.Build.props")
+    tasks_sdk = build_props.findtext(".//HonuaWorkTasksSdkVersion", "").strip()
     if not VERSION.fullmatch(tasks_sdk):
         raise ValueError("Checked-in HonuaWorkTasksSdkVersion must be an exact version")
+    shared_package_version = build_props.findtext(".//PackageVersion", "").strip()
     for package_id in PACKAGE_IDS:
         project = root / "src" / package_id / f"{package_id}.csproj"
-        package_version = ET.parse(project).findtext(".//PackageVersion", "").strip()
+        package_version = ET.parse(project).findtext(".//PackageVersion", "").strip() or shared_package_version
         if package_version != version:
             raise ValueError(f"{package_id} version {package_version!r} does not match {version!r}")
     return {"commit": commit, "version": version, "packages": list(PACKAGE_IDS), "tasksSdk": tasks_sdk}
