@@ -361,9 +361,13 @@ forwarded messages and inbound `honua-map-configure` commands are scoped to the
 embedding application origin. When `parent-origin` is omitted, set to `*`, or
 malformed, the iframe disables both parent event forwarding and inbound
 configure commands instead of falling back to `*`. Generated iframe snippets
-default to `sandbox="allow-scripts allow-forms"` (omitting `allow-same-origin`)
-and prepend a security warning comment when `includeCredentials: true` embeds a
-credential in query parameters or markup.
+default to `sandbox="allow-scripts allow-forms"` (omitting `allow-same-origin`
+when `parentOrigin` is omitted, relative, or same-origin with `iframeUrl`) and
+include `allow-same-origin` only when an explicit cross-origin `parentOrigin`
+differs from an absolute `http:`/`https:` `iframeUrl` origin (preserving
+origin-scoped `postMessage` and configure commands without enabling same-origin
+sandbox escape). A security warning comment is prepended whenever
+`includeCredentials: true` embeds a credential in query parameters or markup.
 
 Hosts can validate and subscribe to forwarded iframe events from the browser
 entrypoint. The `origin` filter is the iframe shell origin.

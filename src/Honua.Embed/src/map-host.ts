@@ -70,8 +70,12 @@ function arrangeAndroidCanvas(map: MapLibre) {
 const ANDROID_HOST_ORIGIN = 'https://app.honua.local';
 
 function isTrustedHostMessage(event: MessageEvent, host: MapWindow, isWindowsChannel: boolean): boolean {
+  if (event.origin === ANDROID_HOST_ORIGIN) {
+    return true;
+  }
+
   const expectedOrigin = isWindowsChannel ? host.location.origin : ANDROID_HOST_ORIGIN;
-  if (event.origin === expectedOrigin || event.origin === ANDROID_HOST_ORIGIN) {
+  if (expectedOrigin !== '' && expectedOrigin !== 'null' && event.origin === expectedOrigin) {
     return true;
   }
 

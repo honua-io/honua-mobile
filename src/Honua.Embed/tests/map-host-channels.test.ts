@@ -155,4 +155,35 @@ describe('native host channels', () => {
     expect(bridge.receive).toHaveBeenNthCalledWith(1, 'native-webview2');
     expect(bridge.receive).toHaveBeenNthCalledWith(2, 'same-origin');
   });
+
+  it('rejects opaque null and spoofed empty-origin messages when Windows host origin is opaque', () => {
+    const webview = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+    const page = Object.assign(new EventTarget(), {
+      fetch: vi.fn<typeof fetch>(),
+      location: { origin: 'null', protocol: 'file:', host: '' },
+      top: {} as EventTarget,
+      chrome: { webview },
+    });
+    page.top = page;
+
+    mountMapHost(page as unknown as Window, document.createElement('div'));
+
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'opaque-origin',
+      origin: 'null',
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'spoofed-source',
+      origin: '',
+      source: window,
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'native-webview2',
+      origin: '',
+      source: null,
+    }));
+
+    expect(bridge.receive).toHaveBeenCalledTimes(1);
+    expect(bridge.receive).toHaveBeenCalledWith('native-webview2');
+  });
 });

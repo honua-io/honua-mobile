@@ -214,6 +214,45 @@ describe('honua map snippets', () => {
     expect(reactSnippet).toContain('sandbox="allow-scripts allow-forms"');
   });
 
+  it('includes allow-same-origin in default iframe sandbox only for verified cross-origin parentOrigin', () => {
+    const crossOriginMap = createHonuaMapIframeSnippet({ basemap: 'streets' }, {
+      iframeUrl: 'https://cdn.honua.dev/embed/map.html',
+      parentOrigin: 'https://portal.example.test',
+    });
+    expect(readIframe(crossOriginMap).getAttribute('sandbox')).toBe(
+      'allow-scripts allow-same-origin allow-forms',
+    );
+
+    const crossOriginScene = createHonuaSceneIframeSnippet({ autoload: true }, {
+      iframeUrl: 'https://cdn.honua.dev/embed/scene.html',
+      parentOrigin: 'https://portal.example.test',
+    });
+    expect(readIframe(crossOriginScene).getAttribute('sandbox')).toBe(
+      'allow-scripts allow-same-origin allow-forms',
+    );
+
+    const sameOriginMap = createHonuaMapIframeSnippet({ basemap: 'streets' }, {
+      iframeUrl: 'https://portal.example.test/embed/map.html',
+      parentOrigin: 'https://portal.example.test',
+    });
+    expect(readIframe(sameOriginMap).getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+
+    const relativeUrlMap = createHonuaMapIframeSnippet({ basemap: 'streets' }, {
+      iframeUrl: '/embed/map.html',
+      parentOrigin: 'https://portal.example.test',
+    });
+    expect(readIframe(relativeUrlMap).getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+  });
+
+  it('rejects non-whitespace snippet indentation', () => {
+    expect(() => createHonuaMapIframeSnippet({}, {
+      indent: '><script>alert(1)</script>',
+    })).toThrow('Snippet indentation may only contain spaces or tabs.');
+    expect(() => createHonuaSceneIframeSnippet({}, {
+      indent: '  \n',
+    })).toThrow('Snippet indentation may only contain spaces or tabs.');
+  });
+
   it('serializes map options into iframe query parameters', () => {
     const snippet = createHonuaMapIframeSnippet({
       serviceUrl: 'https://services.example.test/FeatureServer',
