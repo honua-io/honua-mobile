@@ -346,6 +346,43 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
+    public async Task GetOgcCollectionsAsync_PreservesEnvelopeLinksAndStreamsBoundedErrors()
+    {
+        var responseJson = """
+        {
+            "collections": [{ "id": "buildings", "title": "Buildings" }],
+            "links": [{ "rel": "self", "href": "https://api.honua.test/ogc/features/collections" }]
+        }
+        """;
+
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(responseJson, Encoding.UTF8, "application/json"),
+        }));
+
+        using var client = CreateClient(handler, maxResponseContentBufferSize: 8);
+        using var result = await client.GetOgcCollectionsAsync();
+
+        var links = result.RootElement.GetProperty("links");
+        Assert.Equal(1, links.GetArrayLength());
+        Assert.Equal("self", links[0].GetProperty("rel").GetString());
+
+        var oversizedBody = new string('e', HonuaMobileClient.MaxErrorBodyChars + 1024);
+        var errorHandler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
+        {
+            Content = new StringContent(oversizedBody, Encoding.UTF8, "text/plain"),
+        }));
+
+        using var errorClient = CreateClient(errorHandler, maxResponseContentBufferSize: 8);
+        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => errorClient.GetOgcCollectionsAsync());
+
+        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+        Assert.NotNull(ex.ResponseBody);
+        Assert.EndsWith(" [truncated]", ex.ResponseBody, StringComparison.Ordinal);
+        Assert.Equal(HonuaMobileClient.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
+    }
+
+    [Fact]
     public async Task GetOgcItemsAsync_Success_ReturnsFeatureCollection()
     {
         var responseJson = """
@@ -458,6 +495,38 @@ public sealed class HonuaMobileClientHttpTests
         Assert.Equal("/ogc/features/collections/buildings/items", capturedPath);
         Assert.Equal("ogc-op:123", capturedKey);
         Assert.Equal("building-2", result.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task CreateOgcItemAsync_WithNonCanonicalCasing_FallsBackToRawJsonWithoutDroppingFields()
+    {
+        string? capturedBody = null;
+        string? capturedPath = null;
+        var handler = new StubHttpMessageHandler(async (request, ct) =>
+        {
+            capturedPath = request.RequestUri!.PathAndQuery;
+            capturedBody = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"type":"Feature","id":"building-3"}""", Encoding.UTF8, "application/json"),
+            };
+        });
+
+        using var client = CreateClient(handler);
+        using var payload = JsonDocument.Parse("""{"type":"Feature","Properties":{"name":"Tower"},"Geometry":{"type":"Point","coordinates":[0,0]}}""");
+        using var result = await client.CreateOgcItemAsync(new OgcCreateItemRequest
+        {
+            CollectionId = "buildings",
+            Feature = payload.RootElement.Clone(),
+        });
+
+        Assert.Equal("/ogc/features/collections/buildings/items", capturedPath);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"Properties\"", capturedBody, StringComparison.Ordinal);
+        Assert.Contains("\"Geometry\"", capturedBody, StringComparison.Ordinal);
+        Assert.Equal("building-3", result.RootElement.GetProperty("id").GetString());
     }
 
     [Fact]

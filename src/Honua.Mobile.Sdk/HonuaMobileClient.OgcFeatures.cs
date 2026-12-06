@@ -21,17 +21,15 @@ public sealed partial class HonuaMobileClient
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
     public async Task<JsonDocument> GetOgcCollectionsAsync(CancellationToken ct = default)
     {
-        try
-        {
-            var collections = await _ogcFeaturesClient.ListCollectionsAsync(ct).ConfigureAwait(false);
-            return JsonSerializer.SerializeToDocument(
-                new OgcCollectionsEnvelope { Collections = collections },
-                HonuaMobileOgcJsonContext.Default.OgcCollectionsEnvelope);
-        }
-        catch (HonuaOgcFeaturesException ex)
-        {
-            throw ToMobileApiException("OGC Features", ex);
-        }
+        // Honua.Sdk.OgcFeatures 6.4.0 ListCollectionsAsync strips top-level envelope metadata (such as
+        // discovery/pagination links) and buffers responses unboundedly; retain SendJsonAsync so callers
+        // receive the full JSON envelope with bounded streaming error reads.
+        return await SendJsonAsync(
+            HttpMethod.Get,
+            "/ogc/features/collections",
+            query: null,
+            content: null,
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -113,8 +111,9 @@ public sealed partial class HonuaMobileClient
         {
             try
             {
-                var created = await _ogcFeaturesClient
-                    .CreateItemAsync(request.CollectionId, feature, ct)
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var created = await _streamingOgcFeaturesClient
+                    .CreateItemAsync(request.CollectionId, feature, deadline.Token)
                     .ConfigureAwait(false);
                 return JsonSerializer.SerializeToDocument(created, HonuaMobileOgcJsonContext.Default.OgcFeature);
             }
@@ -150,8 +149,9 @@ public sealed partial class HonuaMobileClient
         {
             try
             {
-                var replaced = await _ogcFeaturesClient
-                    .UpdateItemAsync(request.CollectionId, request.FeatureId, feature, ct)
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                var replaced = await _streamingOgcFeaturesClient
+                    .UpdateItemAsync(request.CollectionId, request.FeatureId, feature, deadline.Token)
                     .ConfigureAwait(false);
                 return JsonSerializer.SerializeToDocument(replaced, HonuaMobileOgcJsonContext.Default.OgcFeature);
             }
@@ -280,14 +280,14 @@ public sealed partial class HonuaMobileClient
             return false;
         }
 
-        // Preserve any non-standard top-level extension fields by falling back to raw JSON transport.
+        // Preserve any non-standard top-level extension fields or non-canonical casing by falling back to raw JSON transport.
         foreach (var property in element.EnumerateObject())
         {
-            if (!property.Name.Equals("type", StringComparison.OrdinalIgnoreCase) &&
-                !property.Name.Equals("id", StringComparison.OrdinalIgnoreCase) &&
-                !property.Name.Equals("geometry", StringComparison.OrdinalIgnoreCase) &&
-                !property.Name.Equals("properties", StringComparison.OrdinalIgnoreCase) &&
-                !property.Name.Equals("links", StringComparison.OrdinalIgnoreCase))
+            if (!property.Name.Equals("type", StringComparison.Ordinal) &&
+                !property.Name.Equals("id", StringComparison.Ordinal) &&
+                !property.Name.Equals("geometry", StringComparison.Ordinal) &&
+                !property.Name.Equals("properties", StringComparison.Ordinal) &&
+                !property.Name.Equals("links", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -344,18 +344,11 @@ public sealed partial class HonuaMobileClient
 
     private static StringContent CreateJsonContent(JsonElement element, string mediaType)
         => new(element.GetRawText(), Encoding.UTF8, mediaType);
-
-    internal sealed class OgcCollectionsEnvelope
-    {
-        [JsonPropertyName("collections")]
-        public required IReadOnlyList<OgcCollection> Collections { get; init; }
-    }
 }
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(HonuaMobileClient.OgcCollectionsEnvelope))]
 [JsonSerializable(typeof(OgcFeature))]
 internal sealed partial class HonuaMobileOgcJsonContext : JsonSerializerContext
 {

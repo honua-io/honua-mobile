@@ -99,7 +99,7 @@
       ],
       "mobileDisposition": "compatibility-shim-and-mobile-runtime-adapter",
       "migrationIssue": "honua-mobile#54",
-      "notes": "HonuaMobileSdkFeatureClient and HonuaApiOfflineOperationUploader call HonuaMobileClient SDK-native edit paths with FeatureEditRequest where the shared contract supports the operation. HonuaMobileClient.OgcFeatures delegates collections, items, create (without Idempotency-Key), replace, and merge-patch through HonuaOgcFeaturesClient (retaining raw REST only for Idempotency-Key creates and DeleteOgcItemAsync JSON acknowledgements until SDK 6.x adds those surface overloads). Offline queue rows keep mobile retry metadata."
+      "notes": "HonuaMobileSdkFeatureClient and HonuaApiOfflineOperationUploader call HonuaMobileClient SDK-native edit paths with FeatureEditRequest where the shared contract supports the operation. HonuaMobileClient.OgcFeatures delegates items, create (without Idempotency-Key), replace, and merge-patch through HonuaOgcFeaturesClient (retaining raw REST for collections envelope links/bounded error streaming, Idempotency-Key creates, and DeleteOgcItemAsync JSON acknowledgements until SDK 6.x adds those surface overloads). Offline queue rows keep mobile retry metadata."
     },
     {
       "id": "feature-attachments",
