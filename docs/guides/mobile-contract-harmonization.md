@@ -32,7 +32,7 @@ published shared SDK package versions above. When mobile packages gain
 | Scene metadata and offline scene packages | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions.Scenes` plus `Honua.Sdk.Scenes` | Mobile owns renderers, downloads, local storage, and display lifecycle. |
 | Routing and network analysis | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions` plus `Honua.Sdk.GeoServices` NAServer client | SDK only. Mobile ships no routing adapters; apps call the `Honua.Sdk.GeoServices` routing client directly and supply their own location. |
 | GeoPackage sync and native storage adapters | `honua-mobile` | Keep database tables, background sync, file-system downloads, and MAUI registration in mobile. |
-| Display/embed maps | `honua-mobile` / `Honua.Embed` | SDK returns portable contracts only; MapLibre, deck.gl, Cesium, Mapsui, WebGL/WebGPU, and map controls stay outside SDK core. |
+| Display maps | `honua-mobile` / `Honua.Mobile.Maui.Maps` | SDK returns portable contracts only; MapLibre, Mapsui, WebGL/WebGPU, and map controls stay outside SDK core. |
 | Non-UI plugin contracts | Split pending SDK plugin contracts after server dependency | Not shipped. The mobile plugin host was removed; no plugin loader is included. |
 | Legacy `honua-mobile-sdk` contracts | Quarantine | Migrate concepts only after the fixture assigns ownership. |
 

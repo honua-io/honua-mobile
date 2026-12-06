@@ -24,7 +24,7 @@ export default defineConfig({
         [resolve(engine, 'dist/maplibre-gl.css'), 'maplibre-gl.css'],
         [resolve(engine, 'LICENSE.txt'), 'MapLibre-LICENSE.txt'],
         [resolve('node_modules/fflate/LICENSE'), 'fflate-LICENSE.txt'],
-        ...['engine.js', 'map-host.html', 'map-host.css', 'PMTiles-LICENSE.txt'].map(name => [resolve('map-host', name), name]),
+        ...['engine.js', 'map-host.html', 'map-host.css', 'PMTiles-LICENSE.txt'].map(name => [resolve('static', name), name]),
       ];
       await Promise.all(files.map(([src, name]) => copyFile(src, resolve('dist/map-host', name))));
     },

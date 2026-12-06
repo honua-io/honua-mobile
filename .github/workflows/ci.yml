@@ -84,8 +84,8 @@ jobs:
           CORE_CHANGED=$(match_changed '^(src/|apps/|templates/|proto/|quality/|scripts/|tests/|\.github/workflows/|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config|package(-lock)?\.json)')
           TEST_CHANGED=$(match_changed '^tests/')
           PLATFORM_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|templates/|src/Honua\.Mobile\.Maui/|src/Honua\.Mobile\.Maui\.Maps/|tests/Honua\.Mobile\.Maui\.Tests/|tests/Honua\.Mobile\.Maui\.Maps\.Tests/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(validate-template|run-(android|ios)-platform-smoke|(install|launch)-ios-simulator-app|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
-          WINDOWS_CHANGED=${PLATFORM_CHANGED:-$(match_changed '^(src/Honua\.(Embed|Mobile\.(Sdk|Offline))/|tests/Honua\.Mobile\.WindowsMap\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-windows-map-smoke\.ps1)|\.github/workflows/publish-dotnet-mobile\.yml)')}
-          MAPS_CHANGED=$(match_changed '^(src/Honua\.(Embed|Mobile\.(Maui\.Maps|Offline|Sdk))/|tests/Honua\.Mobile\.(AndroidMap|AppleMap)\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-(android|ios)-map-smoke\.sh)|\.github/workflows/publish-dotnet-mobile\.yml)')
+          WINDOWS_CHANGED=${PLATFORM_CHANGED:-$(match_changed '^(src/Honua\.Mobile\.(MapHost|Sdk|Offline)/|tests/Honua\.Mobile\.WindowsMap\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-windows-map-smoke\.ps1)|\.github/workflows/publish-dotnet-mobile\.yml)')}
+          MAPS_CHANGED=$(match_changed '^(src/Honua\.Mobile\.(MapHost|Maui\.Maps|Offline|Sdk)/|tests/Honua\.Mobile\.(AndroidMap|AppleMap)\.Smoke/|tests/fixtures/maps/|scripts/(check-maps-package\.py|run-(android|ios)-map-smoke\.sh)|\.github/workflows/publish-dotnet-mobile\.yml)')
           PLATFORM_CHANGED=${PLATFORM_CHANGED:-$MAPS_CHANGED}
           ANDROID_SMOKE_CHANGED=$(match_changed '^(apps/Honua\.Mobile\.App/|templates/|src/Honua\.Mobile\.Maui/|tests/Honua\.Mobile\.PlatformSmoke/|scripts/(validate-template|run-android-platform-smoke|check-android-packaged-sqlite)\.sh|\.github/workflows/ci\.yml|Directory\.(Build|Packages)\.props|global\.json|NuGet\.config)')
 
@@ -178,7 +178,7 @@ jobs:
           dotnet restore src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj
           dotnet restore src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj
           dotnet restore tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj
-          npm ci --prefix src/Honua.Embed
+          npm ci --prefix src/Honua.Mobile.MapHost
 
       - name: Build Core Libraries (warnings as errors)
         id: build
@@ -204,7 +204,8 @@ jobs:
           dotnet build tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj \
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
-          npm run build --prefix src/Honua.Embed
+          npm run typecheck --prefix src/Honua.Mobile.MapHost
+          npm run build --prefix src/Honua.Mobile.MapHost
           bash scripts/validate-template.sh
 
       - name: Format Check
@@ -269,7 +270,7 @@ jobs:
           dotnet restore tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
           dotnet restore tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj
-          npm ci --prefix src/Honua.Embed
+          npm ci --prefix src/Honua.Mobile.MapHost
 
       - name: Create Test Results Directory
         run: mkdir -p ./TestResults
@@ -354,15 +355,15 @@ jobs:
             --results-directory ./TestResults \
             --collect:"XPlat Code Coverage"
 
-      - name: Run Embed Component Tests
-        run: npm test --prefix src/Honua.Embed
+      - name: Run Map Host Tests
+        run: npm test --prefix src/Honua.Mobile.MapHost
 
-      - name: Exercise the embed and offline map host in Chromium
-        working-directory: src/Honua.Embed
+      - name: Exercise the offline map host in Chromium
+        working-directory: src/Honua.Mobile.MapHost
         run: |
           npm run build
           node ./node_modules/@playwright/test/cli.js install --with-deps chromium
-          npm run test:map-host:browser
+          npm run test:browser
 
       - name: Upload Test Results
         uses: actions/upload-artifact@v7
@@ -399,10 +400,10 @@ jobs:
           node-version: '24.x'
 
       - name: Build the bundled map host
-        working-directory: src/Honua.Embed
+        working-directory: src/Honua.Mobile.MapHost
         run: |
           npm ci
-          npm run build:map-host
+          npm run build
 
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -561,10 +562,10 @@ jobs:
           node-version: '24.x'
 
       - name: Build the bundled map host
-        working-directory: src/Honua.Embed
+        working-directory: src/Honua.Mobile.MapHost
         run: |
           npm ci
-          npm run build:map-host
+          npm run build
 
       - name: Verify iOS 27+ simulator runtime
         run: xcrun simctl list runtimes | grep -E "iOS (2[7-9]|[3-9][0-9])"
@@ -656,7 +657,7 @@ jobs:
 
       - name: Pack the five-target Maps candidate and verify installed consumers
         run: |
-          (cd src/Honua.Embed && node ./node_modules/@playwright/test/cli.js install chromium)
+          (cd src/Honua.Mobile.MapHost && node ./node_modules/@playwright/test/cli.js install chromium)
           python3 scripts/check-maps-package.py 0.1.0-alpha.3 "$RUNNER_TEMP/checked-maps"
           git rev-parse HEAD > "$RUNNER_TEMP/checked-maps/mobile-build-sha.txt"
 
@@ -729,10 +730,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Build the offline 2D map host
-        working-directory: src/Honua.Embed
+        working-directory: src/Honua.Mobile.MapHost
         run: |
           npm ci
-          npm run build:map-host
+          npm run build
           node ./node_modules/@playwright/test/cli.js install chromium
 
       - name: Restore Windows Apps

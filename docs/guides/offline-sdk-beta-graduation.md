@@ -26,7 +26,6 @@ bars):
 - AR / 3D scene anchoring (deferred to GA per honua-mobile#23).
 - Other mobile platform tracks (Flutter, native iOS/Android) tracked in
   `mobile-platform-parity-tracks.md`.
-- The `@honua-io/embed` web component package.
 - Implementing new offline features (tracked in honua-mobile#92 and
   honua-mobile#1, not here).
 
@@ -161,8 +160,6 @@ Permitted-to-defer at offline-sync graduation:
   integration fixture is a tracked follow-up, not a blocker.
 - **Map annotations** — unit-only; not part of offline sync. (The plugin host
   and its tests were removed.)
-- **Embed builder API-key validation in a real browser** — jsdom-only; out of
-  scope for the mobile SDK gate.
 
 Must NOT be on the exit list (these are hard blockers if unmet):
 

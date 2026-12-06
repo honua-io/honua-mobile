@@ -12,8 +12,8 @@
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
-    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Embed/dist/map-host</HonuaMapHostDirectory>
-      <!-- Multi-TFM / OS-conditional MAUI graph varies by host workload and RID. -->
+    <HonuaMapHostDirectory>$(MSBuildThisFileDirectory)../../src/Honua.Mobile.MapHost/dist/map-host</HonuaMapHostDirectory>
+    <!-- Multi-TFM / OS-conditional MAUI graph varies by host workload and RID. -->
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
 

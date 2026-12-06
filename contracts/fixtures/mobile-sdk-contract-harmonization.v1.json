@@ -242,7 +242,7 @@
         "honua-server#844",
         "honua-server#849"
       ],
-      "notes": "SDK owns scene discovery, access envelope, and package manifest contracts. Mobile and embed own renderer caches, package downloads, local storage, and display execution."
+      "notes": "SDK owns scene discovery, access envelope, and package manifest contracts. Mobile owns renderer caches, package downloads, local storage, and display execution."
     },
     {
       "id": "routing",
@@ -294,20 +294,19 @@
       "notes": "SDK contracts may describe offline packages and journals, but mobile owns MAUI/native storage, GeoPackage tables, and background execution behavior."
     },
     {
-      "id": "display-embed",
-      "displayName": "Map and 3D display adapters",
+      "id": "display-map",
+      "displayName": "Map display adapters",
       "owner": "honua-mobile",
-      "authoritativePackage": "Honua.Embed",
+      "authoritativePackage": "Honua.Mobile.Maui.Maps",
       "authoritativeTypes": [
-        "Honua.Embed"
+        "Honua.Mobile.Maui.Maps"
       ],
       "mobileTypes": [
         "Honua.Mobile.Maui",
-        "Honua.Mobile.Maui.Maps",
-        "Honua.Embed"
+        "Honua.Mobile.Maui.Maps"
       ],
       "mobileDisposition": "display-owned",
-      "notes": "SDK returns portable contracts only. MapLibre, deck.gl, Cesium, Mapsui, WebGL/WebGPU, map controls, and renderer lifecycle stay outside SDK core."
+      "notes": "SDK returns portable contracts only. MapLibre, Mapsui, WebGL/WebGPU, map controls, and renderer lifecycle stay outside SDK core."
     },
     {
       "id": "plugin-contracts",

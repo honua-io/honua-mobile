@@ -11,9 +11,8 @@ inspection, routing, offline viewers, 3D/AR, and third-party .NET MAUI apps, it
 composes directly with `Honua.Sdk.*` packages and owns reusable mobile runtime
 primitives: encrypted SQLite offline stores, mobile endpoint security and SPKI
 certificate pinning, authenticated HTTP middleware, connectivity-aware
-background sync, device location/geofencing, and cross-platform map/scene
-display integration. It also ships [`@honua-io/embed`](src/Honua.Embed/), a
-framework-agnostic web component package for embedding Honua maps and scenes.
+background sync, device location/geofencing, and a cross-platform MAUI map
+control that renders MapLibre in a platform WebView.
 
 This repo is the **reusable mobile GIS platform** (libraries, reference app,
 templates), proved in production by vertical applications such as
@@ -38,10 +37,9 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 | **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
 | **Honua.Mobile.Maui.Maps** | MAUI map control with a bundled MapLibre host for Android, iOS, Mac Catalyst and Windows | Planned for the next public Mobile release |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
-| **@honua-io/embed** | Framework-agnostic `<honua-map>` and `<honua-scene>` web components (plus React/Vue/Angular wrappers) for ISV embeds | Public release target: [npmjs.com](https://www.npmjs.com/package/@honua-io/embed), from signed `mobile-embed-v*` tags |
 
 Registry links are release evidence, not promises: use a version only when it
-appears at the linked public registry. The release workflows fail closed until
+appears at the linked public registry. The release workflow fails closed until
 that exact version installs anonymously, and then create a checksum-bearing
 GitHub Release. See [RELEASING.md](RELEASING.md) for the gates and one-time
 credential setup.
@@ -131,8 +129,7 @@ the platform auth registration persists it in iOS Keychain or Android secure sto
 See [docs/getting-started/](docs/getting-started/) for installation, a full
 tutorial, and the field collector project template
 ([`templates/honua-fieldcollector`](templates/honua-fieldcollector/)), and
-[examples/](examples/) for runnable samples (field data collection, embeds,
-scenes).
+[examples/](examples/) for runnable samples.
 
 ## Key Features
 
@@ -211,8 +208,8 @@ register their own `IHonuaDeviceLocationPermissionService` and
 For a source checkout, build the host before running a platform smoke test.
 
 ```bash
-npm ci --prefix src/Honua.Embed
-npm run build:map-host --prefix src/Honua.Embed
+npm ci --prefix src/Honua.Mobile.MapHost
+npm run build --prefix src/Honua.Mobile.MapHost
 scripts/run-android-map-smoke.sh  # connected Android device or emulator
 scripts/run-ios-map-smoke.sh      # macOS with Xcode 27 and an iPhone simulator
 ```
@@ -256,7 +253,7 @@ platform-agnostic field-platform migrations (Fulcrum, Survey123, KoBo) see the
 | Unit | ✅ | every PR | Across the SDK, Offline, and MAUI .NET projects |
 | Integration (in-process loopback) | ✅ | every PR | `Honua.Mobile.ServerIntegration.Tests` against a real ASP.NET Core loopback server |
 | Smoke | ✅ | every PR | `Honua.Mobile.Smoke.Tests` (`quality-gates` job) |
-| Embed DOM | ✅ | every PR | jsdom suites under `src/Honua.Embed/tests/` |
+| Map host | ✅ | every PR | Bridge and wire-contract suites under `src/Honua.Mobile.MapHost/tests/`, plus a Chromium render of the built host |
 | Live server (Docker image) | Required | every PR via the `Live Server Integration` workflow (hard gate) | `LiveHonuaServerInteractionTests` (incl. unary + server-streaming live gRPC); Testcontainers spins up `honuaio/honua-server:nightly` + PostGIS with the vendored seed at `tests/seed/mobile-offline-demo-v1.sql` |
 | Cloud acceptance (staging) | 🟡 | manual `workflow_dispatch` | `DisconnectedFieldWorkflowAcceptanceTests`; production promotion blocked on honua-server#965 |
 | Installed Android app | Passed on emulator | Field Android end-to-end workflow | Field captures an inspection photo offline, reopens the outbox after a restart, syncs with Honua Server, and compares the downloaded photo with the device copy. [Device test coverage](docs/guides/validation-strategy.md#installed-field-app) |
@@ -277,13 +274,14 @@ src/
   Honua.Mobile.Sdk/           Core mobile client: transport, auth, gRPC/REST, scenes
   Honua.Mobile.Offline/       GeoPackage storage, sync engine, conflicts, map download
   Honua.Mobile.Maui/          MAUI platform integration, native display and location
-  Honua.Embed/                @honua-io/embed web component package (tests/ inside)
+  Honua.Mobile.Maui.Maps/     MAUI map control and native WebView handlers
+  Honua.Mobile.MapHost/       MapLibre WebView host page for the map control (tests/ inside)
 apps/
   Honua.Mobile.App/           Reference MAUI application
 tools/
   Honua.Migrate.Maui*/        ArcGIS Maps SDK -> Honua migration codemod + CLI
 templates/                    honua-fieldcollector project template
-examples/                     Field collection, embed and scene samples
+examples/                     Runnable samples
 tests/                        Sdk / Offline / Maui / ServerIntegration /
                               Smoke / PlatformSmoke test projects; tests/seed has the vendored seed SQL
 contracts/                    Cross-repo SDK contract harmonization fixtures
@@ -304,7 +302,7 @@ scripts/validate-local.sh
 ```
 
 The script restores, builds, runs .NET tests and smoke tests, verifies format
-for the core source projects, and runs the `@honua-io/embed` npm build/tests.
+for the core source projects, and runs the map host npm typecheck, build and tests.
 The solution includes the platform smoke app. Install the matching MAUI
 workloads and platform SDKs for your host before running it.
 
@@ -315,9 +313,9 @@ dotnet restore Honua.Mobile.sln
 dotnet build Honua.Mobile.sln
 dotnet test Honua.Mobile.sln
 dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj
-npm ci --prefix src/Honua.Embed
-npm run build --prefix src/Honua.Embed
-npm test --prefix src/Honua.Embed
+npm ci --prefix src/Honua.Mobile.MapHost
+npm run build --prefix src/Honua.Mobile.MapHost
+npm test --prefix src/Honua.Mobile.MapHost
 ```
 
 Building Android targets requires a configured Android SDK; iOS/Mac Catalyst

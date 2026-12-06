@@ -45,8 +45,8 @@ A MAUI app built on the ArcGIS Maps SDK for .NET is different in kind:
    1:1 type-for-type Honua equivalent to retarget to.
 2. **The map control is a native renderer, not a thin client.** `Esri.ArcGISRuntime.Maui.MapView`
    owns its own rendering surface and interaction model. Honua's display path is
-   a different architecture (native display adapter boundary + the `@honua/embed`
-   viewer for web) — see
+   a different architecture (a MapLibre WebView host behind the native display
+   adapter boundary) — see
    [Native Display and Location Integration](native-display-and-location.md). You
    reimplement the map page; you do not retarget a control constructor.
 3. **Behavioral semantics differ.** Esri's offline model (`GeodatabaseSyncTask` /
@@ -113,9 +113,9 @@ mechanical rewrite.
 
 | ArcGIS Maps SDK for .NET | Honua Mobile SDK (MAUI) |
 |--------------------------|-------------------------|
-| `Esri.ArcGISRuntime.Maui.MapView` in XAML | Honua native display adapter — see [Native Display and Location Integration](native-display-and-location.md); web/embed via `<honua-map>` (see [Embeddable Map](embeddable-map.md)) |
+| `Esri.ArcGISRuntime.Maui.MapView` in XAML | Honua native display adapter — see [Native Display and Location Integration](native-display-and-location.md) |
 | `new Map(BasemapStyle.ArcGISTopographic)` | Server-managed basemap / map-area package (`AddHonuaMapAreaDownload()`) |
-| `SceneView` + `Scene` + 3D Tiles | `AddHonuaScenes()` + `HonuaSceneMetadata` discovery — see [3D Scene Embed](3d-scene-embed.md) |
+| `SceneView` + `Scene` + 3D Tiles | `AddHonuaScenes()` + `HonuaSceneMetadata` discovery |
 | `GraphicsOverlay` / `Graphic` | Reimplement as Honua display overlays via the display adapter (no direct port) |
 | `LocationDisplay` on `MapView` | Device location lifecycle via the native location integration |
 
