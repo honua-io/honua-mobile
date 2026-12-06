@@ -364,7 +364,7 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
     this.dispatchEvent(new CustomEvent('honua-scene-config-change', {
       bubbles: true,
       composed: true,
-      detail: this.config,
+      detail: this.#publicConfig(),
     }));
     this.#extensionHost.configChanged();
 
@@ -709,7 +709,7 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
         bubbles: true,
         composed: true,
         detail: {
-          config: this.config,
+          config: this.#publicConfig(),
           widget: this.#widget,
           tileset: this.#tileset,
         },
@@ -961,7 +961,7 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
         bubbles: true,
         composed: true,
         detail: {
-          config: this.config,
+          config: this.#publicConfig(),
           x: event.position.x,
           y: event.position.y,
           picked,
@@ -1042,19 +1042,20 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
   }
 
   #cameraDetail(): HonuaSceneCameraChangeDetail {
+    const publicConfig = this.#publicConfig();
     if (!this.#widget || !this.#cesium) {
       return {
-        config: this.config,
+        config: publicConfig,
         center: null,
         height: null,
-        orientation: this.config.orientation,
+        orientation: publicConfig.orientation,
       };
     }
 
     const { Math: CesiumMath } = this.#cesium;
     const position = this.#widget.camera.positionCartographic;
     return {
-      config: this.config,
+      config: publicConfig,
       center: {
         latitude: CesiumMath.toDegrees(position.latitude),
         longitude: CesiumMath.toDegrees(position.longitude),
@@ -1068,8 +1069,15 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
     };
   }
 
+  #publicConfig(): HonuaSceneConfig {
+    return {
+      ...this.config,
+      ionToken: null,
+    };
+  }
+
   #configureCesiumAssets(cesium: CesiumModule, config: HonuaSceneConfig): void {
-    const baseUrl = config.cesiumBaseUrl ?? defaultCesiumBaseUrl();
+    const baseUrl = normalizeBaseUrl(config.cesiumBaseUrl) ?? defaultCesiumBaseUrl();
     (cesium.buildModuleUrl as BuildModuleUrl).setBaseUrl?.(baseUrl);
 
     if (typeof window !== 'undefined') {
@@ -1080,7 +1088,7 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
   }
 
   #appendCesiumStyles(config: HonuaSceneConfig): void {
-    const href = `${config.cesiumBaseUrl ?? defaultCesiumBaseUrl()}Widgets/widgets.css`;
+    const href = `${normalizeBaseUrl(config.cesiumBaseUrl) ?? defaultCesiumBaseUrl()}Widgets/widgets.css`;
     const existing = this.#root.querySelector<HTMLLinkElement>('link[data-cesium-widgets]');
     if (existing) {
       existing.href = href;
@@ -1336,7 +1344,7 @@ export class HonuaSceneElement extends HonuaHTMLElementBase {
       bubbles: true,
       composed: true,
       detail: {
-        config: this.config,
+        config: this.#publicConfig(),
         source,
         code,
         message,
@@ -1420,9 +1428,46 @@ function emptyToNull(value: string | null): string | null {
   return trimmed ? trimmed : null;
 }
 
+const CESIUM_BASE_URL_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const CESIUM_BASE_URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const CESIUM_BASE_URL_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 function normalizeBaseUrl(value: string | null): string | null {
   const trimmed = emptyToNull(value);
-  if (!trimmed) {
+  if (!trimmed || CESIUM_BASE_URL_CONTROL_CHARS.test(trimmed) || trimmed.includes('\\')) {
+    return null;
+  }
+
+  if (trimmed.startsWith('//')) {
+    return null;
+  }
+
+  if (CESIUM_BASE_URL_SCHEME.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp = parsed.protocol === 'http:' && CESIUM_BASE_URL_LOCAL_HOSTS.has(parsed.hostname.toLowerCase());
+    if ((!isHttps && !isLocalHttp) || parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return null;
+    }
+
+    const normalized = parsed.href;
+    return normalized.endsWith('/') ? normalized : `${normalized}/`;
+  }
+
+  let resolved: URL;
+  try {
+    resolved = new URL(trimmed, 'https://honua-origin.invalid/');
+  } catch {
+    return null;
+  }
+
+  if (resolved.origin !== 'https://honua-origin.invalid' || resolved.search || resolved.hash) {
     return null;
   }
 

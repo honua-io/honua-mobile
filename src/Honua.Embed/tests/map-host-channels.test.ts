@@ -84,4 +84,112 @@ describe('native host channels', () => {
     mount();
     expect(postMessage).not.toHaveBeenCalled();
   });
+
+  it('verifies event.origin on Android WebView window messages', () => {
+    const { page, mount } = host('https://app.honua.local');
+    mount();
+
+    // Trusted application origin is accepted.
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'trusted-origin',
+      origin: 'https://app.honua.local',
+    }));
+    // Native Android WebView.postWebMessage delivers empty origin with null source.
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'native-android',
+      origin: '',
+      source: null,
+    }));
+
+    // Untrusted origins and opaque/sandboxed origins are rejected.
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'evil-origin',
+      origin: 'https://evil.example',
+    }));
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'cleartext-origin',
+      origin: 'http://app.honua.local',
+    }));
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'opaque-origin',
+      origin: 'null',
+    }));
+    page.dispatchEvent(new MessageEvent('message', {
+      data: 'spoofed-source',
+      origin: '',
+      source: window,
+    }));
+
+    expect(bridge.receive).toHaveBeenCalledTimes(2);
+    expect(bridge.receive).toHaveBeenNthCalledWith(1, 'trusted-origin');
+    expect(bridge.receive).toHaveBeenNthCalledWith(2, 'native-android');
+  });
+
+  it('verifies event.origin on Windows WebView2 channel messages', () => {
+    const webview = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+    const page = Object.assign(new EventTarget(), {
+      fetch: vi.fn<typeof fetch>(),
+      location: new URL('http://127.0.0.1:4173/map-host/map-host.html'),
+      top: {} as EventTarget,
+      chrome: { webview },
+    });
+    page.top = page;
+
+    mountMapHost(page as unknown as Window, document.createElement('div'));
+
+    webview.dispatchEvent(new MessageEvent('message', { data: 'native-webview2' }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'native-webview2-source',
+      origin: '',
+      source: webview as unknown as MessageEventSource,
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'same-origin',
+      origin: 'http://127.0.0.1:4173',
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'untrusted',
+      origin: 'https://evil.example',
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'opaque',
+      origin: 'null',
+    }));
+
+    expect(bridge.receive).toHaveBeenCalledTimes(3);
+    expect(bridge.receive).toHaveBeenNthCalledWith(1, 'native-webview2');
+    expect(bridge.receive).toHaveBeenNthCalledWith(2, 'native-webview2-source');
+    expect(bridge.receive).toHaveBeenNthCalledWith(3, 'same-origin');
+  });
+
+  it('rejects opaque null and spoofed empty-origin messages when Windows host origin is opaque', () => {
+    const webview = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+    const page = Object.assign(new EventTarget(), {
+      fetch: vi.fn<typeof fetch>(),
+      location: { origin: 'null', protocol: 'file:', host: '' },
+      top: {} as EventTarget,
+      chrome: { webview },
+    });
+    page.top = page;
+
+    mountMapHost(page as unknown as Window, document.createElement('div'));
+
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'opaque-origin',
+      origin: 'null',
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'spoofed-source',
+      origin: '',
+      source: window,
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
+      data: 'native-webview2',
+      origin: '',
+      source: null,
+    }));
+
+    expect(bridge.receive).toHaveBeenCalledTimes(1);
+    expect(bridge.receive).toHaveBeenCalledWith('native-webview2');
+  });
 });

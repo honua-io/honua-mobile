@@ -158,4 +158,63 @@ describe('honua-map', () => {
 
     expect(visibleText.toLowerCase()).not.toContain('honua');
   });
+
+  it('redacts apiKey from map lifecycle and interaction event details', () => {
+    const element = document.createElement('honua-map') as HonuaMapElement;
+    element.setAttribute('service-url', 'https://services.honua.test/FeatureServer');
+    element.setAttribute('api-key', 'top-secret-api-key');
+    element.setAttribute('search', '');
+    element.setAttribute('identify', '');
+
+    const events: Array<{ type: string; detail: unknown }> = [];
+    for (const type of ['honua-map-ready', 'honua-map-config-change', 'honua-map-search', 'honua-map-identify']) {
+      element.addEventListener(type, (event) => {
+        events.push({ type, detail: (event as CustomEvent).detail });
+      });
+    }
+
+    document.body.append(element);
+    element.setAttribute('zoom', '14');
+    const input = element.shadowRoot!.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const form = element.shadowRoot!.querySelector<HTMLFormElement>('form')!;
+    input.value = 'hydrants';
+    form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    element.identifyAt(10, 20);
+
+    expect(events.map((item) => item.type)).toEqual([
+      'honua-map-ready',
+      'honua-map-config-change',
+      'honua-map-search',
+      'honua-map-identify',
+    ]);
+    expect(element.config.apiKey).toBe('top-secret-api-key');
+    expect(JSON.stringify(events)).not.toContain('top-secret-api-key');
+    expect((events[0].detail as { apiKey: string | null }).apiKey).toBeNull();
+    expect((events[1].detail as { apiKey: string | null }).apiKey).toBeNull();
+    expect((events[2].detail as { config: { apiKey: string | null } }).config.apiKey).toBeNull();
+    expect((events[3].detail as { config: { apiKey: string | null } }).config.apiKey).toBeNull();
+  });
+
+  it('shares a single adopted CSSStyleSheet across map instances and falls back to <style> when unavailable', () => {
+    const first = document.createElement('honua-map');
+    const second = document.createElement('honua-map');
+    document.body.append(first, second);
+
+    const firstSheets = first.shadowRoot!.adoptedStyleSheets;
+    const secondSheets = second.shadowRoot!.adoptedStyleSheets;
+    expect(firstSheets.length).toBeGreaterThan(0);
+    expect(firstSheets[0]).toBe(secondSheets[0]);
+    expect(first.shadowRoot!.querySelector('style')).toBeNull();
+    expect(second.shadowRoot!.querySelector('style')).toBeNull();
+
+    const originalCssStyleSheet = globalThis.CSSStyleSheet;
+    vi.stubGlobal('CSSStyleSheet', undefined);
+    try {
+      const fallback = document.createElement('honua-map');
+      document.body.append(fallback);
+      expect(fallback.shadowRoot!.querySelector('style')?.textContent).toContain('--honua-map-background');
+    } finally {
+      vi.stubGlobal('CSSStyleSheet', originalCssStyleSheet);
+    }
+  });
 });

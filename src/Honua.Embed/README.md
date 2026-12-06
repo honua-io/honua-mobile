@@ -142,7 +142,7 @@ references.
 | `terrain-asset` | Optional package-local terrain asset path resolved by `packageAssetResolver`. |
 | `package-expires-at` | Offline-use expiry timestamp. Expired packages emit `expired-package`. |
 | `ion-token` | Optional Cesium ion token. It is not rendered. |
-| `cesium-base-url` | Optional URL for hosted Cesium `Assets`, `Workers`, `ThirdParty`, and `Widgets`. |
+| `cesium-base-url` | Optional URL for hosted Cesium `Assets`, `Workers`, `ThirdParty`, and `Widgets` (`https:`, same-origin relative path, or `http://localhost` / `http://127.0.0.1` for local dev). |
 | `metadata-url` | URL of a `honua-scene-metadata/v1` document. The scene fetches and parses it, then emits `honua-scene-metadata-change`. |
 | `center` | Initial latitude/longitude pair, for example `21.3069,-157.8583`. |
 | `height` | Initial camera height in meters. |
@@ -355,9 +355,19 @@ The iframe shell imports `../iframe.js`, hydrates a full-frame `<honua-map>`
 from the query string, and forwards `honua-map-ready`,
 `honua-map-config-change`, `honua-map-search`, and `honua-map-identify` to the
 parent window with `{ source: 'honua-map-iframe', version: 1, type, detail }`.
-Set `parentOrigin` when generating snippets so forwarded messages are scoped to
-the embedding application origin. If a `parent-origin` query value is malformed,
-the iframe disables parent event forwarding instead of falling back to `*`.
+Credentials (`apiKey`, `ionToken`) are stripped from forwarded event details.
+Set an explicit `http:`/`https:` `parentOrigin` when generating snippets so
+forwarded messages and inbound `honua-map-configure` commands are scoped to the
+embedding application origin. When `parent-origin` is omitted, set to `*`, or
+malformed, the iframe disables both parent event forwarding and inbound
+configure commands instead of falling back to `*`. Generated iframe snippets
+default to `sandbox="allow-scripts allow-forms"` (omitting `allow-same-origin`
+when `parentOrigin` is omitted, relative, or same-origin with `iframeUrl`) and
+include `allow-same-origin` only when an explicit cross-origin `parentOrigin`
+differs from an absolute `http:`/`https:` `iframeUrl` origin (preserving
+origin-scoped `postMessage` and configure commands without enabling same-origin
+sandbox escape). A security warning comment is prepended whenever
+`includeCredentials: true` embeds a credential in query parameters or markup.
 
 Hosts can validate and subscribe to forwarded iframe events from the browser
 entrypoint. The `origin` filter is the iframe shell origin.
