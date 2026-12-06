@@ -1,14 +1,14 @@
 <Project>
   <PropertyGroup>
     <!-- Released Honua .NET SDK train with net11.0 assets. -->
-    <HonuaSdkDotNetTrainVersion>6.3.0</HonuaSdkDotNetTrainVersion>
-    <HonuaSdkDotNetTrainTag>dotnet-sdk-v6.3.0</HonuaSdkDotNetTrainTag>
+    <HonuaSdkDotNetTrainVersion>6.4.0</HonuaSdkDotNetTrainVersion>
+    <HonuaSdkDotNetTrainTag>dotnet-sdk-v6.4.0</HonuaSdkDotNetTrainTag>
     <HonuaSdkDotNetTrainRepository>honua-io/honua-sdk-dotnet</HonuaSdkDotNetTrainRepository>
-    <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v6.3.0</HonuaSdkDotNetTrainReleaseUrl>
-    <HonuaSdkDotNetTrainReleaseCommit>c4d93744d3280cdf9a5b9396a92df69149ee6206</HonuaSdkDotNetTrainReleaseCommit>
-    <HonuaSdkDotNetTrainReleasePublishedAt>2026-12-02T14:25:44Z</HonuaSdkDotNetTrainReleasePublishedAt>
+    <HonuaSdkDotNetTrainReleaseUrl>https://github.com/honua-io/honua-sdk-dotnet/releases/tag/dotnet-sdk-v6.4.0</HonuaSdkDotNetTrainReleaseUrl>
+    <HonuaSdkDotNetTrainReleaseCommit>f855557a1aa94d018d08facd48ea0ce89895f438</HonuaSdkDotNetTrainReleaseCommit>
+    <HonuaSdkDotNetTrainReleasePublishedAt>2026-12-03T03:32:21Z</HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
-    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.3.0</HonuaWorkTasksSdkVersion>
+    <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">6.4.0</HonuaWorkTasksSdkVersion>
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--
