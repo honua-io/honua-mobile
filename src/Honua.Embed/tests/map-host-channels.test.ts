@@ -139,6 +139,11 @@ describe('native host channels', () => {
 
     webview.dispatchEvent(new MessageEvent('message', { data: 'native-webview2' }));
     webview.dispatchEvent(new MessageEvent('message', {
+      data: 'native-webview2-source',
+      origin: '',
+      source: webview as unknown as MessageEventSource,
+    }));
+    webview.dispatchEvent(new MessageEvent('message', {
       data: 'same-origin',
       origin: 'http://127.0.0.1:4173',
     }));
@@ -151,9 +156,10 @@ describe('native host channels', () => {
       origin: 'null',
     }));
 
-    expect(bridge.receive).toHaveBeenCalledTimes(2);
+    expect(bridge.receive).toHaveBeenCalledTimes(3);
     expect(bridge.receive).toHaveBeenNthCalledWith(1, 'native-webview2');
-    expect(bridge.receive).toHaveBeenNthCalledWith(2, 'same-origin');
+    expect(bridge.receive).toHaveBeenNthCalledWith(2, 'native-webview2-source');
+    expect(bridge.receive).toHaveBeenNthCalledWith(3, 'same-origin');
   });
 
   it('rejects opaque null and spoofed empty-origin messages when Windows host origin is opaque', () => {
