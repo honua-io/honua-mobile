@@ -50,7 +50,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         var anchors = new FeatureQueryRequest
         {
             Source = FeatureSource(),
-            ObjectIds = [6891001, 6891002, 6891003],
+            Ids = [6891001, 6891002, 6891003],
             Fields = ["objectid", "globalid", "status", "notes"],
             IncludeGeometry = false,
         };
@@ -106,7 +106,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         var readback = await client.QueryAsync(new FeatureQueryRequest
         {
             Source = FeatureSource(),
-            ObjectIds = [Assert.Single(add.AddResults).ObjectId!.Value],
+            Ids = [Assert.Single(add.AddResults).ObjectId!.Value],
             Fields = ["objectid"],
             IncludeGeometry = false,
         });

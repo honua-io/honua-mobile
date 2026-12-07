@@ -1835,7 +1835,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             var deleteTarget = await client.QueryAsync(new FeatureQueryRequest
             {
                 Source = _source,
-                ObjectIds = [Rows.DeleteId],
+                Ids = [Rows.DeleteId],
                 Fields = ["objectid"],
                 IncludeGeometry = false,
             });

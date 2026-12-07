@@ -55,7 +55,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
         {
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
             Filter = "status = 'open'",
-            ObjectIds = [1, 2],
+            Ids = [1, 2],
             Fields = ["objectid", "name"],
             IncludeGeometry = false,
             Offset = 10,
