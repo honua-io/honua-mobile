@@ -8,46 +8,72 @@ assigned work.
 Initialize a SQLCipher-backed `GeoPackageSyncStore` with the app's durable
 encryption key. Construct `OfflineAssignedWork` with that store, a
 `WorkTaskClient` authenticated as the signed-in worker, and an
-`AssignedWorkScope` built from the canonical server identity, stable
-authenticated subject, service ID and exact assignee handle. Only reuse the
-adapter while that identity and its credentials remain active.
+`AssignedWorkScope`. On shared devices, construct the scope with
+`AssignedWorkScope.FromVerifiedSession` (which requires a server-verified
+`HonuaAuthenticatedActorSession.PersonalActorId` and fails closed for shared or
+API-key credentials) or `AssignedWorkScope.ForFederatedAccount` (which keys the
+local encrypted partition by canonical deployment, identity provider issuer,
+subject, service ID, and server assignee handle so two workers with the same
+subject at different identity providers cannot read or replay each other's
+tasks, summaries, pinned forms, or queued commands). Only reuse the adapter
+while that identity and its credentials remain active.
 
 - Run `RefreshAsync` online to replace the cached list after all pages succeed.
-  `ReadAsync` reads the cached tasks and journal offline. The app can use the
-  server's permitted actions and due dates when presenting the tasks.
-- Use `RefreshWithAssetsAsync` with the same active account's authorized asset
-  reader to cache asset summaries alongside the task list. Resolve the
+  `ReadAsync` reads the cached tasks, asset summaries, pinned forms, and journal
+  offline. The app can use the server's permitted actions and due dates when
+  presenting the tasks.
+- Use `RefreshWithAssetsAsync` or `RefreshWithContextAsync` with the same active
+  account's authorized asset and pinned-form readers to cache asset summaries
+  and `AssignedPinnedForm` packages alongside the task list. Resolve the
   asset within the task's authoritative profile or layer, since an asset ID
   alone does not identify a record across profiles. A successful full
-  refresh replaces the prior summaries. An incomplete refresh preserves the
-  previous assignments and summaries, apart from explicitly denied assets.
-  The asset reader must propagate transient failures and return null only
-  when the asset is absent or inaccessible. A successful task-only
-  `RefreshAsync` clears summaries because it does not reauthorize them.
-- Read the pinned form ID and version from the cached task. The completion
-  request must use that pin. Use `QueueCompletionWithAttachmentsAsync` to
-  commit durable local file IDs alongside the request. The app owns the
-  referenced files and their retention. These IDs remain in the encrypted
-  command journal even if the assignment or asset becomes inaccessible.
-  The current shared completion contract cannot upload these local IDs.
+  refresh replaces the prior summaries and pinned forms. An incomplete refresh
+  preserves the previous assignments, summaries, and pinned forms, apart from
+  explicitly denied assets or forms. The readers must propagate transient
+  failures and return null only when the asset or form is absent or
+  inaccessible. A successful task-only `RefreshAsync` clears summaries and
+  pinned forms because it does not reauthorize them.
+- Read the pinned form ID and version from the cached task (and parse the cached
+  package offline via `AssignedPinnedForm.ToPublishedFormPackage()`). The
+  completion request must use that pin. Use
+  `QueueCompletionWithAttachmentsAsync` to commit durable local file IDs (and
+  optional stable client `AttachmentId`, SHA-256, and byte-length metadata)
+  alongside the request. The app owns the referenced files and their retention.
+  These references remain in the encrypted command journal even if the
+  assignment or asset becomes inaccessible.
 - Use `QueueTransitionAsync` or `QueueCompletionAsync` with a fresh command
   ID and the cached task version for each new action. Queueing commits the
   request before any upload. A task has at most one pending local command.
-- Use `QueueAssetRequestAsync` to persist a title and caller-supplied
-  asset and profile IDs for a new request. The asset can come from a separately
-  authorized map. The server authorizes the create at replay time. A denied
-  request remains in that account’s journal for review. Allocate one client task ID and one
-  command ID and retain both when retrying the same request. The typed request
-  accepts only the canonical service ID, asset and profile IDs, title, and
-  the two client IDs. An accepted create stays in the command journal.
-  The assigned list reflects subsequent server assignments after refresh.
-- Call `ReplayAsync` after connectivity returns. A transport interruption
-  leaves the original command pending. Replay retains the original command ID
-  and expected version, and records the authoritative receipt, including a
-  duplicate receipt after a lost response. Version conflicts and rejections
-  stay in the journal for review. Refresh before queuing a replacement.
-  Removing a reassigned task from the assignment list preserves its command
-  history in the original account scope.
+- Use `QueueAssetRequestAsync` (or `QueueAssetRequestWithAttachmentsAsync` when
+  capturing offline request photos) to persist a title, optional notes, and
+  caller-supplied asset and profile IDs for a new request. The asset can come
+  from a separately authorized map. The server authorizes the create at replay
+  time. A denied request remains in that account's journal for review and can be
+  recovered with `RequeueCommandAsync`. Allocate one client task ID, one command
+  ID, and stable client photo `AttachmentId`s and retain them when retrying the
+  same request. An accepted create stays in the command journal. The assigned
+  list reflects subsequent server assignments after refresh.
+- Call `ReplayAsync`, `ReplayWithAttachmentsAsync`, or `ReplayWithProgressAsync`
+  after connectivity returns. `ReplayWithProgressAsync` accepts optional
+  `IAssignedWorkAttachmentClient` and `IAssignedAssetRequestPhotoClient`
+  implementations, `AssignedWorkReplayOptions` for bounded transient retries and
+  continue-on-failure behavior, and `IProgress<AssignedWorkReplayProgress>` for
+  per-command and per-attachment UI progress. A transport interruption leaves
+  the original command pending with durable failure diagnostics (`AttemptCount`,
+  `LastAttemptAt`, `LastError`, `LastErrorHttpStatus`) and preserves already
+  checkpointed `StagedAttachmentIds`. Replay retains the original command ID
+  and expected version, records the authoritative receipt (distinguishing
+  `AssignedCommandDisposition.Accepted` vs `PendingReview` vs `Conflict` vs
+  `Rejected`), and never submits an asset request with photos unless an
+  `IAssignedAssetRequestPhotoClient` is supplied. Version conflicts and
+  rejections stay in the journal for review without silently overwriting local
+  field answers or attachments. Use `SupersedeConflictedCommandAsync` after a
+  refresh to queue a replacement against the new version while keeping the
+  conflict audit entry, `RequeueCommandAsync` to retry a rejected command after
+  restoring permissions or clearing expired staged photos, `DismissCommandAsync`
+  to clear acknowledged terminal entries, and `CancelPendingCommandAsync` to
+  discard an unconfirmed local command. Removing a reassigned task from the
+  assignment list preserves its command history in the original account scope.
 
 If the user cancels replay before a definitive response, read the journal on
 reopen and replay pending commands with their existing IDs. If replay already
@@ -127,7 +153,7 @@ before running the script:
 | `HONUA_ASSET_E2E_SERVER_PUBLISH` | Directory containing the published `Honua.Server` executable |
 | `HONUA_ASSET_E2E_FIELD_CHECKOUT` | Field checkout with the published workbook fixture under `scripts/e2e/fixtures` |
 | `HONUA_ASSET_E2E_NUGET_CONFIG` | Absolute path to a NuGet config resolving the pinned `Honua.Sdk.Field` package |
-| `HONUA_ASSET_E2E_TASK_SDK_VERSION` | Exact `Honua.Sdk.Field` NuGet version (use `6.2.0` for this release) |
+| `HONUA_ASSET_E2E_TASK_SDK_VERSION` | Exact `Honua.Sdk.Field` NuGet version (use `7.0.0` for this release) |
 | `HONUA_ASSET_E2E_REPORT_DIR` | Optional report directory, defaults to `TestResults/asset-request` |
 | `HONUA_ASSET_E2E_PORT` | Optional unused loopback TLS port, defaults to 5196 |
 
