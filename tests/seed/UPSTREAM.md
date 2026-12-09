@@ -35,10 +35,10 @@ section below.
 | --- | --- |
 | Upstream path | `tests/seed/mobile-offline-demo-v1.sql` |
 | Upstream repo | `honua-io/honua-server` |
-| Upstream blob SHA | `8f684186c6e564b6ebbfdb4d2138dbb4d3429e2c` |
-| Upstream `trunk` commit at fetch time | `fc275f3d63f4a73f5fbf34338abbb3732f711b1f` |
-| Vendored on | 2026-11-14 |
-| Bytes | 15546 |
+| Upstream blob SHA | `4a95811b34eff17de8de8baa9523793174fe71bd` |
+| Upstream `trunk` commit at fetch time | `9cd51e354c7c3c76391bd5d4851726a0d2e13f6e` |
+| Vendored on | 2026-12-09 |
+| Bytes | 15845 |
 
 When updating, refresh every row above (the blob SHA in particular --
 that's what the sync script checks against to detect drift).
