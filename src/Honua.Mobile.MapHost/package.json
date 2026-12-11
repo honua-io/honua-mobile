@@ -12,7 +12,7 @@
     "test:browser": "playwright test --config e2e/playwright.config.mjs"
   },
   "dependencies": {
-    "maplibre-gl": "^6.20.0",
+    "maplibre-gl": "^6.21.0",
     "pmtiles": "^4.5.0"
   },
   "devDependencies": {
