@@ -12,7 +12,7 @@
     <HonuaSdkDotNetTrainReleasePublishedAt>2026-12-06T22:34:21Z</HonuaSdkDotNetTrainReleasePublishedAt>
     <!-- Exact public Honua.Sdk.Field version used by the assigned-work adapter. -->
     <HonuaWorkTasksSdkVersion Condition="'$(HonuaWorkTasksSdkVersion)' == ''">7.0.0</HonuaWorkTasksSdkVersion>
-    <MauiVersion>11.0.10</MauiVersion>
+    <MauiVersion>11.0.20</MauiVersion>
 
     <!--
       geospatial-grpc conformance fixtures — pinned source of truth for the

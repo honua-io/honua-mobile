@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Http" VersionOverride="11.0.1" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <PackageReference Include="Honua.Sdk.Abstractions" />
     <PackageReference Include="Honua.Sdk.GeoServices" />
