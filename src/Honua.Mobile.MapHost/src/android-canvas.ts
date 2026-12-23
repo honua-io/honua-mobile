@@ -7,7 +7,8 @@ const FRAMES_TO_CHECK_AFTER_ALLOCATION = 4;
  * Android WebView can report the correct WebGL dimensions after native layout while its drawing buffer
  * drops every draw without a WebGL error. It can also swap in such a buffer after it presents a good frame.
  * Allocate the buffer again at each new size, and whenever a frame of the map did not reach it. The first frames
- * after an allocation are checked, and later only the frame on which the map comes to rest.
+ * after an allocation are checked, and later only the frame on which the map comes to rest. A buffer counts as
+ * working once it kept all of the first frames, so buffers that break one after another reach the limit.
  * MapLibre's camera, effective DPI and GL state stay intact.
  */
 export function arrangeAndroidCanvas(map: MapLibre) {
@@ -40,7 +41,7 @@ export function arrangeAndroidCanvas(map: MapLibre) {
     if (isNewSize()) {
       schedule();
     } else if (keepsDrawnPixels(gl)) {
-      allocations = 0;
+      if (!framesToCheck) allocations = 0;
     } else if (allocations < MAX_ALLOCATIONS_IN_A_ROW) {
       schedule();
     } else {

@@ -12,12 +12,12 @@ function createMap(background = OPAQUE) {
     colorMask: [true, false, true, false], hasScissorTest: false,
   };
   const state: Record<string, unknown> = { ...originalState };
-  const buffer = { isBroken: false, allocations: 0, pixel: TRANSPARENT, onAllocate: () => {} };
+  const buffer = { isBroken: false, isContextLost: false, allocations: 0, pixel: TRANSPARENT, onAllocate: () => {} };
   const draw = (pixel: number[]) => { if (!buffer.isBroken) buffer.pixel = pixel; };
   const gl = {
     FRAMEBUFFER_BINDING: 'framebuffer', SCISSOR_BOX: 'scissorBox', COLOR_CLEAR_VALUE: 'clearColor', COLOR_WRITEMASK: 'colorMask',
     drawingBufferWidth: 320,
-    isContextLost: () => false,
+    isContextLost: () => buffer.isContextLost,
     isEnabled: () => state.hasScissorTest,
     enable: () => { state.hasScissorTest = true; },
     disable: () => { state.hasScissorTest = false; },
@@ -48,6 +48,7 @@ function createMap(background = OPAQUE) {
     render: () => { buffer.pixel = TRANSPARENT; draw(background); listeners.get('render')!(); },
     rest: () => listeners.get('idle')!(),
     resize: (height: number) => { size.height = height; listeners.get('resize')!(); },
+    remove: () => listeners.get('remove')!(),
   };
 }
 
@@ -121,5 +122,36 @@ describe('the Android map canvas', () => {
     resize(560);
     for (let count = 0; count < 5; count += 1) { runFrame(); render(); }
     expect(buffer.allocations).toBe(35);
+  });
+
+  it('stops when every drawing buffer of a moving map breaks after a good frame', () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { buffer, render } = createMap();
+    buffer.onAllocate = () => { buffer.isBroken = false; };
+    for (let count = 0; count < 300; count += 1) { render(); runFrame(); render(); buffer.isBroken = true; }
+    expect(buffer.allocations).toBe(30);
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a full set of attempts again after a drawing buffer proved to work', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { buffer, render, rest } = createMap();
+    for (let count = 0; count < 10; count += 1) { render(); runFrame(); }
+    buffer.isBroken = true;
+    render(); rest();
+    for (let count = 0; count < 50; count += 1) { runFrame(); render(); }
+    expect(buffer.allocations).toBe(31);
+  });
+
+  it('leaves the canvas alone while the context is lost and after the map is removed', () => {
+    const { buffer, render, rest, remove } = createMap();
+    buffer.isContextLost = true;
+    render(); rest();
+    expect(frames).toEqual([]);
+    buffer.isContextLost = false;
+    render();
+    remove();
+    runFrame();
+    expect(buffer.allocations).toBe(0);
   });
 });

@@ -305,6 +305,7 @@ jobs:
   maui-android:
     name: MAUI Android Build & Trim Smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: ${{ needs.changes.outputs.platform == 'true' }}
     permissions:
@@ -491,6 +492,7 @@ jobs:
   maui-ios:
     name: MAUI iOS Build & Simulator Smoke
     runs-on: xcode-27
+    timeout-minutes: 45
     needs: changes
     if: ${{ needs.changes.outputs.platform == 'true' }}
     permissions:
@@ -712,6 +714,7 @@ jobs:
   maui-windows:
     name: MAUI Windows Build
     runs-on: windows-latest
+    timeout-minutes: 45
     needs: changes
     if: ${{ needs.changes.outputs.platform == 'true' }}
     permissions:
