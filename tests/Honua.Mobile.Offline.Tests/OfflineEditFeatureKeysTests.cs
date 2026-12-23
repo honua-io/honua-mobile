@@ -15,7 +15,7 @@ public sealed class OfflineEditFeatureKeysTests
     [InlineData("""{"feature":{"attributes":{"objectid":0,"name":"new"}}}""", "")]
     [InlineData("""{"edit":{"feature":{"id":"site-7","objectId":7,"attributes":{"objectid":7}}}}""", "7,site-7")]
     [InlineData("""{"edit":{"patch":{"id":"site-7","objectId":7,"patch":{"id":9}}}}""", "7,site-7")]
-    [InlineData("""{"edit":{"deleteObjectIds":[7,8]}}""", "7,8")]
+    [InlineData("""{"edit":{"deleteIds":["site-7","site-8"],"deleteObjectIds":[7,8]}}""", "7,8,site-7,site-8")]
     [InlineData("{}", "")]
     [InlineData("not json", "")]
     public void Read_FindsEveryFeatureTheEditChanges(string payloadJson, string expectedKeys)

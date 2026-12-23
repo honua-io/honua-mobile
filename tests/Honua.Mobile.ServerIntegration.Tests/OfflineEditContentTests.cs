@@ -77,6 +77,28 @@ public sealed class OfflineEditContentTests
         Assert.Equal(0, await device.Store.CountPendingAsync());
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task WaitingDelete_HoldsBackLaterEditsOfEveryFeatureItNames(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.Note.Length == 0 ? EditReply.ServerError : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueAsync(device.CreateEntry("delete", OfflineEditOperationKind.Delete) with { DeleteIds = ["7", "8"] });
+        await device.QueueUpdateAsync("second-feature", 8, "later");
+        await device.QueueUpdateAsync("other-feature", 9, "other");
+
+        await device.SyncAsync();
+
+        Assert.Equal([9], server.Notes.Keys);
+    }
+
     private static Dictionary<string, (OfflineEditOperationKind Kind, FeatureEditRequest Edit)> CreateEdits(OfflineSetup setup)
     {
         var isOgc = setup == OfflineSetup.SdkOverOgc;

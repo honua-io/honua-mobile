@@ -64,7 +64,7 @@ internal static class OfflineEditFeatureKeys
                 case "feature" or "patch":
                     ReadFeatures(property.Value, keys);
                     break;
-                case "deleteObjectIds":
+                case "deleteIds" or "deleteObjectIds":
                     AddKeys(property.Value, keys);
                     break;
             }
