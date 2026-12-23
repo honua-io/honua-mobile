@@ -223,6 +223,7 @@ jobs:
             --logger "console;verbosity=normal" \
             --results-directory ./TestResults \
             --blame-hang-timeout 5m
+          python3 scripts/ci/check_test_skips.py ./TestResults
 
       - name: Collect container logs on failure
         if: failure()

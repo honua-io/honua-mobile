@@ -54,7 +54,7 @@ jobs:
 
       - name: Test the rules of the gate
         run: |
-          python3 -m unittest scripts/ci/test_ci_gate.py
+          python3 -m unittest scripts/ci/test_*.py
           python3 scripts/test-android-native-replica-gate.py
 
       - name: Select the jobs that this change needs
@@ -256,6 +256,7 @@ jobs:
         run: |
           dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
             --no-build --no-restore --configuration Release \
+            --filter "FullyQualifiedName!~LiveHonuaServerInteractionTests" \
             --logger "trx;LogFileName=server-integration-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
@@ -278,6 +279,9 @@ jobs:
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
             --collect:"XPlat Code Coverage"
+
+      - name: Refuse skipped tests without a reason
+        run: python3 scripts/ci/check_test_skips.py ./TestResults
 
       - name: Run Map Host Tests
         run: npm test --prefix src/Honua.Mobile.MapHost
@@ -442,6 +446,20 @@ jobs:
       - name: Start the pinned Honua Server and its database
         id: server
         uses: honua-io/honua-server/.github/actions/sdk-conformance@020082b257f7eec4b5d87ed24b9511d9cc719439
+
+      - name: Query the server from the host
+        env:
+          HONUA_MOBILE_SMOKE_BASE_URL: ${{ steps.server.outputs.server-url }}
+          HONUA_MOBILE_SMOKE_API_KEY: ${{ steps.server.outputs.api-key }}
+          HONUA_MOBILE_SMOKE_SERVICE_ID: sdk_conformance
+          HONUA_MOBILE_SMOKE_LAYER_ID: "72007"
+        run: |
+          dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj \
+            --configuration Release \
+            --filter "FullyQualifiedName~LiveFeatureQuery" \
+            --logger "trx;LogFileName=live-query.trx" \
+            --results-directory ./LiveQueryResults
+          python3 scripts/ci/check_test_skips.py ./LiveQueryResults
 
       - name: Android API 33 platform smoke
         uses: reactivecircus/android-emulator-runner@v2
@@ -694,46 +712,6 @@ jobs:
       - name: Exercise the reference app map in WebView2
         run: ./scripts/run-windows-map-smoke.ps1
 
-  grpc-validation:
-    name: gRPC Protocol Validation
-    runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6.1.0
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-
-      - name: Configure GitHub Packages
-        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-        run: dotnet nuget update source github-honua --username "${{ github.actor }}" --password "${{ secrets.GITHUB_TOKEN }}" --store-password-in-clear-text
-
-      - name: Validate gRPC Protocol Compatibility
-        run: |
-          # Check if proto files are valid
-          if [ -d "proto" ]; then
-            echo "📡 Validating gRPC protocol definitions..."
-            # Add buf or protoc validation here if proto files exist
-            echo "✅ Proto validation passed"
-          else
-            echo "ℹ️ No proto files to validate"
-          fi
-
-      - name: SDK Integration Test
-        run: |
-          # Build a simple integration test to verify SDK can connect
-          echo "🔌 Testing SDK integration points..."
-          dotnet build src/Honua.Mobile.Sdk/Honua.Mobile.Sdk.csproj --configuration Release
-          echo "✅ SDK integration test passed"
-
   security:
     name: Security Scan
     runs-on: ubuntu-latest
@@ -809,9 +787,11 @@ jobs:
         run: |
           dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj \
             --no-build --no-restore --configuration Release \
+            --filter "FullyQualifiedName!~LiveFeatureQuery" \
             --logger "trx;LogFileName=smoke-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults
+          python3 scripts/ci/check_test_skips.py ./TestResults
 
       - name: Validate Performance Budgets
         run: |
@@ -895,7 +875,7 @@ jobs:
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
-    needs: [changes, build, test, grpc-validation, security, quality-gates]
+    needs: [changes, build, test, security, quality-gates]
     if: always()
     steps:
       - uses: actions/checkout@v7
@@ -907,4 +887,4 @@ jobs:
           NEEDS: ${{ toJson(needs) }}
         run: >-
           python3 scripts/ci/require_jobs.py changes=always
-          build=core test=core grpc-validation=core security=core quality-gates=core
+          build=core test=core security=core quality-gates=core

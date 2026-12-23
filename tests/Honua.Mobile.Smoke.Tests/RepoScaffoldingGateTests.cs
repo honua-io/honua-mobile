@@ -3,7 +3,7 @@ using System.Xml.Linq;
 
 namespace Honua.Mobile.Smoke.Tests;
 
-public sealed class RepoScaffoldingGateTests
+public sealed partial class RepoScaffoldingGateTests
 {
     private static readonly string[] MobilePackageProjects =
     [
@@ -164,6 +164,38 @@ public sealed class RepoScaffoldingGateTests
         Assert.DoesNotContain("github.actor !=", workflow);
         Assert.DoesNotContain("dependabot", workflow, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void Tests_NeverReturnBeforeTheyAssert()
+    {
+        var root = Path.Combine(FindRepositoryRoot(), "tests");
+        var silentPasses = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .SelectMany(path => FindSilentPasses(File.ReadAllText(path)).Select(line => $"{Path.GetRelativePath(root, path)}:{line}"));
+
+        Assert.Empty(silentPasses);
+    }
+
+    [Theory]
+    [InlineData("if (!IsConfigured)\n        {\n            return;\n        }\n        Assert.True(Works());", 1)]
+    [InlineData("if (!IsConfigured) return;\n        Assert.True(Works());", 1)]
+    [InlineData("Assert.True(Works());\n        if (isOffline)\n        {\n            return;\n        }\n        Assert.True(Syncs());", 0)]
+    [InlineData("Skip.IfNot(IsConfigured, \"No server\");\n        Assert.True(Works());", 0)]
+    public void FindSilentPasses_FindsAReturnWithoutAnAssertion(string body, int count)
+        => Assert.Equal(count, FindSilentPasses($"    [Fact]\n    public void Test()\n    {{\n        {body}\n    }}\n").Count());
+
+    /// <summary>Gives the line of every bare return that a test method can reach before its first assertion.</summary>
+    private static IEnumerable<int> FindSilentPasses(string source)
+        => TestMethodPattern().Matches(source)
+            .Select(method => method.Groups["body"])
+            .Select(body => (body.Index, Return: BareReturnPattern().Match(body.Value), Assertion: body.Value.IndexOf("Assert.", StringComparison.Ordinal)))
+            .Where(found => found.Return.Success && (found.Assertion < 0 || found.Return.Index < found.Assertion))
+            .Select(found => source[..(found.Index + found.Return.Index)].Count(character => character == '\n') + 1);
+
+    [GeneratedRegex(@"^    \[(Skippable)?(Fact|Theory)[^\n]*\n(    \[[^\n]*\n)*    public [^\n]*(\n        [^\n]*)*\n    \{(?<body>.*?)^    \}", RegexOptions.Multiline | RegexOptions.Singleline)]
+    private static partial Regex TestMethodPattern();
+
+    [GeneratedRegex(@"\breturn;")]
+    private static partial Regex BareReturnPattern();
 
     [Fact]
     public void SecurityAndDependencyAutomation_CoverDependabotAndTrivy()

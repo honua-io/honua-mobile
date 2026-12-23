@@ -4,13 +4,12 @@ namespace Honua.Mobile.Smoke.Tests;
 
 public sealed class AndroidStorePrereqsValidationTests
 {
-    [Fact]
+    private const string MissingTools = "The validation script needs tools that this machine does not have.";
+
+    [SkippableFact]
     public void ValidationScript_PassesCurrentRepo()
     {
-        if (!HasValidationScriptTools())
-        {
-            return;
-        }
+        Skip.IfNot(HasValidationScriptTools(), MissingTools);
 
         var root = FindRepositoryRoot();
         var result = RunValidationScript(root);
@@ -19,13 +18,10 @@ public sealed class AndroidStorePrereqsValidationTests
         Assert.Contains("workflow mapping", result.Output);
     }
 
-    [Fact]
+    [SkippableFact]
     public void ValidationScript_RejectsInvalidWorkflowMapping()
     {
-        if (!HasValidationScriptTools())
-        {
-            return;
-        }
+        Skip.IfNot(HasValidationScriptTools(), MissingTools);
 
         var root = FindRepositoryRoot();
         var workflowPath = Path.Combine(root, ".github", "workflows", "android-internal-distribution.yml");

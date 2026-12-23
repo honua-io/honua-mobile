@@ -168,19 +168,18 @@ The relevant workflows under `.github/workflows/`:
     with `TreatWarningsAsErrors`, plus
     `npm run build` for the map host; runs `dotnet format` checks.
   - `test` -- runs the 5 unit projects plus the
-    `Honua.Mobile.ServerIntegration.Tests` project; the 11
-    `LiveHonuaServerInteractionTests` report as **Skipped**
-    (`Xunit.SkippableFact`) here because `HONUA_MOBILE_LIVE_SERVER_TESTS`
-    is unset on the unit-test job. They run for real (and as a hard gate)
-    in the `Live Server Integration` workflow below.
+    `Honua.Mobile.ServerIntegration.Tests` project without
+    `LiveHonuaServerInteractionTests`, which run in the
+    `Live Server Integration` workflow below. A test that cannot run reports
+    **Skipped** with a reason, and the job fails unless
+    `tests/allowed-skips.json` lists the test with a reason and an expiry
+    date that has not passed.
   - `npm test` and the Chromium map host check run on the same job.
   - `maui-android`, `maui-ios`, `maui-windows` -- platform builds plus
     a gRPC query and an offline download in the installed app
     (`scripts/run-android-platform-smoke.py` against the pinned Honua Server,
     `scripts/run-ios-platform-smoke.sh` against a loopback server); skipped
     when no source changes. The iOS simulator also checks MAUI window activation.
-  - `grpc-validation` -- proto sanity check and an SDK build
-    integration step.
   - `security` -- Trivy filesystem scan plus CodeQL on the three core
     library projects.
   - `quality-gates` -- runs `Honua.Mobile.Smoke.Tests` and
