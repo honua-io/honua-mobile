@@ -84,7 +84,7 @@ honest gaps; the parenthesised reason indicates why.
 | Sync engine (queue, claim/lease, retry) | `OfflineSyncEngineTests.cs` (7), `HonuaApiOfflineOperationUploaderTests.cs` (10) | `OfflineServerIntegrationTests.cs` (3) | covered by `LiveHonuaServerInteractionTests.cs` | covered by cloud acceptance suite | N/A (deferred) | covered |
 | FeatureServer REST | `HonuaMobileClientHttpTests.cs` (17), `HonuaMobileSdkFeatureClientTests.cs` (5) | `SdkServerIntegrationTests.cs` (3) | covered by `LiveHonuaServerInteractionTests.cs` | covered by cloud acceptance suite | N/A (deferred) | covered |
 | OGC Features | `HonuaMobileClientHttpTests.cs` (subset of 17) | `SdkServerIntegrationTests.cs` (3) | covered by `LiveHonuaServerInteractionTests.cs` | N/A (manual) | N/A (deferred) | covered |
-| gRPC transport | `HonuaMobileClientHttpTests.cs` (subset), `HonuaMobileClientTransportSecurityTests.cs` (7), `grpc-validation` job in `ci.yml` | N/A (loopback uses REST) | `LiveHonuaServerInteractionTests.LiveImage_GrpcFeatureQueryAndEdit_RoundTrip` (unary RPC + ApplyEdits add) and `LiveImage_GrpcFeatureQueryStream_RoundTrip` (server-streaming RPC), both wired against the testcontainers gRPC endpoint (port 8081 / `HONUA_MOBILE_LIVE_SERVER_GRPC_URL`) with `allowRestFallbackOnGrpcFailure: false` | N/A (manual) | [Pixel 8 feature edit and attachment uploads](#installed-field-app) | unit + live + installed Field app |
+| gRPC transport | `HonuaMobileClientHttpTests.cs` (subset), `HonuaMobileClientTransportSecurityTests.cs` (7), installed-app query and download in the platform jobs of `ci.yml` | N/A (loopback uses REST) | `LiveHonuaServerInteractionTests.LiveImage_GrpcFeatureQueryAndEdit_RoundTrip` (unary RPC + ApplyEdits add) and `LiveImage_GrpcFeatureQueryStream_RoundTrip` (server-streaming RPC), both wired against the testcontainers gRPC endpoint (port 8081 / `HONUA_MOBILE_LIVE_SERVER_GRPC_URL`) with `allowRestFallbackOnGrpcFailure: false` | N/A (manual) | [Pixel 8 feature edit and attachment uploads](#installed-field-app) | unit + live + installed Field app |
 | Replica sync (delta, cursors) | `ReplicaSyncClientTests.cs` (12), `DeltaDownloadEngineTests.cs` (7) | N/A (future) | covered by `LiveHonuaServerInteractionTests.cs` | N/A (manual) | N/A (deferred) | unit + live |
 | Offline diagnostics / cache governance | `BackgroundPrefetchSchedulerTests.cs` (1), `GeoPackageSyncStoreTests.cs` | N/A (future) | N/A (future) | N/A (manual) | N/A (deferred) | unit-only |
 | Map annotations | `HonuaAnnotationLayerTests.cs` (13) | N/A (UI surface) | N/A (UI surface) | N/A (manual) | N/A (deferred) | unit-only |
@@ -168,26 +168,29 @@ The relevant workflows under `.github/workflows/`:
     with `TreatWarningsAsErrors`, plus
     `npm run build` for the map host; runs `dotnet format` checks.
   - `test` -- runs the 5 unit projects plus the
-    `Honua.Mobile.ServerIntegration.Tests` project; the 11
-    `LiveHonuaServerInteractionTests` report as **Skipped**
-    (`Xunit.SkippableFact`) here because `HONUA_MOBILE_LIVE_SERVER_TESTS`
-    is unset on the unit-test job. They run for real (and as a hard gate)
-    in the `Live Server Integration` workflow below.
+    `Honua.Mobile.ServerIntegration.Tests` project without
+    `LiveHonuaServerInteractionTests`, which run in the
+    `Live Server Integration` workflow below. A test that cannot run reports
+    **Skipped** with a reason, and the job fails unless
+    `tests/allowed-skips.json` lists the test with a reason and an expiry
+    date that has not passed.
   - `npm test` and the Chromium map host check run on the same job.
   - `maui-android`, `maui-ios`, `maui-windows` -- platform builds plus
-    Android emulator and iOS simulator platform smoke
-    (`scripts/run-android-platform-smoke.sh`,
-    `scripts/run-ios-platform-smoke.sh`); skipped when no source
-    changes. The iOS simulator also checks MAUI window activation without
-    a live endpoint. The live query runs when endpoint variables are set.
-  - `grpc-validation` -- proto sanity check and an SDK build
-    integration step.
+    a gRPC query and an offline download in the installed app
+    (`scripts/run-android-platform-smoke.py` against the pinned Honua Server,
+    `scripts/run-ios-platform-smoke.sh` against a loopback server); skipped
+    when no source changes. The iOS simulator also checks MAUI window activation.
   - `security` -- Trivy filesystem scan plus CodeQL on the three core
     library projects.
   - `quality-gates` -- runs `Honua.Mobile.Smoke.Tests` and
     validates assembly-size budgets against
     `quality/performance-budget.json`.
-  - `ci-gate` -- aggregates the above; required for merge.
+  - `android-replica` -- interrupts an offline download in the installed Android
+    app and checks that it resumes (`android-native-replica-gate.yml`).
+  - `ios-aot`, `maps-package`, `maps-windows-package` -- AOT build and Maps
+    packing; run every night and on packaging changes.
+  - `ci-gate` -- aggregates the above; required for merge. It accepts a skipped
+    job only when the changed paths do not need it.
 - `cloud-acceptance.yml` -- `workflow_dispatch` only. Runs
   `DisconnectedFieldWorkflowAcceptanceTests` against a cloud
   Honua URL provided as workflow inputs.

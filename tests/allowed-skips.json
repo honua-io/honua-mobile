@@ -1,0 +1,17 @@
+[
+  {
+    "test": "Honua.Mobile.Offline.Tasks.Tests.OfflineAssetRequestLiveTests.AssetRequestReplaysAfterServerCommitAndEncryptedReopen",
+    "reason": "Needs a disposable server with work tasks set up, which no workflow starts yet.",
+    "expires": "2027-03-31"
+  },
+  {
+    "test": "Honua.Mobile.Offline.Tasks.Tests.OfflineAssignedWorkLiveTests.ReplayAcrossEncryptedReopenUsesAuthoritativeReceipts",
+    "reason": "Needs a disposable server with work tasks set up, which no workflow starts yet.",
+    "expires": "2027-03-31"
+  },
+  {
+    "test": "Honua.Mobile.ServerIntegration.Tests.DisconnectedFieldWorkflowAcceptanceTests.CloudHarness_RunsOnlyWhenExplicitlyConfigured_AndOtherwiseEmitsSkippedEvidence",
+    "reason": "Needs a cloud deployment. The Cloud Acceptance workflow runs it on request.",
+    "expires": "2027-03-31"
+  }
+]

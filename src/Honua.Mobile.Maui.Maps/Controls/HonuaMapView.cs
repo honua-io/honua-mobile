@@ -86,8 +86,11 @@ public interface IHonuaMapView : IView
     /// <summary>Notifies the view that the map surface was long-pressed.</summary>
     internal void NotifyMapLongPressed(HonuaMapTappedEventArgs args);
 
-    /// <summary>Notifies the view that a renderer error occurred.</summary>
+    /// <summary>Notifies the view that the renderer or a feature layer query failed.</summary>
     internal void NotifyMapError(HonuaMapErrorEventArgs args);
+
+    /// <summary>Notifies the view that a feature layer shows new features.</summary>
+    internal void NotifyLayerLoaded(HonuaMapLayerLoad load);
 }
 
 /// <summary>
@@ -233,6 +236,13 @@ public class HonuaMapView : View, IHonuaMapView
         typeof(HonuaMapView),
         defaultValue: null);
 
+    /// <summary>Bindable property for <see cref="LayerLoadedCommand"/>.</summary>
+    public static readonly BindableProperty LayerLoadedCommandProperty = BindableProperty.Create(
+        nameof(LayerLoadedCommand),
+        typeof(ICommand),
+        typeof(HonuaMapView),
+        defaultValue: null);
+
     /// <summary>Bindable property for <see cref="MapErrorCommand"/>.</summary>
     public static readonly BindableProperty MapErrorCommandProperty = BindableProperty.Create(
         nameof(MapErrorCommand),
@@ -366,7 +376,14 @@ public class HonuaMapView : View, IHonuaMapView
         set => SetValue(MapReadyCommandProperty, value);
     }
 
-    /// <summary>Command invoked with <see cref="HonuaMapErrorEventArgs"/> when a renderer error occurs.</summary>
+    /// <summary>Command invoked with <see cref="HonuaMapLayerLoad"/> when a feature layer shows new features.</summary>
+    public ICommand? LayerLoadedCommand
+    {
+        get => (ICommand?)GetValue(LayerLoadedCommandProperty);
+        set => SetValue(LayerLoadedCommandProperty, value);
+    }
+
+    /// <summary>Command invoked with <see cref="HonuaMapErrorEventArgs"/> when the renderer or a feature layer query fails.</summary>
     public ICommand? MapErrorCommand
     {
         get => (ICommand?)GetValue(MapErrorCommandProperty);
@@ -397,8 +414,11 @@ public class HonuaMapView : View, IHonuaMapView
     /// <summary>Raised when the map renderer finishes initializing.</summary>
     public event EventHandler? MapReady;
 
-    /// <summary>Raised when the map renderer reports an error.</summary>
+    /// <summary>Raised when the map renderer reports an error, and once for each feature layer query that fails.</summary>
     public event EventHandler<HonuaMapErrorEventArgs>? MapError;
+
+    /// <summary>Raised when a feature layer shows new features. It says whether the layer is complete.</summary>
+    public event EventHandler<HonuaMapLayerLoad>? LayerLoaded;
 
     /// <summary>Returns the effective style source, preferring <see cref="StyleSource"/> over <see cref="StyleUri"/>.</summary>
     public HonuaMapStyleSource? GetEffectiveStyleSource()
@@ -546,6 +566,13 @@ public class HonuaMapView : View, IHonuaMapView
         ArgumentNullException.ThrowIfNull(args);
         MapError?.Invoke(this, args);
         ExecuteCommand(MapErrorCommand, args);
+    }
+
+    void IHonuaMapView.NotifyLayerLoaded(HonuaMapLayerLoad load)
+    {
+        ArgumentNullException.ThrowIfNull(load);
+        LayerLoaded?.Invoke(this, load);
+        ExecuteCommand(LayerLoadedCommand, load);
     }
 
     private HonuaMapController? ResolveActiveController()

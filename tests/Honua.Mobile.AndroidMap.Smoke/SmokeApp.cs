@@ -66,7 +66,14 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
         {
             page.Loaded -= Run;
             var runId = Platform.CurrentActivity?.Intent?.GetStringExtra("honua-run-id") ?? "manual";
-            var stage = "mount WebView at the initial one-DIP height";
+            var stage = "";
+            void Enter(string next)
+            {
+                stage = next;
+                Android.Util.Log.Info("HonuaMapSmoke", $"{runId} stage: {next}");
+            }
+
+            Enter("mount WebView at the initial one-DIP height");
             runCancellation.CancelAfter(TimeSpan.FromSeconds(120));
             var ct = runCancellation.Token;
             try
@@ -79,7 +86,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 }
 
                 var frame = (FrameLayout)map.Handler!.PlatformView!;
-                stage = "construct the map canvas in the one-DIP row";
+                Enter("construct the map canvas in the one-DIP row");
                 while (await EvaluateAsync(web, "Boolean(document.querySelector('canvas.maplibregl-canvas'))", ct) != "true")
                 {
                     await Task.Delay(50, ct);
@@ -94,7 +101,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 }
 
                 // Navigation lays out Field's visible page independently of the first rendered frame.
-                stage = "expand map to the initial visible viewport";
+                Enter("expand map to the initial visible viewport");
                 var visibleHeight = Math.Floor(grid.Height / 2);
                 grid.RowDefinitions[0].Height = new GridLength(visibleHeight);
                 while (Math.Abs(map.Height - visibleHeight) > 2)
@@ -102,17 +109,18 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                     await Task.Delay(50, ct);
                 }
 
-                stage = "wait for the packaged map to become ready";
+                Enter("wait for the packaged map to become ready");
                 await ready.Task.WaitAsync(ct);
-                stage = "initial projection and rendered GeoJSON";
+                Enter("initial projection and rendered GeoJSON");
                 await CheckSiteAsync(map, ct);
-                stage = "visible WebGL pixels after initial layout";
+                Enter("visible WebGL pixels after initial layout");
                 var origin = new int[2];
                 web.GetLocationInWindow(origin);
                 // Probe away from the centered survey feature and map controls.
                 var x = origin[0] + web.Width / 4;
                 await CheckPixelAsync(x, origin[1] + web.Height / 4, BasemapColor, ct);
-                stage = "WebView follows resized map bounds";
+                await CaptureFrameAsync("initial-layout");
+                Enter("WebView follows resized map bounds");
                 // This point is halfway down the empty second row. A pre-resize frame is white here.
                 var expandedY = origin[1] + web.Height + web.Height / 2;
                 await CheckPixelAsync(x, expandedY, Android.Graphics.Color.White, ct);
@@ -126,7 +134,8 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
 
                 await CheckSiteAsync(map, ct);
                 await CheckPixelAsync(x, expandedY, BasemapColor, ct);
-                stage = "background and UI camera command order";
+                await CaptureFrameAsync("resized");
+                Enter("background and UI camera command order");
                 // Keep the UI queue occupied until the older background send has been enqueued.
                 var controller = ((HonuaMapViewHandler)map.Handler!).ActiveController!;
                 var enqueued = Task.Factory.StartNew(() => controller.SetCameraAsync(new HonuaCameraUpdate
@@ -138,7 +147,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 await Task.WhenAll(olderSend, newerSend);
                 await CheckSiteAsync(map, ct);
 
-                stage = "native PMTiles and proxy ranges";
+                Enter("native PMTiles and proxy ranges");
                 var fixture = Path.Combine(FileSystem.CacheDirectory, "world.pmtiles");
                 using (var package = await FileSystem.OpenAppPackageFileAsync("world.pmtiles"))
                 await using (var file = File.Create(fixture))
@@ -192,7 +201,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                     }
                 }
 
-                stage = "renderer process recovery";
+                Enter("renderer process recovery");
                 ready = NewSignal();
                 if (!WebViewFeature.IsFeatureSupported(WebViewFeature.WebViewRendererTerminate) ||
                     WebViewCompat.GetWebViewRenderProcess(web)?.Terminate() != true)
@@ -207,7 +216,7 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
                 }
 
                 await CheckSiteAsync(map, ct);
-                stage = "handler disconnect";
+                Enter("handler disconnect");
                 map.Handler!.DisconnectHandler();
                 while (frame.ChildCount != 0)
                 {
@@ -314,18 +323,13 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
             throw new PlatformNotSupportedException("The visual smoke requires Android PixelCopy.");
         }
 
-        var window = Platform.CurrentActivity!.Window!;
         using var bitmap = Android.Graphics.Bitmap.CreateBitmap(1, 1, Android.Graphics.Bitmap.Config.Argb8888!)!;
-        using var queue = new Android.OS.Handler(Android.OS.Looper.MainLooper!);
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             using var bounds = new Android.Graphics.Rect(x, y, x + 1, y + 1);
-            var sampled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var listener = new PixelResult(sampled);
-            PixelCopy.Request(window, bounds, bitmap, listener, queue);
-            var status = await sampled.Task;
+            var status = await CopyWindowAsync(bounds, bitmap).WaitAsync(ct);
             var pixel = new Android.Graphics.Color(bitmap.GetPixel(0, 0));
             if (status == 0 && Math.Abs(pixel.R - expected.R) <= 2 && Math.Abs(pixel.G - expected.G) <= 2 && Math.Abs(pixel.B - expected.B) <= 2)
             {
@@ -339,6 +343,31 @@ public sealed class SmokeApp(IHonuaLocalResourceRegistry resources) : Applicatio
 
             await Task.Delay(100, ct);
         }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("android26.0")]
+    private static async Task<int> CopyWindowAsync(Android.Graphics.Rect? bounds, Android.Graphics.Bitmap destination)
+    {
+        using var queue = new Android.OS.Handler(Android.OS.Looper.MainLooper!);
+        var copied = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new PixelResult(copied);
+        PixelCopy.Request(Platform.CurrentActivity!.Window!, bounds, destination, listener, queue);
+        return await copied.Task;
+    }
+
+    /// <summary>Keeps the frame that the user saw at this point. The smoke script collects the files.</summary>
+    private static async Task CaptureFrameAsync(string name)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(26) || Platform.CurrentActivity is not { Window.DecorView: { Width: > 0 } view } activity)
+        {
+            return;
+        }
+
+        using var bitmap = Android.Graphics.Bitmap.CreateBitmap(view.Width, view.Height, Android.Graphics.Bitmap.Config.Argb8888!)!;
+        var status = await CopyWindowAsync(null, bitmap);
+        using var frames = activity.GetExternalFilesDir("frames")!;
+        await using var file = File.Create(Path.Combine(frames.AbsolutePath, $"{name}-{status}.png"));
+        await bitmap.CompressAsync(Android.Graphics.Bitmap.CompressFormat.Png!, 100, file);
     }
 
     private sealed class PixelResult(TaskCompletionSource<int> result) : Java.Lang.Object, PixelCopy.IOnPixelCopyFinishedListener

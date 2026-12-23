@@ -3,7 +3,7 @@ using System.Xml.Linq;
 
 namespace Honua.Mobile.Smoke.Tests;
 
-public sealed class RepoScaffoldingGateTests
+public sealed partial class RepoScaffoldingGateTests
 {
     private static readonly string[] MobilePackageProjects =
     [
@@ -136,22 +136,83 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("api-level: 33", workflow);
         Assert.Contains("reactivecircus/android-emulator-runner@v2", workflow);
 
-        Assert.Contains("MAUI iOS Build & AOT Smoke", workflow);
+        Assert.Contains("MAUI iOS Build & Simulator Smoke", workflow);
         Assert.Contains("Verify iOS 27+ simulator runtime", workflow);
         Assert.Contains("Verify iOS asset compiler", workflow);
         Assert.DoesNotContain("actool_available=false", workflow);
         Assert.DoesNotContain("skipping iOS app asset and publish smoke", workflow);
         Assert.Contains("iOS (2[7-9]|[3-9][0-9])", workflow);
         Assert.Contains("--framework net11.0-ios", workflow);
-        Assert.Contains("scripts/run-ios-platform-smoke.sh --verify-startup", workflow);
+        Assert.Contains("scripts/with-scenario-server.sh scripts/run-ios-platform-smoke.sh", workflow);
         Assert.Contains("iOS trim and NativeAOT smoke", workflow);
         Assert.Contains("/p:PublishAot=true", workflow);
         Assert.Contains("/p:PublishAotUsingRuntimePack=true", workflow);
 
-        Assert.Contains("HONUA_MOBILE_SMOKE_BASE_URL", workflow);
-        Assert.Contains("HONUA_MOBILE_SMOKE_SERVICE_ID", workflow);
-        Assert.Contains("HONUA_MOBILE_SMOKE_LAYER_ID", workflow);
+        Assert.Contains("honua-server/.github/actions/sdk-conformance@", workflow);
+        Assert.Contains("scripts/run-android-platform-smoke.py", workflow);
     }
+
+    [Theory]
+    [InlineData("maui-android=platform")]
+    [InlineData("maui-ios=platform")]
+    [InlineData("maui-windows=platform")]
+    [InlineData("android-replica=platform")]
+    [InlineData("ios-aot=packaging")]
+    [InlineData("maps-package=packaging")]
+    [InlineData("maps-windows-package=packaging")]
+    public void RequiredGate_CoversEveryPlatformJob(string jobAndScope)
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", "ci.yml"));
+        var gate = workflow[workflow.IndexOf("  ci-gate:", StringComparison.Ordinal)..];
+
+        Assert.Contains("name: CI Gate", gate);
+        Assert.Contains(jobAndScope, gate);
+    }
+
+    [Theory]
+    [InlineData("ci.yml")]
+    [InlineData("pr-validation.yml")]
+    public void PullRequestJobs_NeverDependOnWhoOpenedThePullRequest(string name)
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", name));
+
+        Assert.DoesNotContain("user.login", workflow);
+        Assert.DoesNotContain("github.actor ==", workflow);
+        Assert.DoesNotContain("github.actor !=", workflow);
+        Assert.DoesNotContain("dependabot", workflow, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Tests_NeverReturnBeforeTheyAssert()
+    {
+        var root = Path.Combine(FindRepositoryRoot(), "tests");
+        var silentPasses = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .SelectMany(path => FindSilentPasses(File.ReadAllText(path)).Select(line => $"{Path.GetRelativePath(root, path)}:{line}"));
+
+        Assert.Empty(silentPasses);
+    }
+
+    [Theory]
+    [InlineData("if (!IsConfigured)\n        {\n            return;\n        }\n        Assert.True(Works());", 1)]
+    [InlineData("if (!IsConfigured) return;\n        Assert.True(Works());", 1)]
+    [InlineData("Assert.True(Works());\n        if (isOffline)\n        {\n            return;\n        }\n        Assert.True(Syncs());", 0)]
+    [InlineData("Skip.IfNot(IsConfigured, \"No server\");\n        Assert.True(Works());", 0)]
+    public void FindSilentPasses_FindsAReturnWithoutAnAssertion(string body, int count)
+        => Assert.Equal(count, FindSilentPasses($"    [Fact]\n    public void Test()\n    {{\n        {body}\n    }}\n").Count());
+
+    /// <summary>Gives the line of every bare return that a test method can reach before its first assertion.</summary>
+    private static IEnumerable<int> FindSilentPasses(string source)
+        => TestMethodPattern().Matches(source)
+            .Select(method => method.Groups["body"])
+            .Select(body => (body.Index, Return: BareReturnPattern().Match(body.Value), Assertion: body.Value.IndexOf("Assert.", StringComparison.Ordinal)))
+            .Where(found => found.Return.Success && (found.Assertion < 0 || found.Return.Index < found.Assertion))
+            .Select(found => source[..(found.Index + found.Return.Index)].Count(character => character == '\n') + 1);
+
+    [GeneratedRegex(@"^    \[(Skippable)?(Fact|Theory)[^\n]*\n(    \[[^\n]*\n)*    public [^\n]*(\n        [^\n]*)*\n    \{(?<body>.*?)^    \}", RegexOptions.Multiline | RegexOptions.Singleline)]
+    private static partial Regex TestMethodPattern();
+
+    [GeneratedRegex(@"\breturn;")]
+    private static partial Regex BareReturnPattern();
 
     [Fact]
     public void SecurityAndDependencyAutomation_CoverDependabotAndTrivy()

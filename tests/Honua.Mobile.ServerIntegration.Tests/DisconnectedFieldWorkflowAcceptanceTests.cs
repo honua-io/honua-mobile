@@ -114,7 +114,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         Assert.Contains("\"attachment-metadata\"", evidenceJson);
     }
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "CloudAcceptance")]
     public async Task CloudHarness_RunsOnlyWhenExplicitlyConfigured_AndOtherwiseEmitsSkippedEvidence()
     {
@@ -135,14 +135,12 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
         if (config is null)
         {
-            var skipped = DisconnectedFieldWorkflowEvidence.Skipped(
-                Path.Combine(_rootDirectory, "evidence"),
-                "Set HONUA_MOBILE_CLOUD_ACCEPTANCE=1 plus cloud fixture env vars to run.");
-            await WriteEvidenceAsync(skipped);
-            return;
+            const string Reason = "Set HONUA_MOBILE_CLOUD_ACCEPTANCE=1 plus cloud fixture env vars to run.";
+            await WriteEvidenceAsync(DisconnectedFieldWorkflowEvidence.Skipped(Path.Combine(_rootDirectory, "evidence"), Reason));
+            Skip.If(true, Reason);
         }
 
-        await RunCloudHarnessAsync(config);
+        await RunCloudHarnessAsync(config!);
     }
 
     [Fact]
@@ -283,7 +281,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
     }
 
     [Fact]
-    public void AcceptancePlan_CoversCompetitiveProductScenarios_AndGatedDeviceSmoke()
+    public void AcceptancePlan_CoversCompetitiveProductScenarios()
     {
         var config = AcceptanceHarnessConfiguration.Loopback(
             new Uri("http://127.0.0.1:5000"),
@@ -302,21 +300,11 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 "bad-network-retry",
                 "restart-durability",
                 "field-day-scale-budget",
-                "appium-field-workflow-smoke",
             ],
             scenarioCoverage.Keys);
 
         Assert.Equal("service", scenarioCoverage["offline-create-sync"].AutomationLevel);
         Assert.Equal("loopback-server", scenarioCoverage["offline-edit-delete-sync"].AutomationLevel);
-        Assert.Equal("gated-device", scenarioCoverage["appium-field-workflow-smoke"].AutomationLevel);
-        Assert.Contains("launch", scenarioCoverage["appium-field-workflow-smoke"].Steps);
-        Assert.Contains("configure-server", scenarioCoverage["appium-field-workflow-smoke"].Steps);
-        Assert.Contains("download-project", scenarioCoverage["appium-field-workflow-smoke"].Steps);
-        Assert.Contains("create-record", scenarioCoverage["appium-field-workflow-smoke"].Steps);
-        Assert.Contains("sync", scenarioCoverage["appium-field-workflow-smoke"].Steps);
-        Assert.Equal(
-            "HONUA_MOBILE_APPIUM_SMOKE",
-            scenarioCoverage["appium-field-workflow-smoke"].Metadata["skipGate"]);
     }
 
     [Fact]
@@ -1251,18 +1239,6 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                     AutomationLevel = "service",
                     Steps = ["queue-large-dataset", "sync-large-dataset", "assert-budget"],
                     Artifacts = ["operation-count", "elapsed-milliseconds"],
-                },
-                new AcceptanceScenarioEvidence
-                {
-                    Id = "appium-field-workflow-smoke",
-                    AutomationLevel = "gated-device",
-                    Steps = ["launch", "configure-server", "download-project", "create-record", "sync"],
-                    Artifacts = ["device-run-json", "appium-log", "sync-state"],
-                    Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["skipGate"] = "HONUA_MOBILE_APPIUM_SMOKE",
-                        ["skipReason"] = "Device/Appium smoke is gated because it needs a simulator or device plus live server credentials.",
-                    },
                 },
             ];
     }

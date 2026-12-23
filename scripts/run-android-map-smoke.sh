@@ -19,22 +19,54 @@ dotnet build "$project/Honua.Mobile.AndroidMap.Smoke.csproj" -t:SignAndroidPacka
 
 apk="$project/bin/$configuration/net11.0-android/$rid/io.honua.mobile.androidmapsmoke-Signed.apk"
 "${adb[@]}" install -r "$apk"
-run_id="map-$(date +%s)-$$"
 "${adb[@]}" shell dumpsys webviewupdate | sed -n '1,12p'
-"${adb[@]}" shell am start -S -W -n io.honua.mobile.androidmapsmoke/.MainActivity --es honua-run-id "$run_id"
-deadline=$((SECONDS + 150))
-while (( SECONDS < deadline )); do
-    output=$("${adb[@]}" logcat -d -s HonuaMapSmoke:I)
-    if [[ "$output" == *"$run_id PASS"* ]]; then
-        echo 'Android map smoke passed.'
-        exit 0
-    elif [[ "$output" == *"$run_id FAIL"* ]]; then
-        echo "$output" >&2
-        "${adb[@]}" logcat -d -s chromium:I AndroidRuntime:E | tail -n 100 >&2
-        exit 1
-    fi
-    sleep 2
+
+package=io.honua.mobile.androidmapsmoke
+runs=${HONUA_MAP_SMOKE_RUNS:-1}
+if [[ ! "$runs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "HONUA_MAP_SMOKE_RUNS must be a positive number." >&2
+    exit 1
+fi
+evidence=${HONUA_MAP_SMOKE_EVIDENCE_DIR:-$root/artifacts/android-map-smoke}
+
+# Each run starts the app with empty storage, so a run never depends on the one before it.
+run_once() {
+    local run_id=$1 directory="$evidence/$1" outcome=TIMEOUT output deadline
+    mkdir -p "$directory"
+    "${adb[@]}" shell pm clear "$package" >/dev/null
+    "${adb[@]}" logcat -c
+    "${adb[@]}" shell am start -S -W -n "$package/.MainActivity" --es honua-run-id "$run_id"
+    deadline=$((SECONDS + 150))
+    while (( SECONDS < deadline )); do
+        output=$("${adb[@]}" logcat -d -s HonuaMapSmoke:I)
+        if [[ "$output" == *"$run_id PASS"* ]]; then
+            outcome=PASS
+            break
+        elif [[ "$output" == *"$run_id FAIL"* ]]; then
+            outcome=FAIL
+            break
+        fi
+        sleep 1
+    done
+
+    "${adb[@]}" exec-out screencap -p >"$directory/screen.png" || true
+    "${adb[@]}" logcat -d -v threadtime >"$directory/logcat.txt" || true
+    "${adb[@]}" pull "/sdcard/Android/data/$package/files/frames" "$directory" >/dev/null 2>&1 || true
+    "${adb[@]}" shell am force-stop "$package"
+    echo "$run_id $outcome" | tee -a "$evidence/results.txt"
+    [[ "$outcome" == PASS ]] && return 0
+    grep -E 'HonuaMapSmoke|AndroidRuntime|chromium|ActivityManager: ANR' "$directory/logcat.txt" | tail -n 100 >&2
+    return 1
+}
+
+mkdir -p "$evidence"
+: >"$evidence/results.txt"
+failed=0
+for (( run = 1; run <= runs; run++ )); do
+    run_once "map-$(date +%s)-$$-$run" || failed=$((failed + 1))
 done
-"${adb[@]}" logcat -d -t 300 -s HonuaMapSmoke:I AndroidRuntime:E chromium:E >&2
-echo 'Timed out waiting for Android map smoke.' >&2
-exit 1
+if (( failed )); then
+    echo "Android map smoke failed in $failed of $runs runs. Evidence: $evidence" >&2
+    exit 1
+fi
+echo "Android map smoke passed in all $runs runs."

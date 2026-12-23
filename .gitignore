@@ -9,3 +9,6 @@ artifacts/
 node_modules/
 dist/
 .DS_Store
+
+# Python
+__pycache__/

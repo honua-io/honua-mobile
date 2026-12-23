@@ -15,6 +15,22 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 
 ## Reactive Map Layers and Renderer Hints
 
+Feature layers need two registrations. `AddHonuaMobileSdk` adds the clients that read, edit and attach to features. `UseHonuaMaps` adds the map view, which owns its controller. A page that wants its own controller takes a `Func<HonuaMapController>`, calls it and disposes the result:
+
+```csharp
+using Honua.Mobile.Maui;
+using Honua.Mobile.Maui.Maps;
+using Honua.Mobile.Sdk;
+
+builder.UseHonuaMaps();
+builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
+{
+    BaseUri = new Uri("https://your-honua-server.example"),
+});
+```
+
+Without a feature query client, adding a feature layer throws an `InvalidOperationException` that names the missing call.
+
 Configure source-backed vector, raster, or feature layers and annotations on `HonuaMapController` using `HonuaNativeMapScene` and `HonuaNativeMapLayer`:
 
 ```csharp
@@ -70,6 +86,41 @@ public static async Task ConfigureInspectionSceneAsync(
 ```
 
 When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapController` computes minimal `HonuaMapLayerDiff` and `HonuaAnnotationDiff` updates and refreshes visible feature layers on debounced `CameraIdle` events.
+
+A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view. A layer is also partial when its server ignores the paging offset, or returns pages so small that loading stops after about 100 of them:
+
+```csharp
+using Honua.Mobile.Maui.Controls;
+
+public static void ShowPartialLayers(HonuaMapView mapView, Action<string> showMessage)
+{
+    mapView.LayerLoaded += (_, layer) =>
+    {
+        if (layer.IsPartial)
+        {
+            showMessage($"Showing {layer.LoadedCount} features. Zoom in to see all of them.");
+        }
+    };
+}
+```
+
+A layer that cannot be loaded raises `MapError` on the view once for each failed query, with the code `QueryFailed`. The other layers still draw. Handle the event to tell the user that the map is incomplete:
+
+```csharp
+using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Maps;
+
+public static void ShowLayerErrors(HonuaMapView mapView, Action<string> showMessage)
+{
+    mapView.MapError += (_, error) =>
+    {
+        if (error.Code == HonuaMapErrorCode.QueryFailed)
+        {
+            showMessage(error.Message);
+        }
+    };
+}
+```
 
 ## Offline 3D Scene Packages
 

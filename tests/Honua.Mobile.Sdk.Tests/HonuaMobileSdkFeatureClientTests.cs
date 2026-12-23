@@ -648,6 +648,40 @@ public sealed class HonuaMobileSdkFeatureClientTests
             }));
     }
 
+    [Theory]
+    [InlineData(null, "http://www.opengis.net/def/crs/OGC/1.3/CRS84", false)]
+    [InlineData(null, "urn:ogc:def:crs:OGC:1.3:CRS84", false)]
+    [InlineData("OGC:CRS84", "http://www.opengis.net/def/crs/OGC/1.3/CRS84", false)]
+    [InlineData("EPSG:3857", "http://www.opengis.net/def/crs/EPSG/0/3857", false)]
+    [InlineData("http://www.opengis.net/def/crs/EPSG/0/2193", "urn:ogc:def:crs:EPSG::2193", false)]
+    [InlineData("EPSG:4326", "http://www.opengis.net/def/crs/EPSG/0/4326", true)]
+    [InlineData(null, "http://www.opengis.net/def/crs/EPSG/0/4326", true)]
+    [InlineData("EPSG:3857", "http://www.opengis.net/def/crs/EPSG/0/2193", true)]
+    public async Task OgcGeometry_StatesTheCoordinateSystemOnlyWhenItIsNotTheRequestedOne(string? requestedCrs, string statedCrs, bool isStated)
+    {
+        var adapter = CreateAdapter(new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"type":"FeatureCollection","features":[{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}""",
+                    Encoding.UTF8,
+                    "application/geo+json"),
+            };
+            response.Headers.Add("Content-Crs", $"<{statedCrs}>");
+            return Task.FromResult(response);
+        }));
+
+        var result = await adapter.QueryAsync(new FeatureQueryRequest
+        {
+            Source = new FeatureSource { CollectionId = "parks" },
+            OutputCrs = requestedCrs,
+        });
+
+        var geometry = Assert.Single(result.Features).Geometry!.Value;
+        Assert.Equal(isStated ? statedCrs : null, geometry.TryGetProperty("crs", out var crs) ? crs.GetString() : null);
+    }
+
     private static HonuaMobileSdkFeatureClient CreateAdapter(
         HttpMessageHandler handler, string? bearerToken = null, string basePath = "")
     {

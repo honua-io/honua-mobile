@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
 using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
@@ -171,22 +173,21 @@ public sealed class SmokeTests : IDisposable
     // 7. Optional live server smoke for platform CI
     // ---------------------------------------------------------------
 
-    [Fact]
+    [SkippableFact]
     public async Task LiveFeatureQuery_WhenConfigured_CompletesUnderOneSecond()
     {
         var baseUrl = Environment.GetEnvironmentVariable("HONUA_MOBILE_SMOKE_BASE_URL");
         var serviceId = Environment.GetEnvironmentVariable("HONUA_MOBILE_SMOKE_SERVICE_ID");
         var layerIdValue = Environment.GetEnvironmentVariable("HONUA_MOBILE_SMOKE_LAYER_ID");
-        if (string.IsNullOrWhiteSpace(baseUrl) ||
-            string.IsNullOrWhiteSpace(serviceId) ||
-            !int.TryParse(layerIdValue, out var layerId))
-        {
-            return;
-        }
+        Skip.If(
+            string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(serviceId) || string.IsNullOrWhiteSpace(layerIdValue),
+            "HONUA_MOBILE_SMOKE_BASE_URL, _SERVICE_ID and _LAYER_ID do not name a layer to query.");
+        var baseUri = new Uri(baseUrl!);
 
         using var client = new HonuaMobileClient(new HonuaMobileClientOptions
         {
-            BaseUri = new Uri(baseUrl),
+            BaseUri = baseUri,
+            AllowInsecureTransportForDevelopment = HonuaEndpointSecurity.IsDevelopmentLoopback(baseUri),
             ApiKey = Environment.GetEnvironmentVariable("HONUA_MOBILE_SMOKE_API_KEY"),
             PreferGrpcForFeatureQueries = false,
             PreferGrpcForFeatureEdits = false,
@@ -196,7 +197,7 @@ public sealed class SmokeTests : IDisposable
         var stopwatch = Stopwatch.StartNew();
         var result = await client.QueryAsync(new FeatureQueryRequest
         {
-            Source = new FeatureSource { ServiceId = serviceId, LayerId = layerId },
+            Source = new FeatureSource { ServiceId = serviceId, LayerId = int.Parse(layerIdValue!, CultureInfo.InvariantCulture) },
             Limit = 1,
         }, timeout.Token);
         stopwatch.Stop();

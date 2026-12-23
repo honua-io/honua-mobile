@@ -25,6 +25,10 @@ public enum HonuaNativeMapLayerKind
 public sealed record HonuaNativeMapProjection
 {
     public const string Wgs84 = "EPSG:4326";
+
+    /// <summary>WGS84 with longitude first on every server. OGC API Features servers read EPSG:4326 as latitude first.</summary>
+    public const string Crs84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
+
     public const string WebMercator = "EPSG:3857";
 
     public string SourceCrs { get; init; } = Wgs84;
@@ -158,9 +162,18 @@ public interface IHonuaNativeMapAdapter
 
     Task SetViewAsync(HonuaNativeMapViewState view, CancellationToken ct = default);
 
+    /// <summary>Draws the features of one layer.</summary>
+    /// <param name="layer">Layer to draw.</param>
+    /// <param name="features">Loaded features. More results mean that the layer is not complete.</param>
+    /// <param name="featuresCrs">
+    /// Coordinate system of the geometries, which is the one the features were asked for. A geometry that states its
+    /// own takes precedence. <see langword="null"/> means the source CRS of the layer.
+    /// </param>
+    /// <param name="ct">Cancellation token.</param>
     Task RenderFeaturesAsync(
         HonuaNativeMapLayer layer,
         FeatureQueryResult features,
+        string? featuresCrs = null,
         CancellationToken ct = default);
 
     Task RenderAnnotationsAsync(IReadOnlyList<HonuaAnnotation> annotations, CancellationToken ct = default);

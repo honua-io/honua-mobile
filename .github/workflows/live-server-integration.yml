@@ -224,6 +224,11 @@ jobs:
             --results-directory ./TestResults \
             --blame-hang-timeout 5m
 
+      # Tests that depend on rows of the vendored seed skip when another seed is given.
+      - name: Refuse skipped tests without a reason
+        if: ${{ !inputs.fixture_sql_ref }}
+        run: python3 scripts/ci/check_test_skips.py ./TestResults
+
       - name: Collect container logs on failure
         if: failure()
         run: |

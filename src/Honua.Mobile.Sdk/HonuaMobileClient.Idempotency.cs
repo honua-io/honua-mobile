@@ -25,6 +25,7 @@ public sealed partial class HonuaMobileClient
 
     private ValueTask PrepareSdkRequestAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        StartRestRead();
         if (request.Method != HttpMethod.Get && _currentKeys.Value is { } keys)
         {
             AttachIdempotencyKey(request, keys.Next());

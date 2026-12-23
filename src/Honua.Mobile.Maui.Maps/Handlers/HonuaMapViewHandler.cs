@@ -160,7 +160,7 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         }
 
         var controller = _activeController;
-        _activeController = null;
+        SetActiveController(null);
         var ownedController = _ownedController;
         _ownedController = null;
 
@@ -384,22 +384,34 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
 
     private void AttachController(HonuaMapController? externalController)
     {
-        if (externalController is not null)
+        if (externalController is not null && !ReferenceEquals(_ownedController, externalController))
         {
-            if (_ownedController is not null && !ReferenceEquals(_ownedController, externalController))
-            {
-                _ownedController.Dispose();
-                _ownedController = null;
-            }
+            _ownedController?.Dispose();
+            _ownedController = null;
+        }
 
-            _activeController = externalController;
+        SetActiveController(externalController ?? (_ownedController ??= HonuaMapController.Create(MauiContext?.Services)));
+    }
+
+    private void SetActiveController(HonuaMapController? controller)
+    {
+        if (ReferenceEquals(_activeController, controller))
+        {
             return;
         }
 
-        var services = MauiContext?.Services;
-        _activeController = _ownedController ??= new HonuaMapController(
-            featureQueryClient: services?.GetService<IHonuaFeatureQueryClient>(),
-            resourceRegistry: services?.GetService<IHonuaLocalResourceRegistry>());
+        if (_activeController is not null)
+        {
+            _activeController.QueryErrorOccurred -= OnControllerQueryErrorOccurred;
+            _activeController.LayerLoaded -= OnControllerLayerLoaded;
+        }
+
+        _activeController = controller;
+        if (controller is not null)
+        {
+            controller.QueryErrorOccurred += OnControllerQueryErrorOccurred;
+            controller.LayerLoaded += OnControllerLayerLoaded;
+        }
     }
 
     private HonuaMapRendererInitContext BuildInitContext(object platformView, IServiceProvider? services)
@@ -696,6 +708,20 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
             ReplaceRenderer(lost, _activeController);
         }
         VirtualView?.NotifyMapError(e);
+    });
+
+    private void OnControllerQueryErrorOccurred(object? sender, HonuaMapErrorEventArgs e)
+        => NotifyViewOf(sender, view => view.NotifyMapError(e));
+
+    private void OnControllerLayerLoaded(object? sender, HonuaMapLayerLoad e)
+        => NotifyViewOf(sender, view => view.NotifyLayerLoaded(e));
+
+    private void NotifyViewOf(object? controller, Action<IHonuaMapView> notify) => DispatchRendererNotification(() =>
+    {
+        if (ReferenceEquals(controller, _activeController) && VirtualView is { } view)
+        {
+            notify(view);
+        }
     });
 
     private void ReplaceRenderer(IHonuaMapRenderer renderer, HonuaMapController? previousController)

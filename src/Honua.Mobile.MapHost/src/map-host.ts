@@ -1,4 +1,4 @@
-import type { Map as MapLibre } from 'maplibre-gl';
+import { arrangeAndroidCanvas } from './android-canvas';
 import { MapHostBridge } from './map-host-bridge';
 
 interface WindowsChannel extends EventTarget {
@@ -37,34 +37,6 @@ function androidRoutedResponse(response: Response): Response {
     clone: { value: () => androidRoutedResponse(clone()) },
   });
   return response;
-}
-
-// Android WebView can report the correct WebGL dimensions after native layout while its
-// original drawing buffer still presents transparent frames. Reallocate after the first
-// frame at each new size, leaving MapLibre's camera, effective DPI and GL state intact.
-function arrangeAndroidCanvas(map: MapLibre) {
-  const canvas = map.getCanvas();
-  const gl = canvas.getContext('webgl2');
-  if (!gl) return;
-  let frame = 0;
-  let width = 0;
-  let height = 0;
-  const refresh = () => {
-    frame = 0;
-    if (!canvas.width || !canvas.height || gl.isContextLost() ||
-        (canvas.width === width && canvas.height === height)) return;
-    width = canvas.width;
-    height = canvas.height;
-    canvas.width = width === 1 ? 2 : 1;
-    // Reading the drawing-buffer extent forces WebView to allocate the intermediate size.
-    void gl.drawingBufferWidth;
-    canvas.width = width;
-    map.triggerRepaint();
-  };
-  const schedule = () => { if (!frame) frame = requestAnimationFrame(refresh); };
-  map.once('render', schedule);
-  map.on('resize', schedule);
-  map.once('remove', () => cancelAnimationFrame(frame));
 }
 
 const ANDROID_HOST_ORIGIN = 'https://app.honua.local';

@@ -911,9 +911,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
                 || decoded is "." or ".."
                 || decoded.Contains('\0')
                 || decoded.Contains('/')
-                || decoded.Contains('\\')
-                || decoded.Contains(':')
-                || decoded.Contains('@'))
+                || decoded.Contains('\\'))
             {
                 return false;
             }
