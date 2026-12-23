@@ -22,12 +22,6 @@ public sealed partial class HonuaMobileClient
 
     internal bool HasOwnedPinnedGrpcChannel => _grpcClient.IsValueCreated && _grpcClient.Value.OwnedChannel is not null;
 
-    internal bool CanReplayKeyedGrpcEdits =>
-        _options.SupportsDurableGrpcEditReceipts &&
-        _canUseGrpcEndpoint &&
-        _options.Timeout > TimeSpan.Zero &&
-        _options.Timeout <= TimeSpan.FromMinutes(5);
-
     internal bool AllowsFeatureQueryRest => !_options.PreferGrpcForFeatureQueries || _options.AllowRestFallbackOnGrpcFailure;
 
     private void EnsureFeatureQueryRestAllowed()
@@ -40,7 +34,7 @@ public sealed partial class HonuaMobileClient
 
     private void EnsureFeatureEditRestAllowed()
     {
-        if (_options.PreferGrpcForFeatureEdits && !_options.AllowRestFallbackOnGrpcEditFailure)
+        if (_options.PreferGrpcForFeatureEdits)
         {
             throw new NotSupportedException("This feature edit requires GeoServices compatibility, which is disabled.");
         }

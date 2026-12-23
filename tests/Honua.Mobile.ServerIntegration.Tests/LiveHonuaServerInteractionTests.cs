@@ -1083,15 +1083,13 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
 
     private HonuaMobileClient CreateMobileClient(
         bool preferGrpc,
-        bool allowRestFallbackOnGrpcFailure = true,
-        bool supportsDurableGrpcEditReceipts = false)
+        bool allowRestFallbackOnGrpcFailure = true)
     {
         return new HonuaMobileClient(new HttpClient(),
-            CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure, supportsDurableGrpcEditReceipts));
+            CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure));
     }
 
-    private HonuaMobileClientOptions CreateClientOptions(bool preferGrpc, bool allowRestFallbackOnGrpcFailure,
-        bool supportsDurableGrpcEditReceipts = false)
+    private HonuaMobileClientOptions CreateClientOptions(bool preferGrpc, bool allowRestFallbackOnGrpcFailure)
         => new()
         {
             BaseUri = _server.BaseUri,
@@ -1102,7 +1100,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             PreferGrpcForFeatureQueries = preferGrpc,
             PreferGrpcForFeatureEdits = preferGrpc,
             AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
-            SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
         };
 
     private sealed class MissingFeatureAttachmentListHandler(long objectId) : DelegatingHandler(new HttpClientHandler())

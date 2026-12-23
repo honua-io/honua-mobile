@@ -1,15 +1,14 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer;
+using Honua.Sdk.GeoServices.FeatureServer.Conversion;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
 using Honua.Sdk.OgcFeatures.Exceptions;
-using FeatureServerRequestConverters = Honua.Sdk.GeoServices.FeatureServer.Conversion.RequestConverters;
 
 namespace Honua.Mobile.Sdk;
 
@@ -37,8 +36,7 @@ public sealed partial class HonuaMobileClient
             return await QueryFeatureServerSdkAsync(request, ct).ConfigureAwait(false);
         }
 
-        throw new InvalidOperationException(
-            "Feature query requires either an OGC collection ID or FeatureServer service/layer identifiers.");
+        throw CreateMissingSourceException(nameof(request));
     }
 
     /// <summary>
@@ -73,8 +71,7 @@ public sealed partial class HonuaMobileClient
             yield break;
         }
 
-        throw new InvalidOperationException(
-            "Feature query requires either an OGC collection ID or FeatureServer service/layer identifiers.");
+        throw CreateMissingSourceException(nameof(request));
     }
 
     /// <summary>
@@ -101,6 +98,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A provider-neutral feature edit response.</returns>
+    /// <exception cref="ArgumentException">The source has no collection and no service and layer, or the key is not usable.</exception>
     /// <exception cref="HonuaIdempotencyNotSupportedException">The edit adds OGC API Features items and has a key.</exception>
     public async Task<FeatureEditResponse> ApplyEditsAsync(
         FeatureEditRequest request,
@@ -120,15 +118,11 @@ public sealed partial class HonuaMobileClient
             return await ApplyFeatureServerSdkEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
 
-        return new FeatureEditResponse
-        {
-            ProviderName = "honua-mobile",
-            Error = new FeatureEditError
-            {
-                Message = "Feature edit requires either an OGC collection ID or FeatureServer service/layer identifiers.",
-            },
-        };
+        throw CreateMissingSourceException(nameof(request));
     }
+
+    private static ArgumentException CreateMissingSourceException(string parameterName)
+        => new("A feature source requires either an OGC collection ID or a FeatureServer service ID and layer ID.", parameterName);
 
     private async IAsyncEnumerable<T> StreamWithGrpcFallbackAsync<T>(
         Func<CancellationToken, IAsyncEnumerable<T>>? grpcStreamFactory,
@@ -316,154 +310,43 @@ public sealed partial class HonuaMobileClient
 
         if (CanUseGrpcForEdits)
         {
-            try
-            {
-                return await GetGrpcClient().ApplyEditsAsync(request, ct).ConfigureAwait(false);
-            }
-            catch (HonuaGrpcException) when (_options.AllowRestFallbackOnGrpcEditFailure)
-            {
-                // Fall through to REST transport. Disabled by default for edits.
-            }
+            return await GetGrpcClient().ApplyEditsAsync(request, ct).ConfigureAwait(false);
         }
 
         EnsureFeatureEditRestAllowed();
-        using var raw = await ApplyFeatureServerSdkEditsRestAsync(request, idempotencyKey, ct).ConfigureAwait(false);
-        return ToFeatureServerFeatureEditResponse(raw.RootElement);
-    }
-
-    private async Task<JsonDocument> ApplyFeatureServerSdkEditsRestAsync(
-        FeatureEditRequest request,
-        string? idempotencyKey,
-        CancellationToken ct)
-    {
-        var source = request.Source;
-        var serviceId = source.ServiceId
-            ?? throw new InvalidOperationException("FeatureServer feature edits require a service ID.");
-        var layerId = source.LayerId
-            ?? throw new InvalidOperationException("FeatureServer feature edits require a layer ID.");
-
-        var editRequest = new ApplyEditsRequest
+        var geoServicesRequest = request with
         {
-            ServiceId = serviceId,
-            LayerId = layerId,
-            Adds = request.Adds.Count > 0 ? [.. request.Adds] : null,
-            Updates = request.Updates.Count > 0 ? [.. request.Updates] : null,
-            Deletes = ResolveFeatureServerDeleteObjectIds(request),
-            RollbackOnFailure = request.RollbackOnFailure,
-            ForceWrite = request.ForceWrite,
+            Adds = [.. request.Adds.Select(WithGeoServicesGeometry)],
+            Updates = [.. request.Updates.Select(WithGeoServicesGeometry)],
         };
-
-        var path = $"/rest/services/{EscapePathSegments(serviceId)}/FeatureServer/{layerId}/applyEdits";
-        return await SendJsonAsync(
-            HttpMethod.Post,
-            path,
-            query: null,
-            new FormUrlEncodedContent(FeatureServerRequestConverters.ToFeatureServerEditFormParameters(editRequest)),
-            ct,
-            idempotencyKey).ConfigureAwait(false);
-    }
-
-    private static FeatureEditResponse ToFeatureServerFeatureEditResponse(JsonElement root)
-    {
-        var error = TryGetJsonProperty(root, out var errorElement, "error") && errorElement.ValueKind == JsonValueKind.Object
-            ? ToFeatureEditError(errorElement)
-            : null;
-        var addResults = ToFeatureEditResults(root, "addResults", "adds");
-        var updateResults = ToFeatureEditResults(root, "updateResults", "updates");
-        var deleteResults = ToFeatureEditResults(root, "deleteResults", "deletes");
-
-        if (error is null &&
-            addResults.Count == 0 &&
-            updateResults.Count == 0 &&
-            deleteResults.Count == 0)
+        try
         {
-            error = new FeatureEditError
+            var response = await SendWithKeyAsync(
+                idempotencyKey, () => _featureServerClient.ApplyEditsAsync(geoServicesRequest, ct)).ConfigureAwait(false);
+            return HasResults(response) ? response : response with
             {
-                Message = "FeatureServer applyEdits response is malformed: missing edit result arrays.",
+                Error = new FeatureEditError { Message = "FeatureServer applyEdits response is malformed: missing edit result arrays." },
             };
         }
-
-        return new FeatureEditResponse
+        catch (HonuaFeatureServerException ex) when (
+            ex is { FailureReceipt.TransportStatus: (int)HttpStatusCode.OK, GeoServicesErrorCode: { } code })
         {
-            ProviderName = "geoservices-featureserver",
-            AddResults = addResults,
-            UpdateResults = updateResults,
-            DeleteResults = deleteResults,
-            Error = error,
-        };
+            return new FeatureEditResponse
+            {
+                ProviderName = _featureServerClient.ProviderName,
+                Error = new FeatureEditError { Code = code, Message = ex.Message },
+            };
+        }
+        catch (HonuaFeatureServerException ex)
+        {
+            throw ToMobileApiException("FeatureServer", ex);
+        }
     }
 
-    private static IReadOnlyList<FeatureEditResult> ToFeatureEditResults(JsonElement root, params string[] propertyNames)
-    {
-        if (!TryGetJsonProperty(root, out var results, propertyNames))
-        {
-            return [];
-        }
+    /// <summary>Apps may use GeoJSON, but this transport takes GeoServices JSON and the shared client does not convert.</summary>
+    private static FeatureEditFeature WithGeoServicesGeometry(FeatureEditFeature feature)
+        => feature with { Geometry = RequestConverters.ToFeatureServerFeature(feature).Geometry };
 
-        if (results.ValueKind == JsonValueKind.Object)
-        {
-            return [ToFeatureEditResult(results)];
-        }
-
-        if (results.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-
-        return results.EnumerateArray()
-            .Where(result => result.ValueKind == JsonValueKind.Object)
-            .Select(ToFeatureEditResult)
-            .ToArray();
-    }
-
-    private static FeatureEditResult ToFeatureEditResult(JsonElement element)
-    {
-        var hasSuccess = TryGetBool(element, out var succeeded, "success", "succeeded");
-        var error = TryGetJsonProperty(element, out var errorElement, "error") && errorElement.ValueKind == JsonValueKind.Object
-            ? ToFeatureEditError(errorElement)
-            : null;
-
-        var hasId = TryGetString(element, out var id, "globalId", "globalid", "id");
-        var hasObjectId = TryGetInt64(element, out var objectId, "objectId", "objectid", "objectID", "oid");
-
-        return new FeatureEditResult
-        {
-            Id = hasId ? id : null,
-            ObjectId = hasObjectId ? objectId : null,
-            Succeeded = hasSuccess ? succeeded : error is null && (hasId || hasObjectId),
-            Error = error,
-        };
-    }
-
-    private static FeatureEditError ToFeatureEditError(JsonElement element)
-        => new()
-        {
-            Code = TryGetInt32(element, out var code, "code")
-                ? code
-                : null,
-            Message = TryGetString(element, out var message, "message", "description") && message is not null
-                ? message
-                : "Unknown FeatureServer edit error.",
-        };
-
-    private static IReadOnlyList<long> ResolveFeatureServerDeleteObjectIds(FeatureEditRequest request)
-    {
-        if (request.DeleteObjectIds is { Count: > 0 } objectIds)
-        {
-            return objectIds;
-        }
-
-        if (request.DeleteIds is not { Count: > 0 } ids)
-        {
-            return [];
-        }
-
-        return ids
-            .Select(id => long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId)
-                ? objectId
-                : (long?)null)
-            .Where(objectId => objectId.HasValue)
-            .Select(objectId => objectId!.Value)
-            .ToArray();
-    }
+    private static bool HasResults(FeatureEditResponse response)
+        => response.AddResults.Count + response.UpdateResults.Count + response.DeleteResults.Count > 0;
 }

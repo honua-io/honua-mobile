@@ -140,7 +140,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
     }
 
     [Fact]
-    public async Task ApplyEditsAsync_FeatureServerRequest_AcceptsSparseLiveImageEditResponse()
+    public async Task ApplyEditsAsync_FeatureServerRequest_SendsGeoServicesGeometry()
     {
         string? capturedBody = null;
         var handler = new StubHttpMessageHandler(async (request, ct) =>
@@ -154,7 +154,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
                 Content = new StringContent(
                     """
                     {
-                      "addResults": [{ "objectid": 99 }]
+                      "addResults": [{ "objectId": 99, "success": true }]
                     }
                     """,
                     Encoding.UTF8,

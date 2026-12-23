@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Buffers;
-using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -328,122 +327,9 @@ public sealed partial class HonuaMobileClient
         return new Uri($"{relativePath}?{queryText}", UriKind.Relative);
     }
 
-    private static string EscapePathSegments(string path)
-    {
-        return string.Join(
-            '/',
-            path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(Uri.EscapeDataString));
-    }
-
     private Uri BuildAbsoluteUri(string relativePath, IReadOnlyDictionary<string, string?>? query)
     {
         var relative = BuildUri(relativePath, query);
         return relative.IsAbsoluteUri ? relative : new Uri(_baseUri, relative);
-    }
-
-    private static bool TryGetJsonProperty(JsonElement element, out JsonElement property, params string[] propertyNames)
-    {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            property = default;
-            return false;
-        }
-
-        foreach (var name in propertyNames)
-        {
-            if (element.TryGetProperty(name, out property))
-            {
-                return true;
-            }
-        }
-
-        foreach (var candidate in element.EnumerateObject())
-        {
-            if (propertyNames.Any(name => string.Equals(name, candidate.Name, StringComparison.OrdinalIgnoreCase)))
-            {
-                property = candidate.Value;
-                return true;
-            }
-        }
-
-        property = default;
-        return false;
-    }
-
-    private static bool TryGetString(JsonElement element, out string? value, params string[] propertyNames)
-    {
-        if (TryGetJsonProperty(element, out var property, propertyNames))
-        {
-            if (property.ValueKind == JsonValueKind.String)
-            {
-                value = property.GetString();
-                return !string.IsNullOrWhiteSpace(value);
-            }
-
-            if (property.ValueKind == JsonValueKind.Number)
-            {
-                value = property.GetRawText();
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
-
-    private static bool TryGetInt32(JsonElement element, out int value, params string[] propertyNames)
-    {
-        if (TryGetInt64(element, out var parsed, propertyNames) &&
-            parsed >= int.MinValue &&
-            parsed <= int.MaxValue)
-        {
-            value = (int)parsed;
-            return true;
-        }
-
-        value = default;
-        return false;
-    }
-
-    private static bool TryGetInt64(JsonElement element, out long value, params string[] propertyNames)
-    {
-        if (TryGetJsonProperty(element, out var property, propertyNames))
-        {
-            if (property.ValueKind == JsonValueKind.Number && property.TryGetInt64(out value))
-            {
-                return true;
-            }
-
-            if (property.ValueKind == JsonValueKind.String &&
-                long.TryParse(property.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
-            {
-                return true;
-            }
-        }
-
-        value = default;
-        return false;
-    }
-
-    private static bool TryGetBool(JsonElement element, out bool value, params string[] propertyNames)
-    {
-        if (TryGetJsonProperty(element, out var property, propertyNames))
-        {
-            if (property.ValueKind is JsonValueKind.True or JsonValueKind.False)
-            {
-                value = property.GetBoolean();
-                return true;
-            }
-
-            if (property.ValueKind == JsonValueKind.String &&
-                bool.TryParse(property.GetString(), out value))
-            {
-                return true;
-            }
-        }
-
-        value = default;
-        return false;
     }
 }

@@ -125,4 +125,20 @@ public sealed class OfflineEditOnceTests
 
         Assert.Equal("added", Assert.Single(server.Notes).Value);
     }
+
+    [Fact]
+    public async Task RepeatBeforeTheFirstAttemptEnds_WaitsForItsAnswer()
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.FirstAttemptStillRunning };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
+        await server.StartAsync();
+        await device.QueueAddAsync("add", "added");
+
+        await device.RunScheduledCycleAsync(CycleInterval);
+
+        Assert.Equal(1, await device.Store.CountPendingAsync());
+        server.ReplyTo = _ => EditReply.Accept;
+        Assert.Empty((await device.SyncAsync()).Failures);
+        Assert.Single(server.Notes);
+    }
 }
