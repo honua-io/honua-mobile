@@ -13,32 +13,28 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// </summary>
 internal sealed class OfflineEditFeatureKeys
 {
-    private readonly Func<string, string?> _getReplacement;
-    private readonly bool _isCachedFeature;
+    private readonly GetReplacementId _getReplacement;
+    private readonly bool _isFidTheObjectId;
 
-    private OfflineEditFeatureKeys(Func<string, string?> getReplacement, bool isCachedFeature = false)
+    private OfflineEditFeatureKeys(GetReplacementId getReplacement, bool isFidTheObjectId = false)
     {
         _getReplacement = getReplacement;
-        _isCachedFeature = isCachedFeature;
+        _isFidTheObjectId = isFidTheObjectId;
     }
+
+    private delegate string? GetReplacementId(string id, bool isObjectId);
 
     /// <summary>Reads the feature identifiers in a queued payload. The result is empty when it names no feature.</summary>
     public static IReadOnlyCollection<string> Read(string payloadJson)
-    {
-        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var reader = new OfflineEditFeatureKeys(key =>
-        {
-            keys.Add(key);
-            return null;
-        });
-        Rewrite(payloadJson, reader.WritePayload);
-        return keys;
-    }
+        => ReadIds(payloadJson, reader => reader.WritePayload)
+            .Select(id => id.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Reads the first numeric feature identifier in a queued payload.</summary>
+    /// <summary>Reads the object identifier of the first feature in a queued payload, or else its first numeric identifier.</summary>
     public static long? ReadObjectId(string payloadJson)
-        => Read(payloadJson)
-            .Select(key => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
+        => ReadIds(payloadJson, reader => reader.WritePayload)
+            .OrderByDescending(id => id.IsObjectId)
+            .Select(id => long.TryParse(id.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
             .FirstOrDefault(objectId => objectId.HasValue);
 
     /// <summary>Returns the queued payload with every use of one object identifier replaced by another.</summary>
@@ -48,15 +44,32 @@ internal sealed class OfflineEditFeatureKeys
         return Rewrite(payloadJson, writer.WritePayload);
     }
 
-    /// <summary>Returns the cached feature with every use of one object identifier replaced by another.</summary>
+    /// <summary>
+    /// Returns the cached feature with every use of one object identifier replaced by another. Its FID attribute is
+    /// the object identifier only when it has no other one.
+    /// </summary>
     public static string ReplaceObjectIdInCachedFeature(string featureJson, long objectId, long replacement)
     {
-        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement), isCachedFeature: true);
+        var hasObjectId = ReadIds(featureJson, reader => reader.WriteFeatures).Any(id => id.IsObjectId);
+        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement), isFidTheObjectId: !hasObjectId);
         return Rewrite(featureJson, writer.WriteFeatures);
     }
 
-    private static Func<string, string?> CreateReplacement(long objectId, long replacement)
-        => key => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var keyObjectId) && keyObjectId == objectId
+    private static List<(string Id, bool IsObjectId)> ReadIds(
+        string json, Func<OfflineEditFeatureKeys, Action<Utf8JsonWriter, JsonElement>> selectWriter)
+    {
+        var ids = new List<(string Id, bool IsObjectId)>();
+        var reader = new OfflineEditFeatureKeys((id, isObjectId) =>
+        {
+            ids.Add((id, isObjectId));
+            return null;
+        });
+        Rewrite(json, selectWriter(reader));
+        return ids;
+    }
+
+    private static GetReplacementId CreateReplacement(long objectId, long replacement)
+        => (id, _) => long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idAsNumber) && idAsNumber == objectId
             ? replacement.ToString(CultureInfo.InvariantCulture)
             : null;
 
@@ -143,7 +156,11 @@ internal sealed class OfflineEditFeatureKeys
 
     private void WriteAttribute(Utf8JsonWriter writer, string name, JsonElement value)
     {
-        if (name is "objectid" or "globalid" || (name == "fid" && _isCachedFeature))
+        if (name == "objectid" || (name == "fid" && _isFidTheObjectId))
+        {
+            WriteId(writer, value, isObjectId: true);
+        }
+        else if (name == "globalid")
         {
             WriteId(writer, value);
         }
@@ -170,9 +187,9 @@ internal sealed class OfflineEditFeatureKeys
         writer.WriteEndArray();
     }
 
-    private void WriteId(Utf8JsonWriter writer, JsonElement id)
+    private void WriteId(Utf8JsonWriter writer, JsonElement id, bool isObjectId = false)
     {
-        var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString()) : null;
+        var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString(), isObjectId) : null;
         if (replacement is null)
         {
             id.WriteTo(writer);
@@ -187,11 +204,11 @@ internal sealed class OfflineEditFeatureKeys
         }
     }
 
-    private string? GetReplacement(string id)
+    private string? GetReplacement(string id, bool isObjectId = false)
     {
         var key = id.Trim().Trim('{', '}');
         var isUnassignedId = long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) && objectId == 0;
-        return key.Length == 0 || isUnassignedId ? null : _getReplacement(key);
+        return key.Length == 0 || isUnassignedId ? null : _getReplacement(key, isObjectId);
     }
 
     private static void WriteObject(Utf8JsonWriter writer, JsonElement element, Action<string, JsonElement> writeMember)

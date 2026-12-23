@@ -32,4 +32,18 @@ public sealed class OfflineEditFeatureKeysTests
     [InlineData("not json", "not json")]
     public void ReplaceObjectId_ChangesOnlyTheIdentifiersOfTheFeature(string payloadJson, string expected)
         => Assert.Equal(expected, OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, -1, 41));
+
+    [Theory]
+    [InlineData("""{"feature":{"id":"9001","attributes":{"objectid":-1}}}""", -1L)]
+    [InlineData("""{"edit":{"feature":{"id":"9001","objectId":-1}}}""", -1L)]
+    [InlineData("""{"feature":{"id":"-1"}}""", -1L)]
+    [InlineData("""{"feature":{"id":"site-7"}}""", null)]
+    public void ReadObjectId_PrefersTheObjectId(string payloadJson, long? expected)
+        => Assert.Equal(expected, OfflineEditFeatureKeys.ReadObjectId(payloadJson));
+
+    [Theory]
+    [InlineData("""{"attributes":{"FID":-1}}""", """{"attributes":{"FID":41}}""")]
+    [InlineData("""{"attributes":{"FID":-1,"OBJECTID":-1}}""", """{"attributes":{"FID":-1,"OBJECTID":41}}""")]
+    public void ReplaceObjectIdInCachedFeature_ChangesFidOnlyWhenItIsTheObjectId(string featureJson, string expected)
+        => Assert.Equal(expected, OfflineEditFeatureKeys.ReplaceObjectIdInCachedFeature(featureJson, -1, 41));
 }

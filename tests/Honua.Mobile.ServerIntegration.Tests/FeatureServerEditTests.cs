@@ -123,6 +123,7 @@ public sealed class FeatureServerEditTests
     [InlineData("""{"updateResults":[{"objectId":7,"success":false,"error":{"code":1019,"message":"locked"}}]}""", "7:7:False:1019:locked")]
     [InlineData("""{"error":{"code":400,"message":"layer is read-only"}}""", "error:400:layer is read-only")]
     [InlineData("""{"error":{"code":1019,"message":"locked"}}""", "error:1019:locked")]
+    [InlineData("""{"error":{"message":"locked"}}""", "error::locked")]
     [InlineData("{}", "error::FeatureServer applyEdits response is malformed: missing edit result arrays.")]
     public async Task Answer_IsReportedToTheApp(string answer, string expected)
     {

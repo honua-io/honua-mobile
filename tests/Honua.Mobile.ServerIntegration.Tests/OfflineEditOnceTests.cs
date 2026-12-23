@@ -99,13 +99,31 @@ public sealed class OfflineEditOnceTests
         server.ReplyTo = _ => EditReply.Accept;
         if ((EditReply)reply == EditReply.Forbidden)
         {
-            await device.Store.MarkPendingAsync("add");
+            await device.QueueAddAsync("add", "added");
         }
 
         var result = await device.SyncAsync();
 
         Assert.Empty(result.Failures);
         Assert.Equal("added", Assert.Single(server.Notes).Value);
+    }
+
+    [Theory]
+    [InlineData(EditReply.ServerError)]
+    [InlineData(EditReply.Unavailable)]
+    public async Task OgcAdd_WithAnAnswerThatDoesNotSayIfItWasSaved_IsNotRepeated(object reply)
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => (EditReply)reply };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        await device.QueueAddAsync("add", "added");
+        await device.RunScheduledCycleAsync(CycleInterval);
+        server.ReplyTo = _ => EditReply.Accept;
+
+        var result = await device.SyncAsync();
+
+        Assert.Equal("add", Assert.Single(result.Failures).OperationId);
+        Assert.Single(server.ReceivedWrites);
     }
 
     [Fact]

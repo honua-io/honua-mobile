@@ -328,13 +328,12 @@ public sealed partial class HonuaMobileClient
                 Error = new FeatureEditError { Message = "FeatureServer applyEdits response is malformed: missing edit result arrays." },
             };
         }
-        catch (HonuaFeatureServerException ex) when (
-            ex is { FailureReceipt.TransportStatus: (int)HttpStatusCode.OK, GeoServicesErrorCode: { } code })
+        catch (HonuaFeatureServerException ex) when (ex.FailureReceipt?.TransportStatus == (int)HttpStatusCode.OK)
         {
             return new FeatureEditResponse
             {
                 ProviderName = _featureServerClient.ProviderName,
-                Error = new FeatureEditError { Code = code, Message = ex.Message },
+                Error = new FeatureEditError { Code = ex.GeoServicesErrorCode, Message = ex.Message },
             };
         }
         catch (HonuaFeatureServerException ex)

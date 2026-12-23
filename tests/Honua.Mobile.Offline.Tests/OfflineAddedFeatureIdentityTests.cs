@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
+using Microsoft.Data.Sqlite;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -84,6 +85,49 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
         await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-1, "edited")));
 
         Assert.Equal(["add"], (await _store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+    }
+
+    [Fact]
+    public async Task EditOfAFeatureWhoseAddHasNoId_WaitsUntilTheAddIsUploaded()
+    {
+        await _store.InitializeAsync();
+        await _store.UpsertFeatureAndEnqueueAsync(
+            CreateOperation("add", OfflineOperationType.Add, """{"feature":{"attributes":{"note":"new"}}}"""), CreateFeature(-1, "new"));
+        await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-1, "edited")));
+
+        Assert.Equal(["add"], (await _store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+    }
+
+    [Theory]
+    [InlineData("'[]'")]
+    [InlineData("NULL")]
+    public async Task EditsQueuedBeforeAnUpdateOfTheApp_FollowTheirFeature(string featureKeys)
+    {
+        await _store.InitializeAsync();
+        await _store.EnqueueAsync(CreateOperation("add", OfflineOperationType.Add, CreatePayload(-1, "first")));
+        await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-1, "edited")));
+        await _store.EnqueueAsync(CreateOperation("next-add", OfflineOperationType.Add, CreatePayload(-1, "second")));
+        await _store.UpsertFeatureAsync(LayerKey, CreateFeature(-1, "edited"));
+        await using (var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                ALTER TABLE honua_sync_queue DROP COLUMN added_object_id;
+                UPDATE honua_sync_queue SET feature_keys_json = {featureKeys};
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        await store.InitializeAsync();
+
+        Assert.Equal(["add"], (await store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+        await store.MarkUploadedAsync("add", ["41"]);
+        Assert.Equal(
+            [("edit", CreatePayload(41, "edited")), ("next-add", CreatePayload(-1, "second"))],
+            (await store.GetPendingAsync(10)).Select(operation => (operation.OperationId, operation.PayloadJson)));
+        Assert.Equal([CreateFeature(41, "edited")], await store.GetFeaturesAsync(LayerKey));
     }
 
     private static OfflineEditOperation CreateOperation(

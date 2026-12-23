@@ -113,9 +113,8 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         };
 
     private static bool IsRefusal(FeatureEditError? error)
-        => (HttpStatusCode?)error?.Code is { } status &&
-           (status is >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout
-                or HttpStatusCode.ServiceUnavailable);
+        => (HttpStatusCode?)error?.Code is
+            >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout;
 
     private async Task<FeatureEditResponse> SendAsync(
         FeatureEditRequest request, Func<Task<FeatureEditResponse>> send, CancellationToken cancellationToken)

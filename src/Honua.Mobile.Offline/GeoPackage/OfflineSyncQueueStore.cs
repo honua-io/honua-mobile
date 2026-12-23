@@ -119,9 +119,78 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "added_object_id", "INTEGER", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "unconfirmed_send_at_utc", "TEXT", ct).ConfigureAwait(false);
+        if (!await HasAddedObjectIdsAsync(connection, ct).ConfigureAwait(false))
+        {
+            await AddAddedObjectIdsAsync(connection, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> HasAddedObjectIdsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('honua_sync_queue') WHERE name = 'added_object_id');";
+        return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
+    }
+
+    /// <summary>Adds the column and identifies the features of the edits that are already queued.</summary>
+    private static async Task AddAddedObjectIdsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            if (await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+                connection, "honua_sync_queue", "added_object_id", "INTEGER", ct).ConfigureAwait(false))
+            {
+                await IdentifyQueuedFeaturesAsync(connection, ct).ConfigureAwait(false);
+            }
+
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task IdentifyQueuedFeaturesAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        var queued = new List<(string OperationId, bool IsAdd, string PayloadJson)>();
+        await using (var read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT operation_id, operation_type = 'add', payload_json FROM honua_sync_queue;";
+            await using var reader = await read.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                queued.Add((reader.GetString(0), reader.GetBoolean(1), reader.GetString(2)));
+            }
+        }
+
+        foreach (var (operationId, isAdd, payloadJson) in queued)
+        {
+            await using var update = connection.CreateCommand();
+            update.CommandText = """
+                UPDATE honua_sync_queue SET feature_keys_json = $feature_keys_json, added_object_id = $added_object_id
+                WHERE operation_id = $operation_id;
+                """;
+            update.Parameters.AddWithValue("$operation_id", operationId);
+            AddFeatureParameters(update, payloadJson, isAdd ? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null);
+            await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>An added feature is also known by the object ID of its cached row, which its payload may not have.</summary>
+    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, long? addedObjectId)
+    {
+        IEnumerable<string> featureKeys = OfflineEditFeatureKeys.Read(payloadJson);
+        if (addedObjectId is { } objectId)
+        {
+            featureKeys = featureKeys.Append(objectId.ToString(CultureInfo.InvariantCulture)).Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+
+        command.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(featureKeys));
+        command.Parameters.AddWithValue("$added_object_id", OfflineSqliteConnectionFactory.ToDbValue(addedObjectId));
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>
@@ -191,11 +260,12 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
-        command.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(operation.PayloadJson)));
-        command.Parameters.AddWithValue("$added_object_id", OfflineSqliteConnectionFactory.ToDbValue(
+        AddFeatureParameters(
+            command,
+            operation.PayloadJson,
             operation.OperationType == OfflineOperationType.Add
                 ? cachedObjectId ?? OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
-                : null));
+                : null);
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
         {

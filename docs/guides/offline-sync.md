@@ -629,14 +629,15 @@ key that is made from its operation ID, and a retry sends the same key.
 | --- | --- |
 | GeoServices REST, gRPC | The server recognises the key and answers with the result of the first attempt. |
 | OGC API Features update, patch or delete | The key is sent. The server ignores it, but repeating the edit gives the same result. |
-| OGC API Features add | The server would save a second feature, so the client does not repeat it. The edit is marked `failed` with the message of `HonuaIdempotencyNotSupportedException`. |
+| OGC API Features add | The server would save a second feature, so the client does not repeat it. The next sync marks the edit `failed` with the message of `HonuaIdempotencyNotSupportedException`. |
 
 After such a failure, ask the user to check whether the feature is on the server. If it is
 missing, `IGeoPackageSyncStore.MarkPendingAsync(operationId)` sends the add again. Adds that
 never left the device, or that the server refused, are not affected.
 
 To use keys with online edits, pass `idempotencyKey` to the edit, item and attachment methods
-of `HonuaMobileClient` or `HonuaMobileSdkFeatureClient`. The same rules apply. A new GeoServices
+of `HonuaMobileClient`. `HonuaMobileSdkFeatureClient` has `ApplyIdempotentEditsAsync` for edits
+and the same parameter on its attachment methods. The same rules apply. A new GeoServices
 REST attachment with a key is refused as well, because the server ignores the key for it. An
 upload over gRPC accepts one.
 

@@ -28,6 +28,7 @@ internal enum EditReply
     Conflict,
     FirstAttemptStillRunning,
     ServerError,
+    Unavailable,
 }
 
 internal sealed record ReceivedEdit(long ObjectId, string Note);
@@ -199,6 +200,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             case EditReply.FirstAttemptStillRunning:
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
                 await context.Response.WriteAsJsonAsync(new { error = new { code = 409, message = StillRunningMessage } });
+                break;
+            case EditReply.Unavailable:
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                 break;
             default:
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
