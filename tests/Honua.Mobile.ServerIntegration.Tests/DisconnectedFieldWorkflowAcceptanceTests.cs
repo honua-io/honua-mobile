@@ -7,6 +7,7 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Features;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Data.Sqlite;
@@ -818,7 +819,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             return FailureCategoryLocalCache;
         }
 
-        if (ex is HttpRequestException or TaskCanceledException or HonuaMobileApiException)
+        if (ex is HttpRequestException or TaskCanceledException or HonuaException)
         {
             return FailureCategoryTransport;
         }

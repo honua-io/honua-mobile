@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.MapAreas;
+using Honua.Mobile.Sdk;
 using Microsoft.Data.Sqlite;
 
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
@@ -569,7 +570,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
         }));
 
         var downloader = new MapAreaDownloader(httpClient, store);
-        await Assert.ThrowsAsync<HttpRequestException>(() => downloader.DownloadAsync(new MapAreaDownloadRequest
+        await Assert.ThrowsAsync<HonuaRequestException>(() => downloader.DownloadAsync(new MapAreaDownloadRequest
         {
             AreaId = "atomic-rollback",
             Name = "Atomic Rollback",

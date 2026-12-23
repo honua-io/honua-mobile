@@ -2,13 +2,14 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Net;
+using Honua.Sdk.Abstractions;
 
 namespace Honua.Mobile.Sdk.Auth;
 
 /// <summary>
 /// Exception raised when mobile authentication cannot resolve, refresh, or persist tokens.
 /// </summary>
-public sealed class HonuaMobileAuthException : Exception
+public sealed class HonuaMobileAuthException : HonuaException
 {
     /// <summary>
     /// Initializes a new <see cref="HonuaMobileAuthException"/>.
@@ -44,4 +45,20 @@ public sealed class HonuaMobileAuthException : Exception
     /// HTTP status code returned by the auth endpoint, when the failure came from a server response.
     /// </summary>
     public HttpStatusCode? StatusCode { get; }
+
+    /// <inheritdoc />
+    public override int? HttpStatus => (int?)StatusCode;
+
+    /// <inheritdoc />
+    public override HonuaProblemDetails? ProblemDetails => null;
+
+    /// <inheritdoc />
+    public override HonuaFailureReceipt FailureReceipt => this switch
+    {
+        { StatusCode: HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError } =>
+            HonuaFailureReceiptFactory.FromHttpStatus((int)StatusCode.Value),
+        { InnerException: HttpRequestException } =>
+            HonuaFailureReceiptFactory.FromClientFailure(HonuaFailureKind.Unavailable, "sign_in_unavailable"),
+        _ => HonuaFailureReceiptFactory.FromClientFailure(HonuaFailureKind.Authentication, "sign_in_required", HttpStatus),
+    };
 }

@@ -13,6 +13,47 @@ public sealed class RepoScaffoldingGateTests
     ];
 
     [Fact]
+    public void Repository_OffersNoSourceRewriteTool()
+    {
+        var root = FindRepositoryRoot();
+        string[] maintainedFolders = ["apps", "docs", "examples", "quality", "scripts", "src", "templates", "tests", "tools", ".github"];
+        string[] textExtensions = [".csproj", ".json", ".md", ".props", ".sh", ".sln", ".targets", ".yml"];
+        string[] generatedFolders = ["bin", "obj", "node_modules", "worktrees"];
+
+        var mentions = Directory.EnumerateFiles(root)
+            .Concat(maintainedFolders.Select(folder => Path.Combine(root, folder)).Where(Directory.Exists)
+                .SelectMany(folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)))
+            .Where(file => textExtensions.Contains(Path.GetExtension(file)))
+            .Select(file => Path.GetRelativePath(root, file))
+            .Where(file => !file.Split(Path.DirectorySeparatorChar).Intersect(generatedFolders).Any())
+            .Where(file => Regex.IsMatch(File.ReadAllText(Path.Combine(root, file)), @"honua[.-]migrate|codemod", RegexOptions.IgnoreCase));
+
+        Assert.Empty(mentions);
+    }
+
+    /// <summary>The failure names only files, so that a real address does not reach a public log.</summary>
+    [Fact]
+    public void SampleAndMockFiles_UseOnlyReservedExampleDomainsInEmailAddresses()
+    {
+        var root = FindRepositoryRoot();
+        string[] sampleFolders = ["docs/design-handoff", "examples", "templates", "tests/fixtures", "tests/seed", "tests/Honua.Mobile.Sdk.Tests/Fixtures", "contracts/fixtures"];
+        string[] textExtensions = [".cs", ".html", ".json", ".md", ".sql", ".svg", ".txt", ".xaml", ".xml"];
+        const string emailOutsideReservedDomains =
+            @"[\w.%+-]+@(?!(?:[\w-]+\.)*(?:example\.(?:com|net|org)|example|invalid|localhost|test)\b(?![.-]\w))[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
+
+        var files = sampleFolders.Select(folder => Path.Combine(root, folder))
+            .SelectMany(folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            .Where(file => textExtensions.Contains(Path.GetExtension(file)))
+            .ToArray();
+        var violations = files
+            .Where(file => Regex.IsMatch(File.ReadAllText(file), emailOutsideReservedDomains, RegexOptions.IgnoreCase))
+            .Select(file => Path.GetRelativePath(root, file));
+
+        Assert.Contains(files, file => file.EndsWith("mock.html", StringComparison.Ordinal));
+        Assert.Empty(violations);
+    }
+
+    [Fact]
     public void DotNetPublishWorkflow_IsSignedTagOnlyAndPublicRestoreGated()
     {
         var root = FindRepositoryRoot();

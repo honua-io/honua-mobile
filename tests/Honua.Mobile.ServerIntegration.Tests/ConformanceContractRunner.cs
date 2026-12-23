@@ -3,6 +3,9 @@
 
 using System.Text.Json;
 using Honua.Mobile.Sdk;
+using System.Net;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Xunit;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -17,7 +20,7 @@ namespace Honua.Mobile.ServerIntegration.Tests;
 /// </summary>
 /// <remarks>
 /// The runner is the single choke point that turns an opaque
-/// <see cref="HonuaMobileApiException"/> (e.g. the <c>honua-server#1238</c>
+/// <see cref="HonuaException"/> (e.g. the <c>honua-server#1238</c>
 /// 400/500) into a <see cref="ContractDriftException"/> attributed to a named
 /// <c>geospatial.v1</c> contract, so triage reads as
 /// "<c>FeatureService.QueryFeatures response contract drift</c>" rather than a
@@ -49,16 +52,16 @@ public static class ConformanceContractRunner
         {
             drift = ex;
         }
-        catch (HonuaMobileApiException ex)
+        catch (HonuaException ex) when (ex.HttpStatus is not null)
         {
             // A hard transport failure (the #1238 400/500 class) — attribute it to
             // the named contract and the HTTP status so it can be matched against a
             // tracked gap instead of surfacing as a raw HTTP error.
             drift = new ContractDriftException(
                 transportContract,
-                $"live request failed with HTTP {(int)ex.StatusCode} ({ex.StatusCode}) before a "
+                $"live request failed with HTTP {ex.HttpStatus} ({(HttpStatusCode)ex.HttpStatus.Value}) before a "
                 + $"conforming response body could be validated. Server detail: {Summarize(ex)}",
-                transportStatus: ex.StatusCode,
+                transportStatus: (HttpStatusCode)ex.HttpStatus.Value,
                 inner: ex);
         }
 
@@ -103,9 +106,9 @@ public static class ConformanceContractRunner
         throw new ContractConformanceException(drift);
     }
 
-    private static string Summarize(HonuaMobileApiException ex)
+    private static string Summarize(HonuaException ex)
     {
-        var body = ex.ResponseBody;
+        var body = (ex as HonuaFeatureServerException)?.ResponseBody;
         if (string.IsNullOrWhiteSpace(body))
         {
             return ex.Message;

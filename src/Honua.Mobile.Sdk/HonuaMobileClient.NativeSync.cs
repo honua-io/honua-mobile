@@ -16,6 +16,6 @@ public sealed partial class HonuaMobileClient
             throw new NotSupportedException("Native replica downloads require a configured gRPC endpoint.");
         }
 
-        return GetGrpcClient().DownloadReplicaPageAsync(request, ct);
+        return SendAsync(() => GetGrpcClient().DownloadReplicaPageAsync(request, ct), ct);
     }
 }

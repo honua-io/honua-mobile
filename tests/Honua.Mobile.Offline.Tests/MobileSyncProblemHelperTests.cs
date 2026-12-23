@@ -2,6 +2,9 @@ using System.Net;
 using Grpc.Core;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Tests;
@@ -48,22 +51,45 @@ public sealed class MobileSyncProblemHelperTests
     }
 
     [Fact]
-    public void FromException_InvalidJsonApiException_IsTransportAndRetryable()
+    public void FromException_InvalidJson_IsTransportAndRetryable()
     {
-        // A success response with malformed/truncated JSON now carries a 502
-        // (transport garble) rather than the default StatusCode 0. It must classify
-        // as a retryable Transport problem, not a non-retryable InvalidOperation /
-        // meaningless Code 0.
-        var ex = new HonuaMobileApiException(
-            HttpStatusCode.BadGateway,
+        // Malformed or truncated JSON in a success response is a garbled transport, so the edit is sent again.
+        var ex = new HonuaRequestException(
             "Honua mobile request returned invalid JSON.",
-            responseBody: null,
+            HonuaFailureReceiptFactory.FromHttpStatus((int)HttpStatusCode.BadGateway),
             innerException: new InvalidOperationException("boom"));
 
         var problem = MobileSyncProblemHelper.FromException(ex);
 
         Assert.Equal(MobileSyncProblemCategory.Transport, problem.Category);
         Assert.True(problem.Retryable);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, 1019, MobileSyncProblemCategory.InvalidOperation)]
+    [InlineData(HttpStatusCode.OK, 1004, MobileSyncProblemCategory.Conflict)]
+    [InlineData(HttpStatusCode.OK, 1005, MobileSyncProblemCategory.Transport)]
+    [InlineData(HttpStatusCode.OK, null, MobileSyncProblemCategory.InvalidOperation)]
+    [InlineData(HttpStatusCode.Conflict, 409, MobileSyncProblemCategory.Conflict)]
+    [InlineData(HttpStatusCode.Unauthorized, 401, MobileSyncProblemCategory.Authentication)]
+    [InlineData(HttpStatusCode.Forbidden, 403, MobileSyncProblemCategory.InvalidOperation)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 503, MobileSyncProblemCategory.Transport)]
+    public void FromException_RefusedEditRequest_FollowsTheCodeOfTheServer(
+        HttpStatusCode status, int? code, MobileSyncProblemCategory expected)
+    {
+        var problem = MobileSyncProblemHelper.FromException(
+            new HonuaFeatureServerException(status, "refused", geoServicesErrorCode: code));
+
+        Assert.Equal(expected, problem.Category);
+    }
+
+    [Fact]
+    public void FromException_SignInFailure_PausesSync()
+    {
+        var problem = MobileSyncProblemHelper.FromException(new HonuaMobileAuthException("expired", HttpStatusCode.BadRequest));
+
+        Assert.Equal(MobileSyncProblemCategory.Authentication, problem.Category);
+        Assert.True(problem.PausesSync);
     }
 
     [Fact]

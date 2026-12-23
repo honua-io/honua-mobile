@@ -53,14 +53,25 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
     private readonly ConcurrentDictionary<string, byte[]> _answersByKey = new();
     private long _lastAssignedObjectId = 1000;
+    private readonly Socket _restPort = ReserveLoopbackPort();
+    private readonly Socket _grpcPort = ReserveLoopbackPort();
     private WebApplication? _app;
     private int _downloads;
 
-    public Uri RestUri { get; } = ReserveLoopbackUri();
+    public EditScenarioServer()
+    {
+        RestUri = GetUri(_restPort);
+        GrpcUri = GetUri(_grpcPort);
+    }
 
-    public Uri GrpcUri { get; } = ReserveLoopbackUri();
+    public Uri RestUri { get; }
+
+    public Uri GrpcUri { get; }
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
+
+    /// <summary>Answers every request in place of the server.</summary>
+    public Func<HttpContext, Task>? AnswerInstead { get; set; }
 
     /// <summary>Gives the HTTP status of the answer to an OGC API Features query.</summary>
     public Func<Task<int>> ReplyToOgcQuery { get; set; } = () => Task.FromResult(StatusCodes.Status200OK);
@@ -85,23 +96,36 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             kestrel.Listen(IPAddress.Loopback, GrpcUri.Port, listen => listen.Protocols = HttpProtocols.Http2);
         });
         _app = builder.Build();
-        _app.Run(HandleAsync);
+        ReleasePorts();
+        _app.Run(context => (AnswerInstead ?? HandleAsync)(context));
         await _app.StartAsync();
     }
 
     public async ValueTask DisposeAsync()
     {
+        ReleasePorts();
         if (_app is not null)
         {
             await _app.DisposeAsync();
         }
     }
 
-    private static Uri ReserveLoopbackUri()
+    /// <summary>
+    /// Keeps a port from other tests until the server starts. A bound socket that does not listen refuses connections.
+    /// </summary>
+    private static Socket ReserveLoopbackPort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return socket;
+    }
+
+    private static Uri GetUri(Socket port) => new($"http://127.0.0.1:{((IPEndPoint)port.LocalEndPoint!).Port}");
+
+    private void ReleasePorts()
+    {
+        _restPort.Dispose();
+        _grpcPort.Dispose();
     }
 
     /// <summary>Puts a feature on the server without an edit.</summary>

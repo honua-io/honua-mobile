@@ -4,6 +4,7 @@
 using System.Net;
 using System.Text.Json;
 using Honua.Mobile.Sdk;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -176,7 +177,7 @@ public sealed class ConformanceContractTests
         var skip = Assert.Throws<Xunit.SkipException>(() =>
             ConformanceContractRunner.Run(
                 FeatureContractConformance.FeatureQueryContract,
-                () => throw new HonuaMobileApiException(
+                () => throw new HonuaFeatureServerException(
                     HttpStatusCode.BadRequest,
                     "Bad Request",
                     """{"error":{"code":400,"message":"42703: column "globalid" does not exist"}}""")));
@@ -210,7 +211,7 @@ public sealed class ConformanceContractTests
         var ex = Assert.Throws<ContractConformanceException>(() =>
             ConformanceContractRunner.Run(
                 FeatureContractConformance.FeatureQueryContract,
-                () => throw new HonuaMobileApiException(HttpStatusCode.NotFound, "Not Found")));
+                () => throw new HonuaFeatureServerException(HttpStatusCode.NotFound, "Not Found")));
 
         Assert.Contains("UNTRACKED", ex.Message, StringComparison.Ordinal);
         Assert.Contains("404", ex.Message, StringComparison.Ordinal);

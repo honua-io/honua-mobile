@@ -1,10 +1,8 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Sdk.Auth;
 
@@ -12,15 +10,22 @@ namespace Honua.Mobile.Sdk;
 
 public sealed partial class HonuaMobileClient
 {
-    internal const int MaxErrorBodyChars = 64 * 1024;
-    private const string ErrorBodyTruncatedSuffix = " [truncated]";
-    internal async Task<JsonDocument> SendJsonAsync(
+    internal Task<JsonDocument> SendJsonAsync(
         HttpMethod method,
         string relativePath,
         IReadOnlyDictionary<string, string?>? query,
         HttpContent? content,
         CancellationToken ct,
         string? idempotencyKey = null)
+        => SendAsync(() => SendJsonRequestAsync(method, relativePath, query, content, idempotencyKey, ct), ct);
+
+    private async Task<JsonDocument> SendJsonRequestAsync(
+        HttpMethod method,
+        string relativePath,
+        IReadOnlyDictionary<string, string?>? query,
+        HttpContent? content,
+        string? idempotencyKey,
+        CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, BuildAbsoluteUri(relativePath, query));
         request.Content = content;
@@ -32,40 +37,13 @@ public sealed partial class HonuaMobileClient
 
         using var timeoutCts = new CancellationTokenSource(_requestTimeout);
         using var linkedCts = CreateLinkedDisposeCancellation(ct, timeoutCts.Token);
-
-        HttpResponseMessage response;
-        try
-        {
-            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (
-            timeoutCts.IsCancellationRequested &&
-            !ct.IsCancellationRequested &&
-            Volatile.Read(ref _disposed) == 0)
-        {
-            throw new TaskCanceledException("Honua mobile request timed out.");
-        }
-
-        try
-        {
-            return await ParseJsonResponseAsync(response, linkedCts.Token).ConfigureAwait(false);
-        }
-        finally
-        {
-            response.Dispose();
-        }
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token).ConfigureAwait(false);
+        return await ParseJsonResponseAsync(response, linkedCts.Token).ConfigureAwait(false);
     }
 
     private static async Task<JsonDocument> ParseJsonResponseAsync(HttpResponseMessage response, CancellationToken ct)
     {
-        if (!response.IsSuccessStatusCode)
-        {
-            var raw = await ReadBoundedErrorBodyAsync(response.Content, ct).ConfigureAwait(false);
-            throw new HonuaMobileApiException(
-                response.StatusCode,
-                $"Honua mobile request failed with status {(int)response.StatusCode} {response.ReasonPhrase}",
-                raw);
-        }
+        await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
 
         // 204 No Content (and other success-without-body responses) carry no JSON
         // payload — surface them as an empty object so callers can pattern-match
@@ -81,93 +59,11 @@ public sealed partial class HonuaMobileClient
         {
             return await JsonDocument.ParseAsync(stream, default, ct).ConfigureAwait(false);
         }
-        catch (JsonException ex)
+        catch (JsonException ex) when (ex is { LineNumber: 0, BytePositionInLine: 0 })
         {
-            // Preserve the prior contract: whitespace-only / missing bodies parse as
-            // an empty object (some servers omit Content-Length on empty payloads),
-            // anything else surfaces as a HonuaMobileApiException with the invalid payload.
-            if (ex.LineNumber == 0 && ex.BytePositionInLine == 0)
-            {
-                return JsonDocument.Parse("{}");
-            }
-
-            // A success response whose body is malformed/truncated JSON is a
-            // transport-level garble (a bad upstream/proxy response), not a client
-            // error. Attribute it a 502 so downstream classification treats it as a
-            // retryable transport failure instead of a meaningless Code 0 /
-            // non-retryable InvalidOperation (StatusCode would otherwise default to 0).
-            throw new HonuaMobileApiException(
-                HttpStatusCode.BadGateway,
-                "Honua mobile request returned invalid JSON.",
-                responseBody: null,
-                innerException: ex);
+            // Some servers omit Content-Length on an empty payload.
+            return JsonDocument.Parse("{}");
         }
-    }
-
-    private static string? BoundErrorBody(string? body)
-    {
-        if (body is null || body.Length <= MaxErrorBodyChars)
-        {
-            return body;
-        }
-
-        return string.Concat(body.AsSpan(0, MaxErrorBodyChars), ErrorBodyTruncatedSuffix);
-    }
-
-    private static async Task<string> ReadBoundedErrorBodyAsync(HttpContent content, CancellationToken ct)
-    {
-        var encoding = ResolveContentEncoding(content);
-        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
-
-        var buffer = ArrayPool<char>.Shared.Rent(4096);
-        try
-        {
-            var builder = new StringBuilder();
-            var remaining = MaxErrorBodyChars;
-            while (remaining > 0)
-            {
-                var toRead = Math.Min(buffer.Length, remaining);
-                var read = await reader.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    return builder.ToString();
-                }
-
-                builder.Append(buffer, 0, read);
-                remaining -= read;
-            }
-
-            // Probe for at least one additional character to detect truncation accurately.
-            var extra = await reader.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
-            if (extra > 0)
-            {
-                builder.Append(ErrorBodyTruncatedSuffix);
-            }
-
-            return builder.ToString();
-        }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(buffer);
-        }
-    }
-
-    private static Encoding ResolveContentEncoding(HttpContent content)
-    {
-        var charset = content.Headers.ContentType?.CharSet;
-        if (!string.IsNullOrWhiteSpace(charset))
-        {
-            try
-            {
-                return Encoding.GetEncoding(charset.Trim('"'));
-            }
-            catch (ArgumentException)
-            {
-            }
-        }
-
-        return Encoding.UTF8;
     }
 
     internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)

@@ -7,6 +7,7 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -137,11 +138,6 @@ public static class MobileSyncProblemHelper
         if (exception is HonuaMobileAuthException)
         {
             return new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true);
-        }
-
-        if (exception is HonuaMobileApiException apiException)
-        {
-            return FromStatusCode(apiException.StatusCode, apiException.Message);
         }
 
         if (exception is HttpRequestException { StatusCode: { } answeredStatus })
@@ -283,6 +279,9 @@ public static class MobileSyncProblemHelper
             {
                 StatusCode: StatusCode.FailedPrecondition or StatusCode.OutOfRange or StatusCode.Unimplemented or StatusCode.DataLoss,
             } => new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, exception.Message, Retryable: false),
+            HonuaFeatureServerException { StatusCode: HttpStatusCode.OK } answered =>
+                FromErrorCode(answered.GeoServicesErrorCode, answered.Message),
+            { HttpStatus: { } status } => FromStatusCode((HttpStatusCode)status, exception.Message),
             { Retryable: true } or { FailureKind: HonuaFailureKind.Unknown } =>
                 new MobileSyncProblem(MobileSyncProblemCategory.Transport, exception.Message, Retryable: true),
             { FailureKind: HonuaFailureKind.Conflict } =>

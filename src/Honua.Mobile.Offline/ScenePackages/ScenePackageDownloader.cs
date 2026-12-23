@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Offline;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Scenes;
 
 namespace Honua.Mobile.Offline.ScenePackages;
@@ -200,7 +201,8 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             }
         }
 
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var response = await ServerFailure.RunAsync(
+            () => _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct), ct).ConfigureAwait(false);
         if (resumeBytes > 0 && response.StatusCode == HttpStatusCode.OK)
         {
             File.Delete(partialPath);
@@ -208,7 +210,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         }
         else if (resumeBytes > 0 && response.StatusCode != HttpStatusCode.PartialContent)
         {
-            response.EnsureSuccessStatusCode();
+            await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
             throw new InvalidOperationException(
                 $"Scene package asset '{assetKey}' did not return a resumable HTTP 206 response.");
         }
@@ -217,7 +219,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             ValidateResumeContentRange(assetKey, resumeBytes, expectedBytes, response.Content.Headers.ContentRange);
         }
 
-        response.EnsureSuccessStatusCode();
+        await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
         ValidateEtag(asset, response);
 
         if (response.Content.Headers.ContentLength is long contentLength &&
@@ -272,7 +274,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         long? declaredBytes,
         CancellationToken ct)
     {
-        await using var source = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var source = await ServerAnswerStream.OpenAsync(content, ct).ConfigureAwait(false);
         await using var target = new FileStream(partialPath, FileMode.Append, FileAccess.Write, FileShare.Read);
         var buffer = ArrayPool<byte>.Shared.Rent(81920);
         var bytesRead = 0L;

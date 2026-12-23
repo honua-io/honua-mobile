@@ -18,12 +18,17 @@ public sealed partial class HonuaMobileClient
     /// <param name="request">SDK attachment list request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Attachment metadata for the requested feature.</returns>
-    public async Task<IReadOnlyList<FeatureAttachmentInfo>> ListAttachmentsAsync(
+    public Task<IReadOnlyList<FeatureAttachmentInfo>> ListAttachmentsAsync(
         FeatureAttachmentListRequest request,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(() => ListAttachmentsWithFallbackAsync(request, ct), ct);
+    }
 
+    private async Task<IReadOnlyList<FeatureAttachmentInfo>> ListAttachmentsWithFallbackAsync(
+        FeatureAttachmentListRequest request, CancellationToken ct)
+    {
         if (CanUseGrpcForQueries)
         {
             try
@@ -40,22 +45,15 @@ public sealed partial class HonuaMobileClient
 
         try
         {
-            try
-            {
-                using var deadline = CreateStreamingRequestDeadline(ct);
-                return await _streamingFeatureServerClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
-            }
-            catch (HonuaFeatureServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
-            {
-                ct.ThrowIfCancellationRequested();
-                // The legacy layer query is rooted at the server origin even when the per-feature URL has a prefix.
-                using var deadline = CreateStreamingRequestDeadline(ct);
-                return await _streamingRootFeatureServerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
-            }
+            using var deadline = CreateStreamingRequestDeadline(ct);
+            return await _streamingFeatureServerClient.ListAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
         }
-        catch (HonuaFeatureServerException ex)
+        catch (HonuaFeatureServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
-            throw ToMobileApiException("FeatureServer attachments", ex);
+            ct.ThrowIfCancellationRequested();
+            // The legacy layer query is rooted at the server origin even when the per-feature URL has a prefix.
+            using var deadline = CreateStreamingRequestDeadline(ct);
+            return await _streamingRootFeatureServerClient.QueryAttachmentsAsync(request, deadline.Token).ConfigureAwait(false);
         }
     }
 
@@ -73,14 +71,7 @@ public sealed partial class HonuaMobileClient
 
         EnsureFeatureQueryRestAllowed();
 
-        try
-        {
-            return await _featureServerClient.DownloadAttachmentAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer attachments", ex);
-        }
+        return await SendAsync(() => _featureServerClient.DownloadAttachmentAsync(request, ct), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -114,7 +105,7 @@ public sealed partial class HonuaMobileClient
         if (CanUseGrpcForEdits)
         {
             return idempotencyKey is null
-                ? await GetGrpcClient().AddAttachmentAsync(request, ct).ConfigureAwait(false)
+                ? await SendAsync(() => GetGrpcClient().AddAttachmentAsync(request, ct), ct).ConfigureAwait(false)
                 : await UploadGrpcAttachmentAsync(
                     CreateAttachmentParent(request.Source, request.ObjectId),
                     (request.Name, request.ContentType, request.Keywords, request.Content),
@@ -126,14 +117,7 @@ public sealed partial class HonuaMobileClient
         EnsureFeatureEditRestAllowed();
         EnsureNoIdempotencyKey(idempotencyKey, "a GeoServices REST attachment is added");
 
-        try
-        {
-            return await _featureServerClient.AddAttachmentAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer attachments", ex);
-        }
+        return await SendAsync(() => _featureServerClient.AddAttachmentAsync(request, ct), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -165,7 +149,7 @@ public sealed partial class HonuaMobileClient
         if (CanUseGrpcForEdits)
         {
             return idempotencyKey is null
-                ? await GetGrpcClient().UpdateAttachmentAsync(request, ct).ConfigureAwait(false)
+                ? await SendAsync(() => GetGrpcClient().UpdateAttachmentAsync(request, ct), ct).ConfigureAwait(false)
                 : await UploadGrpcAttachmentAsync(
                     CreateAttachmentParent(request.Source, request.ObjectId),
                     (request.Name, request.ContentType, request.Keywords, request.Content),
@@ -175,15 +159,8 @@ public sealed partial class HonuaMobileClient
         }
 
         EnsureFeatureEditRestAllowed();
-        try
-        {
-            return await SendWithKeyAsync(
-                idempotencyKey, () => _featureServerClient.UpdateAttachmentAsync(request, ct)).ConfigureAwait(false);
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer attachments", ex);
-        }
+        return await SendWithKeyAsync(
+            idempotencyKey, () => SendAsync(() => _featureServerClient.UpdateAttachmentAsync(request, ct), ct)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -215,20 +192,13 @@ public sealed partial class HonuaMobileClient
         if (CanUseGrpcForEdits)
         {
             return idempotencyKey is null
-                ? await GetGrpcClient().DeleteAttachmentAsync(request, ct).ConfigureAwait(false)
+                ? await SendAsync(() => GetGrpcClient().DeleteAttachmentAsync(request, ct), ct).ConfigureAwait(false)
                 : await DeleteGrpcAttachmentAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
 
         EnsureFeatureEditRestAllowed();
-        try
-        {
-            return await SendWithKeyAsync(
-                idempotencyKey, () => _featureServerClient.DeleteAttachmentAsync(request, ct)).ConfigureAwait(false);
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer attachments", ex);
-        }
+        return await SendWithKeyAsync(
+            idempotencyKey, () => SendAsync(() => _featureServerClient.DeleteAttachmentAsync(request, ct), ct)).ConfigureAwait(false);
     }
 
     private async Task<FeatureAttachmentResult> UploadGrpcAttachmentAsync(
@@ -242,7 +212,7 @@ public sealed partial class HonuaMobileClient
         using var buffer = new MemoryStream();
         await file.Content.CopyToAsync(buffer, ct).ConfigureAwait(false);
         var bytes = buffer.ToArray();
-        var response = await GetGrpcClient().UploadAttachmentAsync(
+        var response = await SendAsync(() => GetGrpcClient().UploadAttachmentAsync(
             new UploadAttachmentRequest
             {
                 Upload = new AttachmentUpload
@@ -258,7 +228,7 @@ public sealed partial class HonuaMobileClient
                 },
                 Content = bytes,
             },
-            ct).ConfigureAwait(false);
+            ct), ct).ConfigureAwait(false);
         return new FeatureAttachmentResult
         {
             AttachmentId = response.Attachment?.AttachmentId,
@@ -270,14 +240,14 @@ public sealed partial class HonuaMobileClient
     private async Task<FeatureAttachmentResult> DeleteGrpcAttachmentAsync(
         FeatureAttachmentDeleteRequest request, string idempotencyKey, CancellationToken ct)
     {
-        var response = await GetGrpcClient().DeleteAttachmentAsync(
+        var response = await SendAsync(() => GetGrpcClient().DeleteAttachmentAsync(
             new DeleteAttachmentRequest
             {
                 Parent = CreateAttachmentParent(request.Source, request.ObjectId),
                 AttachmentId = request.AttachmentId,
                 IdempotencyKey = idempotencyKey,
             },
-            ct).ConfigureAwait(false);
+            ct), ct).ConfigureAwait(false);
         return new FeatureAttachmentResult { AttachmentId = response.AttachmentId, Succeeded = true };
     }
 

@@ -5,8 +5,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions.Auth;
 using Honua.Sdk.Field.Tasks;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Tasks.Tests;
 
@@ -257,8 +259,10 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
         Assert.Single(afterRevoke.Commands);
     }
 
-    [Fact]
-    public async Task AssetRequestPhotosSurviveInterruptedUploadRestartLostReceiptAndRevocationRecovery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AssetRequestPhotosSurviveInterruptedUploadRestartLostReceiptAndRevocationRecovery(bool isRefusedOverGrpc)
     {
         var scope = AssignedWorkScope.ForFederatedAccount(new Uri("https://honua.test"), "https://idp.test", "sub-o3", "assets", "worker");
         var photo1Id = Guid.NewGuid();
@@ -319,6 +323,7 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
         var stageAttempt = 0;
         var createAttempt = 0;
         var mode = "interrupt-photo-2";
+        Exception? temporaryFailure = null;
 
         var photoClient = new AssetRequestPhotoClient(
             (req, photo, _) =>
@@ -335,10 +340,14 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
             {
                 createAttempt++;
                 createPayloads.Add(cmd.StagedAttachmentIds.ToArray());
+                if (temporaryFailure is not null)
+                    throw temporaryFailure;
                 if (mode == "lost-create-receipt")
                     throw new HttpRequestException("Lost response after commit.");
                 if (mode == "revoked-403")
-                    throw new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden);
+                    throw isRefusedOverGrpc
+                        ? new HonuaGrpcException(Grpc.Core.StatusCode.PermissionDenied, "Forbidden")
+                        : new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden);
 
                 return Task.FromResult(new WorkTaskReceipt
                 {
@@ -381,6 +390,20 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
         var afterLostReceipt = Assert.Single((await adapter.ReadAsync()).Commands);
         Assert.Equal([photo1Id, photo2Id], afterLostReceipt.StagedAttachmentIds);
         Assert.Equal(AssignedCommandStatus.Pending, afterLostReceipt.Status);
+
+        // A lapsed sign-in or a server that asks for a retry leaves the command pending.
+        foreach (var temporary in new Exception[]
+        {
+            new HonuaMobileAuthException("Sign in again.", HttpStatusCode.BadRequest),
+            new HonuaGrpcException(Grpc.Core.StatusCode.Aborted, "Try again."),
+        })
+        {
+            temporaryFailure = temporary;
+            await Assert.ThrowsAsync(temporary.GetType(), () => adapter.ReplayWithProgressAsync(assetRequestPhotos: photoClient));
+            Assert.Equal(AssignedCommandStatus.Pending, Assert.Single((await adapter.ReadAsync()).Commands).Status);
+        }
+
+        temporaryFailure = null;
 
         // Phase 4: permission temporarily revoked -> marked Rejected while preserving notes + local photo metadata.
         mode = "revoked-403";

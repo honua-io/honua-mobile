@@ -1,0 +1,1 @@
+M:System.Net.Http.HttpResponseMessage.EnsureSuccessStatusCode;Drops the reason that the server gave. Throw a HonuaException instead.

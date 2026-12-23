@@ -157,7 +157,7 @@ public sealed class SdkServerIntegrationTests
         };
         const string listPath = "/rest/services/assets/FeatureServer/0/42/attachments";
         using var nativeClient = new HonuaMobileClient(new HonuaMobileClientOptions { BaseUri = server.BaseUri });
-        await Assert.ThrowsAsync<Honua.Sdk.Grpc.HonuaGrpcException>(() => nativeClient.ListAttachmentsAsync(request));
+        await Assert.ThrowsAsync<Honua.Sdk.Abstractions.HonuaTransportException>(() => nativeClient.ListAttachmentsAsync(request));
         Assert.False(server.Received("GET", listPath));
 
         using var compatibilityClient = new HonuaMobileClient(new HonuaMobileClientOptions

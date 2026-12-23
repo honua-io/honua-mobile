@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Field.Tasks;
 
 namespace Honua.Mobile.Offline.Tasks.Tests;
@@ -397,6 +399,7 @@ public sealed class OfflineAssignedWorkTests : IDisposable
 
     [Theory]
     [InlineData("asset-forbidden")]
+    [InlineData("asset-refused-by-the-sdk")]
     [InlineData("list-forbidden")]
     [InlineData("omitted")]
     [InlineData("replay-forbidden")]
@@ -421,6 +424,8 @@ public sealed class OfflineAssignedWorkTests : IDisposable
             {
                 "incomplete" => throw new HttpRequestException("Incomplete asset refresh"),
                 "asset-forbidden" => throw new HttpRequestException(null, null, HttpStatusCode.Forbidden),
+                "asset-refused-by-the-sdk" => throw new HonuaRequestException(
+                    "Forbidden", HonuaFailureReceiptFactory.FromHttpStatus((int)HttpStatusCode.Forbidden)),
                 _ => Task.FromResult<AssignedAssetSummary?>(summary)
             };
         }
@@ -462,7 +467,7 @@ public sealed class OfflineAssignedWorkTests : IDisposable
 
         var revoked = await (await OpenAsync(http, Scope)).ReadAsync();
         Assert.Empty(revoked.AssetSummaries);
-        Assert.Equal(accessChange == "asset-forbidden" ? 1 : 0, revoked.Tasks.Count);
+        Assert.Equal(accessChange.StartsWith("asset-", StringComparison.Ordinal) ? 1 : 0, revoked.Tasks.Count);
         var journal = Assert.Single(revoked.Commands);
         Assert.Equal(form, journal.Completion?.Form);
         Assert.Equal(4L, journal.Completion?.SummaryRevision);

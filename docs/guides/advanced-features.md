@@ -128,7 +128,7 @@ public static IReadOnlyList<NfcRecord> ParseAssetTag(ReadOnlySpan<byte> rawNdefM
 
 ## SDK Geofence Workflows
 
-Bridge `Honua.Sdk.Geometry.HonuaGeofenceDefinition` geometries to OS-level geofence monitoring without background GPS polling overhead using `HonuaSdkGeofenceWorkflowController`:
+Bridge `Honua.Sdk.Geometry.HonuaGeofenceDefinition` geometries to OS-level geofence monitoring using `HonuaSdkGeofenceWorkflowController`. The OS wakes the app near a site; the controller then checks the position against the real shape until the device leaves:
 
 ```csharp
 using Honua.Mobile.Maui.Location;

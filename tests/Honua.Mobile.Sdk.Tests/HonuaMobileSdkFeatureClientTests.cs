@@ -3,7 +3,9 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Sdk.Features;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 
 namespace Honua.Mobile.Sdk.Tests;
 
@@ -467,7 +469,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
         });
 
         IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler);
-        var error = await Assert.ThrowsAsync<HonuaMobileApiException>(() =>
+        var error = await Assert.ThrowsAsync<HonuaFeatureServerException>(() =>
             attachments.ListAttachmentsAsync(AttachmentListRequest()));
 
         var expectedPaths = new List<string> { layerPath + "/42/attachments" };
@@ -482,7 +484,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
     }
 
     [Fact]
-    public async Task ListAttachmentsAsync_TransportCancellationSkipsFallback()
+    public async Task ListAttachmentsAsync_AbortedRequestSkipsFallback()
     {
         using var caller = new CancellationTokenSource();
         var requests = 0;
@@ -493,7 +495,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
         });
 
         IHonuaFeatureAttachmentClient attachments = CreateAdapter(handler);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+        await Assert.ThrowsAsync<HonuaTransportException>(() =>
             attachments.ListAttachmentsAsync(AttachmentListRequest(), caller.Token));
         Assert.False(caller.IsCancellationRequested);
         Assert.Equal(1, requests);
@@ -556,7 +558,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
 
         try
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            await Assert.ThrowsAsync<HonuaTransportException>(() =>
                 mobile.ListAttachmentsAsync(AttachmentListRequest()).WaitAsync(TimeSpan.FromSeconds(3)));
             Assert.Equal(useFallback ? 2 : 1, requests);
         }

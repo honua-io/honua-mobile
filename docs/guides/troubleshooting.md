@@ -40,7 +40,7 @@ dotnet build -f net11.0-ios       # check `xcode-select --print-path` if Xcode i
 Send a small query and read the error:
 
 ```csharp
-using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 
 try
@@ -52,13 +52,13 @@ try
     }, cancellationToken);
     logger.LogInformation("Received {Count} features.", result.Features.Count);
 }
-catch (HonuaMobileApiException ex)
-{
-    logger.LogError(ex, "The server answered {StatusCode}.", ex.StatusCode);
-}
-catch (HttpRequestException ex)
+catch (HonuaTransportException ex)
 {
     logger.LogError(ex, "The server could not be reached.");
+}
+catch (HonuaException ex)
+{
+    logger.LogError(ex, "The server refused the request: {Kind}.", ex.FailureKind);
 }
 ```
 

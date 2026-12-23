@@ -7,6 +7,7 @@ using Honua.Mobile.Offline.Archives;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -178,8 +179,7 @@ public sealed class CredentialOriginContractTests
         {
             await send(server);
         }
-        catch (Exception ex) when (ex is HonuaMobileApiException or HonuaMobileAuthException
-            or HttpRequestException or Honua.Sdk.Grpc.HonuaGrpcException)
+        catch (Exception ex) when (ex is HonuaException or HttpRequestException)
         {
             // A redirect that is not followed surfaces as a failed request; the recorded requests are the assertion.
         }
