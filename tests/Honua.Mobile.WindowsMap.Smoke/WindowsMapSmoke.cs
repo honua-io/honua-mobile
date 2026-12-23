@@ -27,12 +27,12 @@ internal static class WindowsMapSmoke
 
     public static void ConfigureServices(IServiceCollection services)
     {
-        services.AddKeyedSingleton<HttpClient>("smoke-upstream", (_, _) => new HttpClient(new SmokeUpstream()));
+        services.AddKeyedSingleton<HttpMessageHandler>("smoke-upstream", (_, _) => new SmokeUpstream());
         services.AddSingleton(sp => new HonuaVirtualResourceRouter(
             sp.GetRequiredService<IHonuaLocalResourceRegistry>(),
             new HonuaVirtualResourceRouterOptions { ServerBaseUri = Upstream },
-            new AuthTokenProviderMapProxyAuthorizer(clientOptions: new HonuaMobileClientOptions { BearerToken = Credential }),
-            sp.GetRequiredKeyedService<HttpClient>("smoke-upstream")));
+            new AuthTokenProviderMapProxyAuthorizer(clientOptions: new HonuaMobileClientOptions { BaseUri = Upstream, BearerToken = Credential }),
+            sp.GetRequiredKeyedService<HttpMessageHandler>("smoke-upstream")));
     }
 
     public static void Observe(MapPage page, IServiceProvider services)
