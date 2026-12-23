@@ -377,7 +377,7 @@ public static MauiApp CreateMauiApp()
         .AddHonuaMobilePlatformAuth()
         .AddHonuaMobileSdk(new HonuaMobileClientOptions
         {
-            BaseUri = new Uri("https://api.honua.io"),
+            BaseUri = new Uri("https://honua.example.com"),
         });
 
     return builder.Build();
@@ -449,7 +449,7 @@ public void DebugFeatureState(Feature feature)
 // Ensure all services are registered
 builder.Services
     .AddHonuaMobilePlatformAuth()
-    .AddHonuaMobileSdk(new HonuaMobileClientOptions { BaseUri = new Uri("https://api.honua.io") });
+    .AddHonuaMobileSdk(new HonuaMobileClientOptions { BaseUri = new Uri("https://honua.example.com") });
 
 // For custom services
 builder.Services.AddSingleton<IMyService, MyService>();

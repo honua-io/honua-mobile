@@ -18,14 +18,14 @@ namespace Honua.Mobile.Sdk.Tests;
 public sealed class MobileTransportSecurityAndAuthHandlerTests
 {
     [Theory]
-    [InlineData("https://api.honua.io", true, true)]
+    [InlineData("https://api.honua.test", true, true)]
     [InlineData("http://localhost:5000", true, true)]
     [InlineData("http://127.0.0.1:5000", true, true)]
     [InlineData("http://[::1]:5000", true, true)]
     [InlineData("http://10.0.2.2:5000", true, true)]
     [InlineData("http://10.0.2.2:5000", false, false)]
-    [InlineData("http://api.honua.io", true, false)]
-    [InlineData("http://api.honua.io", false, false)]
+    [InlineData("http://api.honua.test", true, false)]
+    [InlineData("http://api.honua.test", false, false)]
     public void HonuaEndpointSecurity_IsTransportSecure_EnforcesPolicy(
         string url,
         bool allowDevelopmentLoopback,
@@ -39,13 +39,13 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
     public void HonuaEndpointSecurity_EnsureSecureTransport_ThrowsOnCleartextRemoteHost()
     {
         var ex = Assert.Throws<InvalidOperationException>(
-            () => HonuaEndpointSecurity.EnsureSecureTransport(new Uri("http://api.honua.io/features")));
+            () => HonuaEndpointSecurity.EnsureSecureTransport(new Uri("http://api.honua.test/features")));
 
         Assert.Contains("must use HTTPS", ex.Message, StringComparison.OrdinalIgnoreCase);
 
         // Explicit dev override permits cleartext.
         HonuaEndpointSecurity.EnsureSecureTransport(
-            new Uri("http://api.honua.io/features"),
+            new Uri("http://api.honua.test/features"),
             allowDevelopmentLoopback: false,
             allowInsecureTransportForDevelopment: true);
     }

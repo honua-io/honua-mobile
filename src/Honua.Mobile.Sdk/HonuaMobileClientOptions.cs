@@ -3,6 +3,7 @@
 
 using System.Net.Http.Headers;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Mobile.Sdk.Security;
 
 namespace Honua.Mobile.Sdk;
 
@@ -12,9 +13,10 @@ namespace Honua.Mobile.Sdk;
 public sealed class HonuaMobileClientOptions
 {
     /// <summary>
-    /// Base URI for the Honua REST API. Defaults to <c>https://api.honua.io</c>.
+    /// Address of your Honua server, for example <c>https://honua.example.com</c>. Required: the SDK has no
+    /// built-in server.
     /// </summary>
-    public Uri BaseUri { get; init; } = new("https://api.honua.io");
+    public required Uri BaseUri { get; init; }
 
     /// <summary>
     /// Optional separate endpoint for gRPC connections. When <see langword="null"/>, <see cref="BaseUri"/> is used.
@@ -113,4 +115,24 @@ public sealed class HonuaMobileClientOptions
     /// Clock used to check bearer token expiration. Defaults to <see cref="TimeProvider.System"/>.
     /// </summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// Checks that the options name a usable server.
+    /// </summary>
+    /// <exception cref="ArgumentException">Thrown when <see cref="BaseUri"/> is missing or is not an absolute HTTP or HTTPS address.</exception>
+    public void Validate()
+    {
+        if (BaseUri is null)
+        {
+            throw new ArgumentException(
+                $"{nameof(HonuaMobileClientOptions)}.{nameof(BaseUri)} is required. " +
+                "Set it to the address of your Honua server, for example https://honua.example.com.");
+        }
+
+        if (!HonuaEndpointSecurity.IsServerAddress(BaseUri))
+        {
+            throw new ArgumentException(
+                $"{nameof(HonuaMobileClientOptions)}.{nameof(BaseUri)} must be an absolute HTTP or HTTPS address, but is '{BaseUri}'.");
+        }
+    }
 }

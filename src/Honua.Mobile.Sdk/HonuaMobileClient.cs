@@ -51,6 +51,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     /// <param name="options">Configuration controlling endpoints, authentication, and transport preferences.</param>
     /// <param name="authTokenProvider">Optional provider that resolves API-key or bearer-token credentials.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <see cref="HonuaMobileClientOptions.BaseUri"/> does not name a server.</exception>
     public HonuaMobileClient(HonuaMobileClientOptions options, IAuthTokenProvider? authTokenProvider = null)
         : this(
             CreateHttpClient(HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(options), ownsTransport: true),
@@ -70,6 +71,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     /// <param name="options">Configuration controlling endpoints, authentication, and transport preferences.</param>
     /// <param name="authTokenProvider">Optional provider that resolves API-key or bearer-token credentials.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="transport"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <see cref="HonuaMobileClientOptions.BaseUri"/> does not name a server.</exception>
     public HonuaMobileClient(
         HttpMessageHandler transport,
         HonuaMobileClientOptions options,
@@ -82,6 +84,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     {
         _http = http;
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        options.Validate();
         _authTokenProvider = authTokenProvider ?? options.AuthTokenProvider;
         _baseUri = options.BaseUri;
         _requestTimeout = options.Timeout;
@@ -161,6 +164,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     public static IReadOnlyList<Uri> GetHonuaOrigins(HonuaMobileClientOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
         return options.GrpcEndpoint is null || options.GrpcEndpoint == options.BaseUri
             ? [options.BaseUri]
             : [options.BaseUri, options.GrpcEndpoint];

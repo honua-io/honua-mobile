@@ -19,8 +19,8 @@ public static MauiApp CreateMauiApp()
     var builder = MauiApp.CreateBuilder();
     builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
-        BaseUri = new Uri("https://api.honua.io"),
-        ApiKey = "sk-1234567890abcdef", // Exposed in compiled app
+        BaseUri = new Uri("https://honua.example.com"),
+        ApiKey = "your-api-key-here", // Exposed in compiled app
     });
     return builder.Build();
 }
@@ -34,7 +34,7 @@ public static MauiApp CreateMauiApp()
         .AddHonuaMobilePlatformAuth()
         .AddHonuaMobileSdk(new HonuaMobileClientOptions
         {
-            BaseUri = new Uri("https://api.honua.io"),
+            BaseUri = new Uri("https://honua.example.com"),
         });
     return builder.Build();
 }

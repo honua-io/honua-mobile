@@ -11,13 +11,17 @@ name: Android Internal Distribution
         default: android-internal
         type: environment
       target_environment:
-        description: "Backend the build points at. 'android-demo' bakes in the Pro demo backend (demo.honua.io) for external/customer demo builds; 'android-internal' keeps the existing internal-validation metadata."
+        description: "Environment name stamped into the build metadata."
         required: true
         default: android-internal
         type: choice
         options:
           - android-internal
           - android-demo
+      server_address:
+        description: "HTTPS address of the Honua server this build connects to."
+        required: true
+        type: string
       channel:
         description: "Internal distribution channel."
         required: true
@@ -120,11 +124,6 @@ jobs:
             version_code="${GITHUB_RUN_NUMBER}"
           fi
 
-          # target_environment selects the backend the build is stamped against.
-          # The base URL is resolved by the shared MSBuild metadata props:
-          # 'android-demo' bakes in the public Pro demo backend (demo.honua.io);
-          # no secrets are read here. Signing/upload secrets still come from the
-          # protected GitHub Environment named by the separate 'environment' input.
           build_environment="${{ inputs.target_environment }}"
           case "${build_environment}" in
             android-internal|android-demo) ;;
@@ -280,6 +279,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets[steps.app.outputs.key_password_secret] }}
           BUILD_ENVIRONMENT: ${{ steps.metadata.outputs.build_environment }}
           CHECKOUT_SHA: ${{ steps.metadata.outputs.commit_sha }}
+          SERVER_ADDRESS: ${{ inputs.server_address }}
         run: |
           set -euo pipefail
           output_dir="${GITHUB_WORKSPACE}/artifacts/android"
@@ -297,6 +297,7 @@ jobs:
             -p:AndroidSigningKeyPass="${ANDROID_KEY_PASSWORD}" \
             -p:ApplicationDisplayVersion="${{ inputs.version_name }}" \
             -p:ApplicationVersion="${{ steps.metadata.outputs.version_code }}" \
+            -p:HonuaMobileApiBaseUrl="${SERVER_ADDRESS}" \
             -p:HonuaMobileBuildEnvironment="${BUILD_ENVIRONMENT}" \
             -p:HonuaMobileBuildRepository="${GITHUB_REPOSITORY}" \
             -p:HonuaMobileBuildBranch="${GITHUB_REF_NAME}" \

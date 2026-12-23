@@ -66,7 +66,7 @@ public static MauiApp CreateMauiApp()
         .AddHonuaMobilePlatformAuth()
         .AddHonuaMobileSdk(new HonuaMobileClientOptions
         {
-            BaseUri = new Uri("https://api.honua.io"),
+            BaseUri = new Uri("https://honua.example.com"),
         });
 
     builder

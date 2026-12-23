@@ -91,8 +91,8 @@ builder.Services
     .AddHonuaMobilePlatformAuth()
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
-        BaseUri = new Uri("https://your-honua-server.com"),
-        GrpcEndpoint = new Uri("https://your-honua-server.com"),
+        BaseUri = new Uri("https://honua.example.com"),
+        GrpcEndpoint = new Uri("https://honua.example.com"),
         PreferGrpcForFeatureQueries = true,
     })
     .AddHonuaScenes()

@@ -49,7 +49,7 @@ honua-fieldcollector    Field Data Collection App    C#    MAUI/Mobile/Geospatia
 
 ```bash
 # Create test application
-dotnet new honua-fieldcollector -n HonuaTestApp
+dotnet new honua-fieldcollector -n HonuaTestApp --serverEndpoint https://honua.example.com
 cd HonuaTestApp
 
 # Build to verify setup
@@ -63,15 +63,17 @@ Build succeeded.
     0 Error(s)
 ```
 
-### ✅ Step 4: Configure Demo Server
+### ✅ Step 4: Name Your Server
 
-Edit `MauiProgram.cs` to use demo server:
+`--serverEndpoint` wrote your server's address into `MauiProgram.cs`. To start a local
+server first, see [Quick Start](../../templates/honua-fieldcollector/README.md#-quick-start)
+in the template README. Change the address there at any time:
 
 ```csharp
 builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
 {
-    BaseUri = new Uri("https://api.honua.io"),
-    ApiKey = "demo_key_field_collection_2026",
+    BaseUri = new Uri("https://honua.example.com"),
+    ApiKey = "your-api-key-here",
 });
 ```
 
@@ -97,14 +99,6 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 ### ✅ Step 6: Set Up Your Own Server
 
-**Option A: Use Honua Cloud (Recommended)**
-<!-- TODO: confirm whether a hosted "Honua Cloud" signup exists and add the canonical URL; placeholder cloud.honua.com is not live -->
-- [ ] Sign up for Honua Cloud
-- [ ] Create new project
-- [ ] Copy API endpoint and key
-- [ ] Update `MauiProgram.cs` with your credentials
-
-**Option B: Self-Hosted Server**
 - [ ] Clone Honua Server repository
 - [ ] Follow [server setup guide](https://github.com/honua-io/honua-server)
 - [ ] Configure PostgreSQL database

@@ -11,7 +11,7 @@
   "identity": "Honua.Mobile.FieldCollector",
   "name": "Honua Field Data Collection App",
   "shortName": "honua-fieldcollector",
-  "description": "Complete field data collection app with forms, GPS, photos, and offline sync. Competes with Fulcrum and Survey123.",
+  "description": "Complete field data collection app with forms, GPS, photos, and offline sync.",
   "tags": {
     "language": "C#",
     "type": "project"
@@ -29,16 +29,16 @@
     "serverEndpoint": {
       "type": "parameter",
       "datatype": "text",
-      "defaultValue": "https://api.honua.io",
+      "isRequired": true,
       "replaces": "HONUA_SERVER_ENDPOINT",
-      "description": "Your Honua server endpoint URL"
+      "description": "Address of your Honua server, for example https://honua.example.com"
     },
     "apiKey": {
       "type": "parameter",
       "datatype": "text",
-      "defaultValue": "demo_key_field_collection_2026",
+      "defaultValue": "",
       "replaces": "YOUR_API_KEY_HERE",
-      "description": "Your Honua API key"
+      "description": "API key for your Honua server. Leave it out when the server needs none or the app signs users in."
     },
     "companyName": {
       "type": "parameter",

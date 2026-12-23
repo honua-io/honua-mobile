@@ -16,6 +16,18 @@ namespace Honua.Mobile.Maui.Tests;
 public sealed class MobileAuthHandlerRegistrationTests
 {
     [Fact]
+    public void AddHonuaMobileSdk_WithoutBaseUri_NamesTheSetting()
+    {
+        var services = new ServiceCollection();
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => services.AddHonuaMobileSdk(Activator.CreateInstance<HonuaMobileClientOptions>()));
+
+        Assert.Contains("HonuaMobileClientOptions.BaseUri", exception.Message, StringComparison.Ordinal);
+        Assert.Empty(services);
+    }
+
+    [Fact]
     public async Task AddHonuaMobileSdk_RegistersReusableAuthHandlerForStandaloneSdkClients()
     {
         string? capturedAuth = null;

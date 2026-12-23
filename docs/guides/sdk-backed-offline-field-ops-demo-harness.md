@@ -87,7 +87,7 @@ For issue #92 closure, run both harnesses:
 dotnet test tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj --filter FullyQualifiedName~SdkBackedOfflineFieldOperationsDemoHarnessTests
 
 HONUA_MOBILE_CLOUD_ACCEPTANCE=1 \
-HONUA_MOBILE_CLOUD_BASE_URL=https://staging-api.honua.io \
+HONUA_MOBILE_CLOUD_BASE_URL=https://honua.example.com \
 HONUA_MOBILE_CLOUD_SERVICE_ID=mobile_offline_demo \
 HONUA_MOBILE_CLOUD_LAYER_IDS=68910 \
 HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR=/tmp/honua-mobile-acceptance-evidence \

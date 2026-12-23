@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target_environment:
-        description: "Protected GitHub Environment that owns iOS signing and App Store Connect secrets. 'ios-demo' bakes in the Pro demo backend (demo.honua.io) for external/customer demo builds."
+        description: "Protected GitHub Environment that owns iOS signing and App Store Connect secrets."
         required: true
         default: "ios-testflight"
         type: choice
@@ -14,6 +14,10 @@ on:
           - ios-testflight
           - ios-demo
           - ios-production
+      server_address:
+        description: "HTTPS address of the Honua server this build connects to."
+        required: true
+        type: string
       app_target:
         description: "MAUI app target to archive and upload."
         required: true
@@ -355,6 +359,7 @@ jobs:
           CHECKOUT_SHA: ${{ steps.checkout_ref.outputs.commit_sha }}
           PROJECT_PATH: ${{ steps.metadata.outputs.project_path }}
           PROVISIONING_PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+          SERVER_ADDRESS: ${{ inputs.server_address }}
           SIGNING_IDENTITY: ${{ steps.signing.outputs.signing_identity }}
           TARGET_ENVIRONMENT: ${{ steps.metadata.outputs.target_environment }}
         run: |
@@ -372,6 +377,7 @@ jobs:
             /p:CodesignProvision="${PROVISIONING_PROFILE_UUID}" \
             /p:CodesignTeamId="${APPLE_TEAM_ID}" \
             /p:ContinuousIntegrationBuild=true \
+            /p:HonuaMobileApiBaseUrl="${SERVER_ADDRESS}" \
             /p:HonuaMobileBuildEnvironment="${TARGET_ENVIRONMENT}" \
             /p:HonuaMobileBuildRepository="${GITHUB_REPOSITORY}" \
             /p:HonuaMobileBuildBranch="${GITHUB_REF_NAME}" \

@@ -152,7 +152,7 @@ public static class MauiProgram
         builder.Services
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = new Uri("https://your-honua-server.com"),
+                BaseUri = new Uri("https://honua.example.com"),
                 ApiKey = "your-api-key-here",
             })
             .AddHonuaSdkGeoPackageOfflineSync(
@@ -253,7 +253,7 @@ public static class MauiProgram
         <false/>
         <key>NSExceptionDomains</key>
         <dict>
-            <key>your-honua-server.com</key>
+            <key>honua.example.com</key>
             <dict>
                 <key>NSExceptionRequiresForwardSecrecy</key>
                 <false/>
@@ -294,7 +294,7 @@ your application's, not a schema the SDK binds automatically.
 ```json
 {
   "HonuaMobile": {
-    "ServerEndpoint": "https://your-honua-server.com",
+    "ServerEndpoint": "https://honua.example.com",
     "ApiKey": "",
     "OfflineStorage": {
       "Enabled": true,

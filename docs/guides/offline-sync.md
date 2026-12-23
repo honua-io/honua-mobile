@@ -122,7 +122,7 @@ var manifest = new OfflinePackageManifest
 builder.Services
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
-        BaseUri = new Uri("https://api.honua.io"),
+        BaseUri = new Uri("https://honua.example.com"),
     })
     .AddHonuaSdkGeoPackageOfflineSync(
         new GeoPackageSyncStoreOptions

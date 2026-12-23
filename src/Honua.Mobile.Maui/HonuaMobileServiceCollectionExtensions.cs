@@ -42,12 +42,14 @@ public static class HonuaMobileServiceCollectionExtensions
     /// <param name="clientOptions">Client configuration including endpoints and authentication.</param>
     /// <returns>The service collection for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> or <paramref name="clientOptions"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <see cref="HonuaMobileClientOptions.BaseUri"/> does not name a server.</exception>
     public static IServiceCollection AddHonuaMobileSdk(
         this IServiceCollection services,
         HonuaMobileClientOptions clientOptions)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(clientOptions);
+        clientOptions.Validate();
 
         services.AddSingleton(clientOptions);
         ConfigurePinnedSocketsPrimaryHandler(services.AddHttpClient("HonuaMobile"));

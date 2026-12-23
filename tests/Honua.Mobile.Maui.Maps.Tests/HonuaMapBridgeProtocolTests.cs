@@ -252,7 +252,7 @@ public sealed class HonuaMapBridgeProtocolTests
             ["stringVal"] = "honua",
             ["guidVal"] = guid,
             ["timeVal"] = timestamp,
-            ["uriVal"] = new Uri("https://api.honua.io/v1"),
+            ["uriVal"] = new Uri("https://api.honua.test/v1"),
             ["enumVal"] = HonuaMapErrorCode.RuntimeUnavailable,
             ["nested"] = new Dictionary<string, object?> { ["k"] = "v" },
             ["array"] = new object?[] { 1, "two", false },
@@ -269,7 +269,7 @@ public sealed class HonuaMapBridgeProtocolTests
         Assert.Equal("honua", normalized["stringVal"].GetString());
         Assert.Equal(guid, normalized["guidVal"].GetGuid());
         Assert.Equal(timestamp, normalized["timeVal"].GetDateTimeOffset());
-        Assert.Equal("https://api.honua.io/v1", normalized["uriVal"].GetString());
+        Assert.Equal("https://api.honua.test/v1", normalized["uriVal"].GetString());
         Assert.Equal("RuntimeUnavailable", normalized["enumVal"].GetString());
         Assert.Equal("v", normalized["nested"].GetProperty("k").GetString());
         Assert.Equal(3, normalized["array"].GetArrayLength());

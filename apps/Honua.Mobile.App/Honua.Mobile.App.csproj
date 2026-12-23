@@ -103,4 +103,8 @@
 
 	<Import Project="..\..\build\Honua.Mobile.BuildMetadata.props" />
 
+	<ItemGroup>
+		<RuntimeHostConfigurationOption Include="Honua.Mobile.App.ServerAddress" Value="$(HonuaMobileApiBaseUrl)" Condition="'$(HonuaMobileApiBaseUrl)' != ''" />
+	</ItemGroup>
+
 </Project>
