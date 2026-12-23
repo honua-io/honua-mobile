@@ -53,11 +53,13 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal(FeatureFilterLanguage.SqlWhere, request.FilterLanguage);
         Assert.Equal(["objectid", "name"], request.Fields);
         Assert.True(request.IncludeGeometry);
-        Assert.Same(view.Extent, request.Bbox);
-        Assert.Equal(HonuaNativeMapProjection.WebMercator, request.OutputCrs);
+        Assert.Equal(view.Extent with { Crs = HonuaNativeMapProjection.Crs84 }, request.Bbox);
+        Assert.Equal(HonuaNativeMapProjection.Crs84, request.OutputCrs);
         Assert.Same(scene, adapter.Scene);
         Assert.Same(view, adapter.View);
-        Assert.Equal("parks", Assert.Single(adapter.FeatureRenders).Layer.Id);
+        var render = Assert.Single(adapter.FeatureRenders);
+        Assert.Equal("parks", render.Layer.Id);
+        Assert.Equal(HonuaNativeMapProjection.Crs84, render.FeaturesCrs);
         Assert.Equal("device", Assert.Single(adapter.Annotations).Id);
     }
 
@@ -79,6 +81,48 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal(Enumerable.Range(1, expectedCount).Select(number => $"{number}"), rendered.Features.Select(feature => feature.Id));
         Assert.Equal(expectedCount, rendered.NumberReturned);
         Assert.Equal(isPartial, rendered.HasMoreResults);
+    }
+
+    [Fact]
+    public void CreateFeatureQuery_LeavesTheViewToSourcesThatAreNotOgc()
+    {
+        var layer = new HonuaNativeMapLayer
+        {
+            Id = "parks",
+            Source = new SourceDescriptor
+            {
+                Id = "parks",
+                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                Locator = new SourceLocator { ServiceId = "parks", LayerId = 0 },
+            },
+        };
+        var view = CreateView();
+
+        var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view);
+
+        Assert.Same(view.Extent, query.Bbox);
+        Assert.Equal(HonuaNativeMapProjection.WebMercator, query.OutputCrs);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("CRS84")]
+    [InlineData("EPSG:4326")]
+    [InlineData("not a coordinate system")]
+    public void CreateFeatureQuery_AsksOgcSourcesForLongitudeFirst(string? extentCrs)
+    {
+        var layer = new HonuaNativeMapLayer { Id = "parks", Source = CreateSource("parks") };
+        var view = CreateView();
+        view = view with { Extent = view.Extent with { Crs = extentCrs } };
+
+        if (extentCrs == "not a coordinate system")
+        {
+            Assert.Throws<FormatException>(() => HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view));
+            return;
+        }
+
+        var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view);
+        Assert.Equal(view.Extent with { Crs = HonuaNativeMapProjection.Crs84 }, query.Bbox);
     }
 
     [Fact]
@@ -178,7 +222,7 @@ public sealed class HonuaNativeDisplayTests
 
         public HonuaNativeMapViewState? View { get; private set; }
 
-        public List<(HonuaNativeMapLayer Layer, FeatureQueryResult Features)> FeatureRenders { get; } = [];
+        public List<(HonuaNativeMapLayer Layer, FeatureQueryResult Features, string? FeaturesCrs)> FeatureRenders { get; } = [];
 
         public IReadOnlyList<HonuaAnnotation> Annotations { get; private set; } = [];
 
@@ -197,9 +241,10 @@ public sealed class HonuaNativeDisplayTests
         public Task RenderFeaturesAsync(
             HonuaNativeMapLayer layer,
             FeatureQueryResult features,
+            string? featuresCrs = null,
             CancellationToken ct = default)
         {
-            FeatureRenders.Add((layer, features));
+            FeatureRenders.Add((layer, features, featuresCrs));
             return Task.CompletedTask;
         }
 

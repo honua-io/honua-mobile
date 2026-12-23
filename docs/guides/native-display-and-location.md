@@ -13,7 +13,10 @@ native map renderer:
 - `HonuaNativeMapLayer` wraps an SDK `SourceDescriptor` with mobile rendering
   state such as visibility, z-index, filter, output fields, and projection.
 - `HonuaNativeMapProjection` declares source and display CRS values. The mobile
-  renderer performs projection; this package does not add geometry transforms.
+  renderer performs projection. `RenderFeaturesAsync` receives the coordinate
+  system of the geometries. OGC API Features sources are always asked for
+  `CRS84`, which is longitude first. A geometry with a `crs` member or a
+  `spatialReference` states its own coordinate system.
 - `HonuaNativeMapDisplayController` turns visible feature layers into SDK
   `FeatureQueryRequest` instances using the current `FeatureBoundingBox`. It
   reads all pages of a layer up to `MaxFeaturesPerLayer` (10,000 by default).

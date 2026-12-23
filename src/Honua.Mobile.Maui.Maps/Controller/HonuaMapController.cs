@@ -714,6 +714,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     public async Task RenderFeaturesAsync(
         HonuaNativeMapLayer layer,
         FeatureQueryResult features,
+        string? featuresCrs = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(layer);
@@ -723,7 +724,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
         var sourceCrs = !string.IsNullOrWhiteSpace(features.Extent?.Crs)
             ? features.Extent.Crs
-            : layer.Projection.SourceCrs;
+            : featuresCrs ?? layer.Projection.SourceCrs;
         await PublishLayerAsync(layer, features, sourceCrs, ct).ConfigureAwait(false);
     }
 
@@ -938,14 +939,15 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
+            var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, viewState);
             var result = await HonuaNativeMapDisplayController
-                .LoadLayerAsync(_featureQueryClient!, layer, viewState, MaxFeaturesPerLayer, ct)
+                .LoadFeaturesAsync(_featureQueryClient!, query, MaxFeaturesPerLayer, ct)
                 .ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             var sourceCrs = !string.IsNullOrWhiteSpace(result.Extent?.Crs)
                 ? result.Extent.Crs
-                : viewState.DisplayCrs;
+                : query.OutputCrs;
             await PublishLayerAsync(layer, result, sourceCrs, ct, viewportQuery: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

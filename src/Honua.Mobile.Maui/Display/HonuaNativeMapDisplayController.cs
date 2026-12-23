@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Geometry;
+using NetTopologySuite.Geometries;
 
 namespace Honua.Mobile.Maui.Display;
 
@@ -18,6 +20,8 @@ public sealed class HonuaNativeMapDisplayController
     /// number of pages.
     /// </summary>
     private const int OgcPageSize = 1000;
+
+    private static readonly HonuaCoordinateTransformer CoordinateTransformer = new();
 
     private readonly IHonuaNativeMapAdapter _adapter;
     private readonly IHonuaFeatureQueryClient _featureQueryClient;
@@ -60,38 +64,38 @@ public sealed class HonuaNativeMapDisplayController
             .Where(layer => layer.IsVisible && layer.Kind == HonuaNativeMapLayerKind.Feature)
             .OrderBy(layer => layer.ZIndex))
         {
-            var features = await LoadLayerAsync(_featureQueryClient, layer, view, MaxFeaturesPerLayer, ct).ConfigureAwait(false);
-            await _adapter.RenderFeaturesAsync(layer, features, ct).ConfigureAwait(false);
+            var query = CreateFeatureQuery(layer, view);
+            var features = await LoadFeaturesAsync(_featureQueryClient, query, MaxFeaturesPerLayer, ct).ConfigureAwait(false);
+            await _adapter.RenderFeaturesAsync(layer, features, query.OutputCrs, ct).ConfigureAwait(false);
         }
 
         await _adapter.RenderAnnotationsAsync(scene.Annotations, ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Reads the pages of a feature layer until the layer is complete or <paramref name="maxFeatures"/> are loaded.
+    /// Reads the pages of a query until the answer is complete or <paramref name="maxFeatures"/> are loaded.
     /// </summary>
     /// <param name="client">Client that queries the layer.</param>
-    /// <param name="layer">Layer to load.</param>
-    /// <param name="view">Viewport bounds and output CRS.</param>
+    /// <param name="query">Query from <see cref="CreateFeatureQuery"/>.</param>
     /// <param name="maxFeatures">Largest number of features to load.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
     /// All loaded features in one result. <see cref="FeatureQueryResult.HasMoreResults"/> is <see langword="true"/>
-    /// when the server has more features in the view.
+    /// when the server has more features for the query.
     /// </returns>
-    public static async Task<FeatureQueryResult> LoadLayerAsync(
+    public static async Task<FeatureQueryResult> LoadFeaturesAsync(
         IHonuaFeatureQueryClient client,
-        HonuaNativeMapLayer layer,
-        HonuaNativeMapViewState view,
+        FeatureQueryRequest query,
         int maxFeatures = DefaultMaxFeaturesPerLayer,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(query);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFeatures);
 
         var features = new List<FeatureRecord>();
         var result = new FeatureQueryResult();
-        await foreach (var page in client.QueryPagesAsync(CreateFeatureQuery(layer, view), ct).ConfigureAwait(false))
+        await foreach (var page in client.QueryPagesAsync(query, ct).ConfigureAwait(false))
         {
             result = page;
             var remaining = maxFeatures - features.Count;
@@ -107,7 +111,8 @@ public sealed class HonuaNativeMapDisplayController
     }
 
     /// <summary>
-    /// Creates the SDK feature query for a visible native feature layer.
+    /// Creates the SDK feature query for a visible native feature layer. OGC API Features sources are asked for
+    /// <see cref="HonuaNativeMapProjection.Crs84"/>; other sources get the bounds and the display CRS of the view.
     /// </summary>
     /// <param name="layer">Layer to query.</param>
     /// <param name="view">Viewport bounds and output CRS.</param>
@@ -131,9 +136,44 @@ public sealed class HonuaNativeMapDisplayController
             FilterLanguage = layer.FilterLanguage,
             Fields = layer.OutFields.ToArray(),
             IncludeGeometry = true,
-            Bbox = view.Extent,
-            OutputCrs = view.DisplayCrs,
+            Bbox = isOgcSource ? ToCrs84(view.Extent) : view.Extent,
+            OutputCrs = isOgcSource ? HonuaNativeMapProjection.Crs84 : view.DisplayCrs,
             Limit = isOgcSource ? OgcPageSize : null,
+        };
+    }
+
+    private static FeatureBoundingBox ToCrs84(FeatureBoundingBox extent)
+    {
+        if (string.IsNullOrWhiteSpace(extent.Crs) || extent.Crs.Trim().EndsWith("CRS84", StringComparison.OrdinalIgnoreCase))
+        {
+            return extent with { Crs = HonuaNativeMapProjection.Crs84 };
+        }
+
+        var crs = HonuaSpatialReference.Parse(extent.Crs);
+        if (HonuaFeatureReprojector.AreEquivalent(crs, HonuaSpatialReference.Wgs84))
+        {
+            return extent with { Crs = HonuaNativeMapProjection.Crs84 };
+        }
+
+        var envelope = new Envelope();
+        foreach (var (x, y) in new[]
+        {
+            (extent.MinX, extent.MinY),
+            (extent.MinX, extent.MaxY),
+            (extent.MaxX, extent.MinY),
+            (extent.MaxX, extent.MaxY),
+        })
+        {
+            envelope.ExpandToInclude(CoordinateTransformer.Transform(new Coordinate(x, y), crs, HonuaSpatialReference.Wgs84));
+        }
+
+        return new FeatureBoundingBox
+        {
+            MinX = envelope.MinX,
+            MinY = envelope.MinY,
+            MaxX = envelope.MaxX,
+            MaxY = envelope.MaxY,
+            Crs = HonuaNativeMapProjection.Crs84,
         };
     }
 }

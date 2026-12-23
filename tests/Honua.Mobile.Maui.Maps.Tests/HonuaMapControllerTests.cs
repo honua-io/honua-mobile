@@ -267,7 +267,7 @@ public sealed class HonuaMapControllerTests
         var latest = queryClient.Requests.Last();
         Assert.Equal("new", latest.Filter);
         Assert.Equal(["name"], latest.Fields);
-        Assert.Equal(bounds, latest.Bbox);
+        Assert.Equal(bounds with { Crs = HonuaNativeMapProjection.Crs84 }, latest.Bbox);
         slowQuery.SetResult(Result("superseded"));
         await pending;
         await controller.RenderFeaturesAsync(layer, Result("late-legacy"));

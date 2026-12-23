@@ -153,6 +153,10 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         if (geometryElement.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String)
         {
             ntsGeometry = GeoJsonGeometryConverter.ReadGeometry(geometryElement);
+            if (HasLatitudeFirst(geometryElement))
+            {
+                ntsGeometry?.Apply(new AxisOrderSwap());
+            }
         }
         else
         {
@@ -219,13 +223,25 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             }
         }
 
-        if (element.TryGetProperty("crs", out var crsProp) && crsProp.ValueKind == JsonValueKind.String)
-        {
-            return ResolveSpatialReference(crsProp.GetString());
-        }
-
-        return null;
+        return TryGetStatedCrs(element) is { } crs
+            ? ResolveSpatialReference(crs) ?? throw new NotSupportedException($"The coordinate system '{crs}' is not supported.")
+            : null;
     }
+
+    private static string? TryGetStatedCrs(JsonElement element)
+        => element.TryGetProperty("crs", out var crs) && crs.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(crs.GetString())
+            ? crs.GetString()
+            : null;
+
+    /// <summary>
+    /// An OGC identifier of a geographic EPSG coordinate system has the axis order of the registry, which is latitude
+    /// first. The short form, such as EPSG:4326, means longitude first here.
+    /// </summary>
+    private static bool HasLatitudeFirst(JsonElement geometry)
+        => TryGetStatedCrs(geometry)?.Trim() is { } crs
+            && (crs.StartsWith("http", StringComparison.OrdinalIgnoreCase) || crs.StartsWith("urn:", StringComparison.OrdinalIgnoreCase))
+            && ResolveSpatialReference(crs) is { Code: >= 4001 and <= 4999 }
+            && !crs.EndsWith("CRS84", StringComparison.OrdinalIgnoreCase);
 
     internal static HonuaSpatialReference? ResolveSpatialReference(string? crs)
     {
@@ -248,5 +264,19 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         return HonuaSpatialReference.TryParse(trimmed, out var parsed) ? parsed : null;
+    }
+
+    private sealed class AxisOrderSwap : ICoordinateSequenceFilter
+    {
+        public bool Done => false;
+
+        public bool GeometryChanged => true;
+
+        public void Filter(CoordinateSequence sequence, int index)
+        {
+            var x = sequence.GetX(index);
+            sequence.SetX(index, sequence.GetY(index));
+            sequence.SetY(index, x);
+        }
     }
 }

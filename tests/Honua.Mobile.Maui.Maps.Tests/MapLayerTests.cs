@@ -9,6 +9,7 @@ using Honua.Mobile.Maui.Display;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Geometry;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Honua.Mobile.Maui.Maps.Tests;
@@ -18,16 +19,18 @@ public sealed class MapLayerTests
 {
     private const string Grpc = "gRPC";
     private const string GeoServicesRest = "GeoServices REST";
+    private const string OgcApiFeatures = "OGC API Features";
 
     [Theory]
     [InlineData(Grpc)]
     [InlineData(GeoServicesRest)]
+    [InlineData(OgcApiFeatures)]
     public async Task Layer_DrawsWithTheBasicRegistration(string transport)
     {
         await using var server = await MapFeatureServer.StartAsync();
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
-        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.AddLayerAsync(CreateLayer(transport));
         await map.MoveCameraAsync();
 
         Assert.Equal(["1", "2", "3"], (await map.ReadDrawnFeaturesAsync()).Select(feature => feature.Id));
@@ -37,12 +40,13 @@ public sealed class MapLayerTests
     [Theory]
     [InlineData(Grpc)]
     [InlineData(GeoServicesRest)]
+    [InlineData(OgcApiFeatures)]
     public async Task Viewport_LoadsAllPages(string transport)
     {
         await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
-        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.AddLayerAsync(CreateLayer(transport));
         await map.MoveCameraAsync();
 
         var drawn = await map.ReadDrawnFeaturesAsync();
@@ -54,12 +58,13 @@ public sealed class MapLayerTests
     [Theory]
     [InlineData(Grpc)]
     [InlineData(GeoServicesRest)]
+    [InlineData(OgcApiFeatures)]
     public async Task Viewport_AtTheLimit_IsPartialAndSaysHowManyAreLoaded(string transport)
     {
         await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
         await using var map = await MapUnderTest.ShowAsync(server, transport, maxFeaturesPerLayer: 2000);
 
-        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.AddLayerAsync(CreateLayer(transport));
         await map.MoveCameraAsync();
 
         var expected = new HonuaMapLayerLoad("hydrants", 2000, IsPartial: true);
@@ -81,6 +86,62 @@ public sealed class MapLayerTests
     }
 
     [Fact]
+    public async Task OgcLayer_DrawsInPlace()
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync();
+
+        Assert.Empty(map.Errors);
+        AssertDrawnInPlace(await map.ReadDrawnFeaturesAsync());
+    }
+
+    [Theory]
+    [InlineData(3857)]
+    [InlineData(4326)]
+    public async Task OgcLayer_DrawsInTheCoordinateSystemThatTheServerStates(int epsg)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AnswersOnlyIn = epsg });
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync();
+
+        AssertDrawnInPlace(await map.ReadDrawnFeaturesAsync());
+    }
+
+    [Theory]
+    [InlineData(Grpc)]
+    [InlineData(GeoServicesRest)]
+    [InlineData(OgcApiFeatures)]
+    public async Task DisplayInMetres_DrawsInPlace(string transport)
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+        var toMetres = new HonuaCoordinateTransformer();
+        var southWest = toMetres.Transform(new NetTopologySuite.Geometries.Coordinate(-158, 21), HonuaSpatialReference.Wgs84, HonuaSpatialReference.WebMercator);
+        var northEast = toMetres.Transform(new NetTopologySuite.Geometries.Coordinate(-157, 22), HonuaSpatialReference.Wgs84, HonuaSpatialReference.WebMercator);
+        var view = new HonuaNativeMapViewState
+        {
+            Extent = new FeatureBoundingBox
+            {
+                MinX = southWest.X,
+                MinY = southWest.Y,
+                MaxX = northEast.X,
+                MaxY = northEast.Y,
+                Crs = HonuaNativeMapProjection.WebMercator,
+            },
+            DisplayCrs = HonuaNativeMapProjection.WebMercator,
+        };
+
+        await map.DisplayAsync(new HonuaNativeMapScene { Layers = [CreateLayer(transport)] }, view);
+
+        AssertDrawnInPlace(await map.ReadDrawnFeaturesAsync());
+    }
+
+    [Fact]
     public async Task ProjectedLayer_DrawsInPlace()
     {
         await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AnswersOnlyIn = 3857 });
@@ -99,12 +160,15 @@ public sealed class MapLayerTests
     [InlineData(GeoServicesRest, 400)]
     [InlineData(GeoServicesRest, 401)]
     [InlineData(GeoServicesRest, 500)]
+    [InlineData(OgcApiFeatures, 400)]
+    [InlineData(OgcApiFeatures, 401)]
+    [InlineData(OgcApiFeatures, 500)]
     public async Task FailedLayerQuery_RaisesMapErrorOnce(string transport, int status)
     {
         await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { QueryFailure = status });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
-        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.AddLayerAsync(CreateLayer(transport));
         await map.MoveCameraAsync();
 
         AssertQueryFailed(Assert.Single(map.Errors));
@@ -203,6 +267,18 @@ public sealed class MapLayerTests
             Assert.Equal(expected.Latitude, feature.Latitude, oneMetreInDegrees);
         }
     }
+
+    private static HonuaNativeMapLayer CreateLayer(string transport) => transport == OgcApiFeatures
+        ? CreateFeatureServerLayer() with
+        {
+            Source = new SourceDescriptor
+            {
+                Id = "hydrants",
+                Protocol = FeatureProtocolIds.OgcFeatures,
+                Locator = new SourceLocator { CollectionId = MapFeatureServer.CollectionId },
+            },
+        }
+        : CreateFeatureServerLayer();
 
     private static HonuaNativeMapLayer CreateFeatureServerLayer()
         => new() { Id = "hydrants", Source = CreateFeatureServerSource(MapFeatureServer.LayerId) };
@@ -316,6 +392,11 @@ public sealed class MapLayerTests
                 }),
             ];
         }
+
+        /// <summary>Loads the scene with the display controller and shows it on this map.</summary>
+        public Task DisplayAsync(HonuaNativeMapScene scene, HonuaNativeMapViewState view)
+            => new HonuaNativeMapDisplayController(Controller, _services.GetRequiredService<IHonuaFeatureQueryClient>())
+                .RefreshAsync(scene, view);
 
         public void UseController(HonuaMapController controller)
         {
