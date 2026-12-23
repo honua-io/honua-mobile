@@ -19,6 +19,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private readonly SemaphoreSlim _backOnline = new(0, 1);
+    private readonly SharedDisposal _disposal = new();
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -187,7 +188,10 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    /// <remarks>Every call returns after the loop and a cycle in progress have ended.</remarks>
+    public ValueTask DisposeAsync() => _disposal.RunAsync(StopForGoodAsync);
+
+    private async Task StopForGoodAsync()
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -216,12 +220,9 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
             _lifecycleLock.Release();
         }
 
-        // Wait for any in-flight external RunOnceIfOnlineAsync caller to finish before disposing _runLock.
+        // A RunOnceIfOnlineAsync call can still be running. The locks are not disposed, because other calls can wait for them.
         await _runLock.WaitAsync().ConfigureAwait(false);
         _runLock.Release();
-
-        _lifecycleLock.Dispose();
-        _runLock.Dispose();
     }
 
     private async Task StopCoreAsync(CancellationToken ct)
