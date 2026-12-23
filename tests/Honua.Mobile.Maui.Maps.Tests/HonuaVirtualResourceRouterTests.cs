@@ -14,6 +14,8 @@ using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions.Scenes;
 using Honua.Sdk.Geometry;
 using Honua.Sdk.Scenes;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace Honua.Mobile.Maui.Maps.Tests;
 
@@ -671,6 +673,95 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         Assert.Equal(403, injectedHost.StatusCode);
     }
 
+    [Theory]
+    [InlineData("sprites/sprite@2x.png", "/sprites/sprite@2x.png")]
+    [InlineData("tiles/urn:x:1/3/0/2.png", "/tiles/urn:x:1/3/0/2.png")]
+    [InlineData("tiles/urn%3Ax%3A1/3/0/2@2x.png", "/tiles/urn:x:1/3/0/2@2x.png")]
+    [InlineData("urn:x:1/tile.png", "/urn:x:1/tile.png")]
+    [InlineData("https:/elsewhere.example/tile.png", "/https:/elsewhere.example/tile.png")]
+    [InlineData("user@elsewhere.example/tile.png", "/user@elsewhere.example/tile.png")]
+    public async Task ProxyPath_MayContainAtSignsAndColonsAndStaysOnItsServer(string path, string receivedPath)
+    {
+        await using var server = await RecordingOriginServer.StartAsync(
+            HttpProtocols.Http1, context => context.Response.WriteAsync("image"));
+        var options = new HonuaVirtualResourceRouterOptions
+        {
+            ServerBaseUri = server.BaseUri,
+            AllowDevelopmentLoopbackHttp = true,
+        };
+        options.AllowedPublicProxyHosts.Add(server.BaseUri.Authority);
+        var scenePaths = new List<string>();
+        using var archives = new FileSystemOfflineArchiveStore();
+        var registry = new HonuaLocalResourceRegistry(archives);
+        registry.RegisterSceneAssetProxy("session", new FakeSceneAssetProxy((scenePath, _, _, _) =>
+        {
+            scenePaths.Add(scenePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+        using var router = new HonuaVirtualResourceRouter(registry, options);
+
+        foreach (var route in new[] { "server", $"server/_public/http/{Uri.EscapeDataString(server.BaseUri.Authority)}", "scene/session" })
+        {
+            using var response = await router.HandleAsync(new HonuaVirtualRequest
+            {
+                Method = "GET",
+                Uri = new Uri($"https://honua-local.invalid/proxy/{route}/{path}"),
+            });
+            Assert.Equal(200, response.StatusCode);
+        }
+
+        Assert.Equal(2, server.ReceivedRequests.Count);
+        Assert.All(server.ReceivedRequests, request =>
+            Assert.StartsWith($"GET {receivedPath}{Environment.NewLine}", request, StringComparison.Ordinal));
+        Assert.Equal(receivedPath, "/" + Uri.UnescapeDataString(Assert.Single(scenePaths)));
+    }
+
+    [Theory]
+    [InlineData("server/_public/https/user@tiles.example/0.png")]
+    [InlineData("server/_public/https/user%3Asecret%40tiles.example/0.png")]
+    [InlineData("server/_public/ftp/tiles.example/0.png")]
+    [InlineData("server/_public/file/tiles.example/0.png")]
+    [InlineData("server/https:%2F%2Felsewhere.example/0.png")]
+    [InlineData("server/user@elsewhere.example%2F0.png")]
+    public async Task ProxyAddress_WithUserInfoOrAnotherScheme_IsRefused(string path)
+    {
+        var options = new HonuaVirtualResourceRouterOptions { ServerBaseUri = new Uri("https://api.honua.example/") };
+        options.AllowedPublicProxyHosts.Add("tiles.example");
+        options.AllowedPublicProxyHosts.Add("user@tiles.example");
+        options.AllowedPublicProxyHosts.Add("user:secret@tiles.example");
+        using var transport = new StubHttpMessageHandler((_, _) => throw new InvalidOperationException("The request must not be sent."));
+        using var archives = new FileSystemOfflineArchiveStore();
+        using var router = new HonuaVirtualResourceRouter(new HonuaLocalResourceRegistry(archives), options, null, transport);
+
+        using var response = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri($"https://honua-local.invalid/proxy/{path}"),
+        });
+
+        Assert.Equal(403, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ServerAddress_WithUserInfo_IsRefused()
+    {
+        using var transport = new StubHttpMessageHandler((_, _) => throw new InvalidOperationException("The request must not be sent."));
+        using var archives = new FileSystemOfflineArchiveStore();
+        using var router = new HonuaVirtualResourceRouter(
+            new HonuaLocalResourceRegistry(archives),
+            new HonuaVirtualResourceRouterOptions { ServerBaseUri = new Uri("https://user:secret@api.honua.example/") },
+            null,
+            transport);
+
+        using var response = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/proxy/server/sprites/sprite@2x.png"),
+        });
+
+        Assert.Equal(403, response.StatusCode);
+    }
+
     [Fact]
     public async Task AuthTokenProviderMapProxyAuthorizer_FailsClosedOnLapsedBearerAndResetsOnSignOut()
     {
@@ -852,8 +943,10 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
 
         var assetTokensSeen = new List<string>();
         string? capturedRange = null;
+        Uri? assetAddress = null;
         var assetHandler = new StubHttpMessageHandler((request, _) =>
         {
+            assetAddress = request.RequestUri;
             var token = request.Headers.TryGetValues("X-Honua-Token", out var values) ? values.Single() : string.Empty;
             assetTokensSeen.Add(token);
             capturedRange = request.Headers.TryGetValues("Range", out var ranges) ? ranges.Single() : null;
@@ -912,6 +1005,16 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         Assert.Equal(["scoped-token-1", "scoped-token-2"], assetTokensSeen);
         Assert.False(response.TryGetHeader("Set-Cookie", out _));
         Assert.Equal("{\"asset\":1}", Encoding.UTF8.GetString(await ReadAllBytesAsync(response.Content!)));
+
+        using var named = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/proxy/scene/campus-session/urn:x:1/texture@2x.png"),
+        });
+
+        Assert.Equal(206, named.StatusCode);
+        Assert.Equal("api.honua.test", assetAddress!.Host);
+        Assert.Equal("/scenes/campus-3d/urn:x:1/texture@2x.png", Uri.UnescapeDataString(assetAddress.AbsolutePath));
     }
 
     [Fact]
