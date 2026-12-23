@@ -238,6 +238,7 @@ public sealed partial class HonuaMobileClient
         string idempotencyKey,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(file.Content);
         using var buffer = new MemoryStream();
         await file.Content.CopyToAsync(buffer, ct).ConfigureAwait(false);
         var bytes = buffer.ToArray();

@@ -62,6 +62,8 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
 
+    public bool IsQueryUnavailable { get; set; }
+
     /// <summary>Every edit that arrived, whatever the answer was.</summary>
     public IReadOnlyList<ReceivedEdit> ReceivedEdits => _receivedEdits.ToArray();
 
@@ -325,6 +327,12 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private Task HandleOgcQueryAsync(HttpContext context)
     {
+        if (IsQueryUnavailable)
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return Task.CompletedTask;
+        }
+
         Interlocked.Increment(ref _downloads);
         return context.Response.WriteAsJsonAsync(new
         {

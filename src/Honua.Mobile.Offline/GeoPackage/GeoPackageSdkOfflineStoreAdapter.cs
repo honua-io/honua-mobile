@@ -24,6 +24,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     private readonly IGeoPackageSyncStore _store;
     private readonly string? _nativeJournalProtocol;
 
+    /// <summary>Follows the claims of an engine that an app runs without a sync runner. Each claim starts a new one.</summary>
+    private OfflinePushLedger _enginePushLedger = new();
+
     /// <summary>
     /// Initializes a new <see cref="GeoPackageSdkOfflineStoreAdapter"/>.
     /// </summary>
@@ -44,6 +47,8 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
 
     /// <summary>Records claims and outcomes for the sync run in progress.</summary>
     internal OfflinePushLedger? PushLedger { get; set; }
+
+    private OfflinePushLedger CurrentLedger => PushLedger ?? _enginePushLedger;
 
     /// <inheritdoc />
     public async Task SaveFeaturesAsync(OfflineFeaturePage page, CancellationToken ct = default)
@@ -116,7 +121,12 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             }
 
             var entries = pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
-            PushLedger?.RecordClaims(entries.Select(entry => entry.OperationId));
+            if (PushLedger is null)
+            {
+                _enginePushLedger = new OfflinePushLedger();
+            }
+
+            CurrentLedger.RecordClaims(entries.Select(entry => entry.OperationId));
             return entries;
         }
         catch
@@ -136,7 +146,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     {
         await _store.MarkSucceededAsync(operationId, ct).ConfigureAwait(false);
         MobileSyncTelemetry.RecordConflict("server_wins");
-        PushLedger?.RecordSuccess(operationId);
+        CurrentLedger.RecordSuccess(operationId);
     }
 
     /// <summary>
@@ -158,7 +168,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             .OfType<string>()
             .ToArray();
         await _store.MarkUploadedAsync(operationId, serverFeatureIds, ct).ConfigureAwait(false);
-        PushLedger?.RecordSuccess(operationId);
+        CurrentLedger.RecordSuccess(operationId);
     }
 
     /// <inheritdoc />
@@ -169,7 +179,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     internal async Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct)
     {
         await _store.ReleaseClaimAsync(operationId, delay, ct).ConfigureAwait(false);
-        PushLedger?.RecordRelease(operationId);
+        CurrentLedger.RecordRelease(operationId);
     }
 
     /// <inheritdoc />
@@ -182,14 +192,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             reason,
             checkpoint.RetryAfterUtc ?? DateTimeOffset.UtcNow,
             ct).ConfigureAwait(false);
-        PushLedger?.RecordFailure(new SyncFailure(checkpoint.OperationId, reason, Retryable: true));
+        CurrentLedger.RecordFailure(new SyncFailure(checkpoint.OperationId, reason, Retryable: true));
     }
 
     /// <inheritdoc />
     public async Task MarkFailedAsync(string operationId, string reason, CancellationToken ct = default)
     {
         await _store.MarkFailedAsync(operationId, reason, retryable: false, ct).ConfigureAwait(false);
-        PushLedger?.RecordFailure(new SyncFailure(operationId, reason));
+        CurrentLedger.RecordFailure(new SyncFailure(operationId, reason));
     }
 
     /// <inheritdoc />
@@ -203,7 +213,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     /// <summary>Records that the edit being uploaded is about to go to a server that cannot recognise a repeat of it.</summary>
     /// <returns>The operation ID, or null when the edit must not be sent because an earlier send has no known outcome.</returns>
     internal async Task<string?> TryBeginUnrepeatableSendAsync(CancellationToken ct)
-        => PushLedger?.OpenClaims is [var operationId, ..] &&
+        => CurrentLedger.OpenClaims is [var operationId, ..] &&
            await _store.TryBeginUnrepeatableSendAsync(operationId, ct).ConfigureAwait(false)
             ? operationId
             : null;

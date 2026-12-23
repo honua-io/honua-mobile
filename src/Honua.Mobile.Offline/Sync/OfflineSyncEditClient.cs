@@ -99,9 +99,10 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             await queryClient.QueryAsync(
                 new FeatureQueryRequest { Source = source, Limit = 1, IncludeGeometry = false }, cancellationToken).ConfigureAwait(false);
         }
-        catch (HonuaMobileApiException)
+        catch (HonuaMobileApiException ex) when (ex.StatusCode is not
+            (HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
         {
-            // Any answer shows that the server is reachable. The add gets its own.
+            // Any other answer shows that the server is working. The add gets its own.
         }
     }
 

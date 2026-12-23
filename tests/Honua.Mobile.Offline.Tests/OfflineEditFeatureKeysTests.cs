@@ -29,6 +29,7 @@ public sealed class OfflineEditFeatureKeysTests
     [InlineData("""{"edit":{"deleteIds":["-1","7"],"deleteObjectIds":[-1,7]}}""", """{"edit":{"deleteIds":["41","7"],"deleteObjectIds":[41,7]}}""")]
     [InlineData("""{"featureId":"-1","deletesCsv":"-1,7"}""", """{"featureId":"41","deletesCsv":"41,7"}""")]
     [InlineData("""{"updatesJson":"[{\"attributes\":{\"OBJECTID\":-1}}]"}""", """{"updatesJson":"[{\u0022attributes\u0022:{\u0022OBJECTID\u0022:41}}]"}""")]
+    [InlineData("""{"feature":{"attributes":{"objectid":-1,"globalid":"-1"}}}""", """{"feature":{"attributes":{"objectid":41,"globalid":"-1"}}}""")]
     [InlineData("not json", "not json")]
     public void ReplaceObjectId_ChangesOnlyTheIdentifiersOfTheFeature(string payloadJson, string expected)
         => Assert.Equal(expected, OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, -1, 41));
@@ -38,6 +39,7 @@ public sealed class OfflineEditFeatureKeysTests
     [InlineData("""{"edit":{"feature":{"id":"9001","objectId":-1}}}""", -1L)]
     [InlineData("""{"feature":{"id":"-1"}}""", -1L)]
     [InlineData("""{"feature":{"id":"site-7"}}""", null)]
+    [InlineData("""{"feature":{"attributes":{"objectid":0,"globalid":"9001"}}}""", null)]
     public void ReadObjectId_PrefersTheObjectId(string payloadJson, long? expected)
         => Assert.Equal(expected, OfflineEditFeatureKeys.ReadObjectId(payloadJson));
 

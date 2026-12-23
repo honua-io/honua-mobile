@@ -14,6 +14,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// </summary>
 public sealed class OfflineSyncQueueStore : IDisposable, IAsyncDisposable
 {
+    private const long UnassignedObjectId = 0;
     internal const string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_queue (
     operation_id TEXT PRIMARY KEY,
@@ -264,7 +265,9 @@ AND NOT EXISTS (
             command,
             operation.PayloadJson,
             operation.OperationType == OfflineOperationType.Add
-                ? cachedObjectId ?? OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
+                ? cachedObjectId is { } objectId and not UnassignedObjectId
+                    ? objectId
+                    : OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
                 : null);
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)

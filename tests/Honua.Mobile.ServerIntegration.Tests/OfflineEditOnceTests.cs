@@ -86,6 +86,48 @@ public sealed class OfflineEditOnceTests
         Assert.Equal("added", Assert.Single(server.Notes).Value);
     }
 
+    [Fact]
+    public async Task OgcAdd_WhileTheServerIsUnavailable_IsSentLater()
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.Unavailable, IsQueryUnavailable = true };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        await device.QueueAddAsync("add", "added");
+        await device.RunScheduledCycleAsync(CycleInterval);
+        server.IsQueryUnavailable = false;
+        server.ReplyTo = _ => EditReply.Accept;
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Equal("added", Assert.Single(server.Notes).Value);
+    }
+
+    [Fact]
+    public async Task OgcAdd_SentByTheEngineAlone_IsSentOnce()
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.Note == "lost" ? EditReply.ServerError : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        await device.QueueAddAsync("saved", "saved");
+        await device.QueueAsync(device.CreateEntry("lost", OfflineEditOperationKind.Add) with
+        {
+            Feature = OfflineEditDevice.CreateFeature(-2, "lost"),
+        });
+
+        for (var push = 0; push < 3; push++)
+        {
+            await device.PushWithEngineAsync();
+            device.Clock.Advance(CycleInterval);
+        }
+
+        Assert.Equal("saved", Assert.Single(server.Notes).Value);
+        Assert.Equal(["saved", "lost"], server.ReceivedEdits.Select(edit => edit.Note));
+    }
+
     [Theory]
     [InlineData(EditReply.Unauthorized)]
     [InlineData(EditReply.Forbidden)]

@@ -36,6 +36,18 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task UploadedAdd_KeepsACachedRowWithoutAnAssignedId()
+    {
+        await _store.InitializeAsync();
+        await _store.UpsertFeatureAndEnqueueAsync(
+            CreateOperation("add", OfflineOperationType.Add, """{"feature":{"attributes":{"note":"new"}}}"""), CreateFeature(0, "new"));
+
+        await _store.MarkUploadedAsync("add", ["41"]);
+
+        Assert.Equal([CreateFeature(0, "new")], await _store.GetFeaturesAsync(LayerKey));
+    }
+
+    [Fact]
     public async Task UploadedAdd_KeepsADownloadedRowUnlessEditsAreStillQueued()
     {
         await _store.InitializeAsync();

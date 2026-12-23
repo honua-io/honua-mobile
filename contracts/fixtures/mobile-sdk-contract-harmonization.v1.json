@@ -369,7 +369,7 @@
       "optionalFields": [
         { "name": "error", "jsonType": "object", "nullable": true, "elementType": "Honua.Sdk.Abstractions.Features.FeatureEditError" }
       ],
-      "notes": "Arrays may be empty but must be present on success; if none of the three arrays carry rows and error is absent, the response is treated as malformed (HonuaMobileClient.Features.cs:ToFeatureServerFeatureEditResponse)."
+      "notes": "Arrays may be empty but must be present on success; if none of the three arrays carry rows and error is absent, the response is treated as malformed (HonuaMobileClient.Features.cs:HasResults)."
     },
     "ogcFeaturesCollectionResponse": {
       "family": "feature-query",

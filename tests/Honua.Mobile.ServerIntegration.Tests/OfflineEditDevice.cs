@@ -132,6 +132,9 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public Task<SyncRunResult> SyncAsync() => _services.GetRequiredService<IOfflineSyncRunner>().SyncAsync();
 
+    /// <summary>Uploads with the sync engine alone, as an app does that has its own schedule.</summary>
+    public Task<OfflinePushResult> PushWithEngineAsync() => _services.GetRequiredService<OfflineSyncEngine>().PushAsync(PackageId);
+
     /// <summary>Runs one sync cycle and moves the clock on, whether or not the cycle throws.</summary>
     public async Task RunScheduledCycleAsync(TimeSpan interval)
     {

@@ -22,7 +22,14 @@ internal sealed class OfflineEditFeatureKeys
         _isFidTheObjectId = isFidTheObjectId;
     }
 
-    private delegate string? GetReplacementId(string id, bool isObjectId);
+    private delegate string? GetReplacementId(string id, IdKind kind);
+
+    private enum IdKind
+    {
+        FeatureId,
+        ObjectId,
+        GlobalId,
+    }
 
     /// <summary>Reads the feature identifiers in a queued payload. The result is empty when it names no feature.</summary>
     public static IReadOnlyCollection<string> Read(string payloadJson)
@@ -33,7 +40,8 @@ internal sealed class OfflineEditFeatureKeys
     /// <summary>Reads the object identifier of the first feature in a queued payload, or else its first numeric identifier.</summary>
     public static long? ReadObjectId(string payloadJson)
         => ReadIds(payloadJson, reader => reader.WritePayload)
-            .OrderByDescending(id => id.IsObjectId)
+            .Where(id => id.Kind != IdKind.GlobalId)
+            .OrderByDescending(id => id.Kind == IdKind.ObjectId)
             .Select(id => long.TryParse(id.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
             .FirstOrDefault(objectId => objectId.HasValue);
 
@@ -50,18 +58,18 @@ internal sealed class OfflineEditFeatureKeys
     /// </summary>
     public static string ReplaceObjectIdInCachedFeature(string featureJson, long objectId, long replacement)
     {
-        var hasObjectId = ReadIds(featureJson, reader => reader.WriteFeatures).Any(id => id.IsObjectId);
+        var hasObjectId = ReadIds(featureJson, reader => reader.WriteFeatures).Any(id => id.Kind == IdKind.ObjectId);
         var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement), isFidTheObjectId: !hasObjectId);
         return Rewrite(featureJson, writer.WriteFeatures);
     }
 
-    private static List<(string Id, bool IsObjectId)> ReadIds(
+    private static List<(string Id, IdKind Kind)> ReadIds(
         string json, Func<OfflineEditFeatureKeys, Action<Utf8JsonWriter, JsonElement>> selectWriter)
     {
-        var ids = new List<(string Id, bool IsObjectId)>();
-        var reader = new OfflineEditFeatureKeys((id, isObjectId) =>
+        var ids = new List<(string Id, IdKind Kind)>();
+        var reader = new OfflineEditFeatureKeys((id, kind) =>
         {
-            ids.Add((id, isObjectId));
+            ids.Add((id, kind));
             return null;
         });
         Rewrite(json, selectWriter(reader));
@@ -69,7 +77,8 @@ internal sealed class OfflineEditFeatureKeys
     }
 
     private static GetReplacementId CreateReplacement(long objectId, long replacement)
-        => (id, _) => long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idAsNumber) && idAsNumber == objectId
+        => (id, kind) => kind != IdKind.GlobalId &&
+            long.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idAsNumber) && idAsNumber == objectId
             ? replacement.ToString(CultureInfo.InvariantCulture)
             : null;
 
@@ -158,11 +167,11 @@ internal sealed class OfflineEditFeatureKeys
     {
         if (name == "objectid" || (name == "fid" && _isFidTheObjectId))
         {
-            WriteId(writer, value, isObjectId: true);
+            WriteId(writer, value, IdKind.ObjectId);
         }
         else if (name == "globalid")
         {
-            WriteId(writer, value);
+            WriteId(writer, value, IdKind.GlobalId);
         }
         else
         {
@@ -187,9 +196,9 @@ internal sealed class OfflineEditFeatureKeys
         writer.WriteEndArray();
     }
 
-    private void WriteId(Utf8JsonWriter writer, JsonElement id, bool isObjectId = false)
+    private void WriteId(Utf8JsonWriter writer, JsonElement id, IdKind kind = IdKind.FeatureId)
     {
-        var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString(), isObjectId) : null;
+        var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString(), kind) : null;
         if (replacement is null)
         {
             id.WriteTo(writer);
@@ -204,11 +213,11 @@ internal sealed class OfflineEditFeatureKeys
         }
     }
 
-    private string? GetReplacement(string id, bool isObjectId = false)
+    private string? GetReplacement(string id, IdKind kind = IdKind.FeatureId)
     {
         var key = id.Trim().Trim('{', '}');
         var isUnassignedId = long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) && objectId == 0;
-        return key.Length == 0 || isUnassignedId ? null : _getReplacement(key, isObjectId);
+        return key.Length == 0 || isUnassignedId ? null : _getReplacement(key, kind);
     }
 
     private static void WriteObject(Utf8JsonWriter writer, JsonElement element, Action<string, JsonElement> writeMember)
