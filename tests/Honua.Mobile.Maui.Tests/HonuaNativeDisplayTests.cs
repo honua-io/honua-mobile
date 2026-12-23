@@ -125,6 +125,23 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal(view.Extent with { Crs = HonuaNativeMapProjection.Crs84 }, query.Bbox);
     }
 
+    [Theory]
+    [InlineData(-228, -88, 132, -88)]
+    [InlineData(170, 190, 170, -170)]
+    [InlineData(350, 355, -10, -5)]
+    [InlineData(-180, 180, -180, 180)]
+    [InlineData(-300, 100, -180, 180)]
+    public void CreateFeatureQuery_KeepsLongitudesOfOgcSourcesInRange(double west, double east, double expectedWest, double expectedEast)
+    {
+        var layer = new HonuaNativeMapLayer { Id = "parks", Source = CreateSource("parks") };
+        var view = CreateView();
+        view = view with { Extent = view.Extent with { MinX = west, MaxX = east, Crs = "EPSG:4326" } };
+
+        var bbox = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view).Bbox!;
+
+        Assert.Equal((expectedWest, expectedEast), (bbox.MinX, bbox.MaxX));
+    }
+
     [Fact]
     public async Task RefreshAsync_RejectsDuplicateLayerIds()
     {

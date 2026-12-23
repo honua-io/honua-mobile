@@ -87,7 +87,7 @@ public static async Task ConfigureInspectionSceneAsync(
 
 When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapController` computes minimal `HonuaMapLayerDiff` and `HonuaAnnotationDiff` updates and refreshes visible feature layers on debounced `CameraIdle` events.
 
-A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view:
+A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view. A layer whose server returns very small pages stops after about 100 pages and is partial too:
 
 ```csharp
 using Honua.Mobile.Maui.Controls;

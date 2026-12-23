@@ -355,6 +355,40 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         Assert.Equal(exactId, properties[2].Value.GetString());
     }
 
+    [Theory]
+    [InlineData("not a coordinate system")]
+    [InlineData("http://www.opengis.net/def/crs/OGC/0/CRS84h")]
+    public async Task Route3_OfflineStoreFeatures_WithAnUnusualCrs_AreServedInPlace(string crs)
+    {
+        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_tempDir, "unusual-crs.gpkg"),
+            AllowUnencryptedStore = true,
+        });
+        await syncStore.InitializeAsync();
+        await syncStore.UpsertFeatureAsync("landmarks", $$"""
+            {
+              "type": "Feature",
+              "id": 7,
+              "crs": "{{crs}}",
+              "geometry": { "type": "Point", "coordinates": [-122.3, 47.6] },
+              "properties": { "OBJECTID": 7 }
+            }
+            """);
+        using var archives = new FileSystemOfflineArchiveStore();
+        using var router = new HonuaVirtualResourceRouter(new HonuaLocalResourceRegistry(archives, syncStore));
+
+        using var response = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/store/layers/landmarks/features.geojson"),
+        });
+
+        using var collection = await JsonDocument.ParseAsync(response.Content!);
+        var position = collection.RootElement.GetProperty("features")[0].GetProperty("geometry").GetProperty("coordinates");
+        Assert.Equal((-122.3, 47.6), (position[0].GetDouble(), position[1].GetDouble()));
+    }
+
     [Fact]
     public async Task Route4_OfflineMapAreaLayer_StreamsBlobFromDownloadedGeoPackage()
     {

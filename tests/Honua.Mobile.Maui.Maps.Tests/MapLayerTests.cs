@@ -99,6 +99,49 @@ public sealed class MapLayerTests
     }
 
     [Theory]
+    [InlineData(-228, -88)]
+    [InlineData(-160, 190)]
+    [InlineData(-300, 100)]
+    public async Task OgcLayer_DrawsWhenTheViewReachesPastTheAntimeridian(double west, double east)
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync(MapUnderTest.VisibleBounds with { MinX = west, MaxX = east });
+
+        Assert.Empty(map.Errors);
+        AssertDrawnInPlace(await map.ReadDrawnFeaturesAsync());
+    }
+
+    [Fact]
+    public async Task OgcLayerWithAnEmptyLastPage_IsComplete()
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AlwaysLinksToNextPage = true });
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync();
+
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 3, IsPartial: false), Assert.Single(map.Loads));
+    }
+
+    [Theory]
+    [InlineData(GeoServicesRest, 1000)]
+    [InlineData(OgcApiFeatures, 1010)]
+    public async Task LayerWithMorePagesThanAClientReads_IsPartial(string transport, int loadedCount)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 1500, PageCap = 10 });
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateLayer(transport));
+        await map.MoveCameraAsync();
+
+        Assert.Empty(map.Errors);
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", loadedCount, IsPartial: true), Assert.Single(map.Loads));
+    }
+
+    [Theory]
     [InlineData(3857)]
     [InlineData(4326)]
     public async Task OgcLayer_DrawsInTheCoordinateSystemThatTheServerStates(int epsg)
@@ -358,7 +401,7 @@ public sealed class MapLayerTests
             => Controller.SetSceneAsync(new HonuaNativeMapScene { Layers = layers });
 
         /// <summary>Moves the camera and waits until every layer has drawn or failed.</summary>
-        public async Task MoveCameraAsync()
+        public async Task MoveCameraAsync(FeatureBoundingBox? visibleBounds = null)
         {
             var expected = Settled + Controller.Scene.Layers.Count;
             Renderer.EmitCameraIdle(new HonuaCameraChangedEventArgs(
@@ -370,7 +413,7 @@ public sealed class MapLayerTests
                     Zoom = 10,
                     ViewportWidthDips = 400,
                     ViewportHeightDips = 800,
-                    VisibleBounds = VisibleBounds,
+                    VisibleBounds = visibleBounds ?? VisibleBounds,
                 }));
             await WaitUntilAsync(() => Settled >= expected);
         }

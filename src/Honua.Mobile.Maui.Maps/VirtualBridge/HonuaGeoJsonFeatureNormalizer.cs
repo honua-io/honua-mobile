@@ -143,6 +143,11 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             return null;
         }
 
+        if (TryGetStatedCrs(geometryElement) is { } crs && ResolveSpatialReference(crs) is null)
+        {
+            throw new NotSupportedException($"The coordinate system '{crs}' is not supported.");
+        }
+
         var sourceSr = TryExtractSpatialReference(geometryElement)
             ?? ResolveSpatialReference(defaultSourceCrs)
             ?? HonuaSpatialReference.Wgs84;
@@ -229,9 +234,7 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             }
         }
 
-        return TryGetStatedCrs(element) is { } crs
-            ? ResolveSpatialReference(crs) ?? throw new NotSupportedException($"The coordinate system '{crs}' is not supported.")
-            : null;
+        return ResolveSpatialReference(TryGetStatedCrs(element));
     }
 
     private static string? TryGetStatedCrs(JsonElement element)
@@ -247,7 +250,10 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         => TryGetStatedCrs(geometry)?.Trim() is { } crs
             && (crs.StartsWith("http", StringComparison.OrdinalIgnoreCase) || crs.StartsWith("urn:", StringComparison.OrdinalIgnoreCase))
             && ResolveSpatialReference(crs) is { Code: >= 4001 and <= 4999 }
-            && !crs.EndsWith("CRS84", StringComparison.OrdinalIgnoreCase);
+            && !IsCrs84(crs);
+
+    /// <summary>CRS84h is CRS84 with a height.</summary>
+    private static bool IsCrs84(string crs) => crs[(crs.LastIndexOfAny(['/', ':']) + 1)..].ToUpperInvariant() is "CRS84" or "CRS84H";
 
     internal static HonuaSpatialReference? ResolveSpatialReference(string? crs)
     {
@@ -257,9 +263,7 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         var trimmed = crs.Trim();
-        if (trimmed.Equals("CRS84", StringComparison.OrdinalIgnoreCase)
-            || trimmed.EndsWith("/CRS84", StringComparison.OrdinalIgnoreCase)
-            || trimmed.EndsWith(":CRS84", StringComparison.OrdinalIgnoreCase))
+        if (IsCrs84(trimmed))
         {
             return HonuaSpatialReference.Wgs84;
         }

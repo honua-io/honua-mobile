@@ -26,6 +26,9 @@ internal sealed record MapFeatureServerOptions
 
     /// <summary>EPSG code of the coordinates in every answer, whatever the client asks for.</summary>
     public int? AnswersOnlyIn { get; init; }
+
+    /// <summary>OGC API Features answers link to a next page, which is empty after the last feature.</summary>
+    public bool AlwaysLinksToNextPage { get; init; }
 }
 
 /// <summary>
@@ -117,7 +120,7 @@ internal sealed class MapFeatureServer : IAsyncDisposable
         var query = context.Request.Query.ToDictionary(pair => pair.Key, pair => pair.Value.ToString());
         if (query.TryGetValue("bbox", out var bbox) && !IsBoxInRange(bbox, query.GetValueOrDefault("bbox-crs", Crs84)))
         {
-            await RefuseAsync(context, StatusCodes.Status400BadRequest, "bbox latitude is out of range");
+            await RefuseAsync(context, StatusCodes.Status400BadRequest, "bbox coordinates are out of range");
             return;
         }
 
@@ -131,7 +134,7 @@ internal sealed class MapFeatureServer : IAsyncDisposable
         var next = QueryHelpers.AddQueryString(
             $"{context.Request.Scheme}://{context.Request.Host}{context.Request.Path}",
             query.ToDictionary(pair => pair.Key, pair => (string?)pair.Value));
-        object[] links = hasMore ? [new { rel = "next", href = next }] : [];
+        object[] links = hasMore || (_options.AlwaysLinksToNextPage && features.Length > 0) ? [new { rel = "next", href = next }] : [];
         await context.Response.WriteAsJsonAsync(new
         {
             type = "FeatureCollection",
@@ -212,8 +215,11 @@ internal sealed class MapFeatureServer : IAsyncDisposable
     private static bool IsBoxInRange(string bbox, string crs)
     {
         var corners = bbox.Split(',').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
-        var latitudes = IsLatitudeFirst(crs) ? new[] { corners[0], corners[2] } : [corners[1], corners[3]];
-        return latitudes.All(latitude => latitude is >= -90 and <= 90);
+        var (longitudes, latitudes) = IsLatitudeFirst(crs)
+            ? (new[] { corners[1], corners[3] }, new[] { corners[0], corners[2] })
+            : ([corners[0], corners[2]], [corners[1], corners[3]]);
+        return latitudes.All(latitude => latitude is >= -90 and <= 90)
+            && longitudes.All(longitude => longitude is >= -180 and <= 180);
     }
 
     private static double[] ToOgcCoordinates(HonuaMapCoordinate position, string crs)

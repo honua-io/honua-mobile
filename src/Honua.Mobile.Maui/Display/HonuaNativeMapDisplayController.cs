@@ -21,6 +21,12 @@ public sealed class HonuaNativeMapDisplayController
     /// </summary>
     private const int OgcPageSize = 1000;
 
+    /// <summary>Number of pages after which the feature clients refuse to read more of one query.</summary>
+    private const int ClientPageLimit = 100;
+
+    private const double HalfCircle = 180;
+    private const double FullCircle = 360;
+
     private static readonly HonuaCoordinateTransformer CoordinateTransformer = new();
 
     private readonly IHonuaNativeMapAdapter _adapter;
@@ -95,19 +101,31 @@ public sealed class HonuaNativeMapDisplayController
 
         var features = new List<FeatureRecord>();
         var result = new FeatureQueryResult();
-        await foreach (var page in client.QueryPagesAsync(query, ct).ConfigureAwait(false))
+        var pageCount = 0;
+        try
         {
-            result = page;
-            var remaining = maxFeatures - features.Count;
-            features.AddRange(page.Features.Take(remaining));
-            if (page.Features.Count > remaining)
+            await foreach (var page in client.QueryPagesAsync(query, ct).ConfigureAwait(false))
             {
-                result = page with { HasMoreResults = true };
-                break;
+                pageCount++;
+                result = page;
+                var remaining = maxFeatures - features.Count;
+                features.AddRange(page.Features.Take(remaining));
+                if (page.Features.Count > remaining)
+                {
+                    return Combine(hasMoreResults: true);
+                }
             }
         }
+        catch (InvalidOperationException) when (pageCount >= ClientPageLimit)
+        {
+            return Combine(hasMoreResults: true);
+        }
 
-        return result with { Features = features, NumberReturned = features.Count };
+        // An OGC server may link to a next page that is empty. The client reads that page and does not return it.
+        return Combine(result.HasMoreResults && !IsOgcSource(query.Source));
+
+        FeatureQueryResult Combine(bool hasMoreResults)
+            => result with { Features = features, NumberReturned = features.Count, HasMoreResults = hasMoreResults };
     }
 
     /// <summary>
@@ -128,7 +146,7 @@ public sealed class HonuaNativeMapDisplayController
         view.Validate();
 
         var source = layer.Source.ToFeatureSource();
-        var isOgcSource = !string.IsNullOrWhiteSpace(source.CollectionId);
+        var isOgcSource = IsOgcSource(source);
         return new FeatureQueryRequest
         {
             Source = source,
@@ -142,17 +160,33 @@ public sealed class HonuaNativeMapDisplayController
         };
     }
 
+    private static bool IsOgcSource(FeatureSource source) => !string.IsNullOrWhiteSpace(source.CollectionId);
+
     private static FeatureBoundingBox ToCrs84(FeatureBoundingBox extent)
+    {
+        var geographic = ToLongitudeLatitude(extent) with { Crs = HonuaNativeMapProjection.Crs84 };
+        return geographic.MaxX - geographic.MinX >= FullCircle
+            ? geographic with { MinX = -HalfCircle, MaxX = HalfCircle }
+            : geographic with { MinX = WrapLongitude(geographic.MinX), MaxX = WrapLongitude(geographic.MaxX) };
+    }
+
+    /// <summary>A map that crosses the antimeridian reports longitudes past 180 degrees, which servers refuse.</summary>
+    private static double WrapLongitude(double longitude)
+        => longitude is >= -HalfCircle and <= HalfCircle
+            ? longitude
+            : longitude - (FullCircle * Math.Floor((longitude + HalfCircle) / FullCircle));
+
+    private static FeatureBoundingBox ToLongitudeLatitude(FeatureBoundingBox extent)
     {
         if (string.IsNullOrWhiteSpace(extent.Crs) || extent.Crs.Trim().EndsWith("CRS84", StringComparison.OrdinalIgnoreCase))
         {
-            return extent with { Crs = HonuaNativeMapProjection.Crs84 };
+            return extent;
         }
 
         var crs = HonuaSpatialReference.Parse(extent.Crs);
         if (HonuaFeatureReprojector.AreEquivalent(crs, HonuaSpatialReference.Wgs84))
         {
-            return extent with { Crs = HonuaNativeMapProjection.Crs84 };
+            return extent;
         }
 
         var envelope = new Envelope();
@@ -173,7 +207,6 @@ public sealed class HonuaNativeMapDisplayController
             MinY = envelope.MinY,
             MaxX = envelope.MaxX,
             MaxY = envelope.MaxY,
-            Crs = HonuaNativeMapProjection.Crs84,
         };
     }
 }
