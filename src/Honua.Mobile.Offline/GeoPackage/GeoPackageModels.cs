@@ -17,7 +17,17 @@ public sealed class GeoPackageSyncStoreOptions
     /// </summary>
     public required string DatabasePath { get; init; }
 
+    /// <summary>
+    /// SQLCipher key supplied by the app. Leave <see langword="null"/> when an <see cref="IOfflineStoreKeyProvider"/>
+    /// supplies the key, as the dependency-injection registration does. The app must supply the same key on every open.
+    /// </summary>
     public string? EncryptionKey { get; init; }
+
+    /// <summary>
+    /// Set to <see langword="true"/> to keep the store in plaintext on the device. Defaults to <see langword="false"/>,
+    /// which requires a key. Cannot be combined with <see cref="EncryptionKey"/>.
+    /// </summary>
+    public bool AllowUnencryptedStore { get; init; }
 
     /// <summary>
     /// When <see langword="true"/>, the parent directory of <see cref="DatabasePath"/> is created automatically. Defaults to <see langword="true"/>.

@@ -37,7 +37,7 @@ public static class MauiProgram
             .AddSingleton<MainPage>()
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = new Uri("https://api.honua.io"),
+                BaseUri = ReadServerAddress(),
             })
             .AddHonuaNativeGeoPackageOfflineSync(
                 new GeoPackageSyncStoreOptions
@@ -65,6 +65,12 @@ public static class MauiProgram
 
         return builder.Build();
     }
+
+    private static Uri ReadServerAddress()
+        => Uri.TryCreate(AppContext.GetData("Honua.Mobile.App.ServerAddress") as string, UriKind.Absolute, out var address)
+            ? address
+            : throw new InvalidOperationException(
+                "This build names no Honua server. Rebuild with -p:HonuaMobileApiBaseUrl=https://honua.example.com, using your server's address.");
 
     private static OfflinePackageManifest CreateCloudDemoOfflineManifest()
         => new()

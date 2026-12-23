@@ -16,7 +16,6 @@ public sealed class MobileDiagnosticsServerIntegrationTests : IDisposable
     public async Task MobileExceptionReportingPipeline_PostsSanitizedExceptionReportToHonuaServer()
     {
         await using var server = await HonuaIntegrationServer.StartAsync();
-        using var http = new HttpClient();
         var options = new MobileExceptionReportingOptions
         {
             Mode = MobileExceptionReportingMode.ServerUpload,
@@ -43,10 +42,11 @@ public sealed class MobileDiagnosticsServerIntegrationTests : IDisposable
         };
         var queue = new FileMobileExceptionReportQueue(options);
         var reporter = new LocalMobileExceptionReporter(queue, options);
-        http.DefaultRequestHeaders.Add("X-API-Key", "integration-api-key");
+        using var transport = new HttpClientHandler();
         var uploader = new HttpMobileExceptionReportUploader(
-            http,
-            options);
+            transport,
+            options,
+            [new CredentialRequestCustomizer("integration-api-key", bearerToken: null)]);
         var worker = new MobileExceptionReportUploadWorker(queue, uploader, options);
 
         await reporter.ReportAsync(
@@ -100,7 +100,6 @@ public sealed class MobileDiagnosticsServerIntegrationTests : IDisposable
     public async Task MobileExceptionReportingPipeline_RetainsQueuedReportWhenServerRejectsUnauthenticatedUpload()
     {
         await using var server = await HonuaIntegrationServer.StartAsync();
-        using var http = new HttpClient();
         var options = new MobileExceptionReportingOptions
         {
             Mode = MobileExceptionReportingMode.ServerUpload,
@@ -111,7 +110,8 @@ public sealed class MobileDiagnosticsServerIntegrationTests : IDisposable
         };
         var queue = new FileMobileExceptionReportQueue(options);
         var reporter = new LocalMobileExceptionReporter(queue, options);
-        var uploader = new HttpMobileExceptionReportUploader(http, options);
+        using var transport = new HttpClientHandler();
+        var uploader = new HttpMobileExceptionReportUploader(transport, options);
         var worker = new MobileExceptionReportUploadWorker(queue, uploader, options);
 
         await reporter.ReportAsync(

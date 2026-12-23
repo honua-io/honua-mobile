@@ -11,6 +11,27 @@ namespace Honua.Mobile.Sdk.Tests;
 public sealed class AuthTokenProviderTests
 {
     [Fact]
+    public async Task Dispose_StopsRefreshAndLeavesTheCallersTransportOpen()
+    {
+        var store = new InMemoryAuthTokenStore();
+        await store.WriteAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer, "access", "refresh", DateTimeOffset.UtcNow.AddMinutes(-5)));
+        using var transport = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var provider = new RefreshingAuthTokenProvider(store, transport, new RefreshingAuthTokenProviderOptions
+        {
+            RefreshEndpoint = new Uri("https://api.honua.test/token/refresh"),
+        });
+
+        provider.Dispose();
+
+        var error = await Record.ExceptionAsync(() => provider.GetTokenAsync().AsTask());
+        Assert.IsType<ObjectDisposedException>(error?.GetBaseException());
+        using var caller = new HttpClient(transport, disposeHandler: false);
+        using var response = await caller.GetAsync(new Uri("https://api.honua.test/"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task QueryFeaturesAsync_WithAuthTokenProviderApiKey_SendsApiKeyHeader()
     {
         string? capturedApiKey = null;
@@ -28,7 +49,7 @@ public sealed class AuthTokenProviderTests
             {
                 Content = new StringContent("""{"features":[]}""", Encoding.UTF8, "application/json"),
             };
-        }, new RefreshingAuthTokenProvider(store, new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)))));
+        }, new RefreshingAuthTokenProvider(store, new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
 
         var result = await client.QueryAsync(new FeatureQueryRequest
         {
@@ -59,7 +80,7 @@ public sealed class AuthTokenProviderTests
             };
         }, new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
         new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
@@ -89,7 +110,7 @@ public sealed class AuthTokenProviderTests
         await store.WriteAsync(new HonuaAuthToken(HonuaAuthScheme.ApiKey, "provider-api-key"));
         var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK), new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
         new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
@@ -137,7 +158,7 @@ public sealed class AuthTokenProviderTests
         });
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(refreshHandler),
+            refreshHandler,
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -174,7 +195,7 @@ public sealed class AuthTokenProviderTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
                     """
@@ -186,7 +207,7 @@ public sealed class AuthTokenProviderTests
                     """,
                     Encoding.UTF8,
                     "application/json"),
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -207,11 +228,11 @@ public sealed class AuthTokenProviderTests
         await store.WriteAsync(new HonuaAuthToken(HonuaAuthScheme.ApiKey, "provider-api-key"));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 refreshCalls++;
                 return new HttpResponseMessage(HttpStatusCode.OK);
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -237,11 +258,11 @@ public sealed class AuthTokenProviderTests
             DateTimeOffset.UtcNow.AddMinutes(-5)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 refreshCalls++;
                 return new HttpResponseMessage(HttpStatusCode.OK);
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("http://auth.honua.test/token/refresh"),
@@ -264,19 +285,17 @@ public sealed class AuthTokenProviderTests
             "expired-token",
             "refresh-token",
             DateTimeOffset.UtcNow.AddMinutes(-5)));
-        var http = new HttpClient(new StubHttpMessageHandler(_ =>
+        var transport = new StubHttpMessageHandler(_ =>
         {
             refreshCalls++;
             return new HttpResponseMessage(HttpStatusCode.OK);
-        }))
-        {
-            BaseAddress = new Uri("http://auth.honua.test"),
-        };
+        });
         var provider = new RefreshingAuthTokenProvider(
             store,
-            http,
+            transport,
             new RefreshingAuthTokenProviderOptions
             {
+                BaseUri = new Uri("http://auth.honua.test"),
                 RefreshEndpoint = new Uri("/token/refresh", UriKind.Relative),
             });
 
@@ -302,11 +321,11 @@ public sealed class AuthTokenProviderTests
             DateTimeOffset.UtcNow.AddMinutes(-5)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 refreshCalls++;
                 return new HttpResponseMessage(HttpStatusCode.OK);
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri(refreshEndpoint),
@@ -333,7 +352,7 @@ public sealed class AuthTokenProviderTests
             DateTimeOffset.UtcNow.AddMinutes(-5)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(request =>
+            new StubHttpMessageHandler(request =>
             {
                 refreshCalls++;
                 Assert.Equal(new Uri(refreshEndpoint), request.RequestUri);
@@ -350,7 +369,7 @@ public sealed class AuthTokenProviderTests
                         Encoding.UTF8,
                         "application/json"),
                 };
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri(refreshEndpoint),
@@ -375,7 +394,7 @@ public sealed class AuthTokenProviderTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
 
         var seen = new List<(string? Auth, string? ApiKey)>();
@@ -436,7 +455,7 @@ public sealed class AuthTokenProviderTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
 
         using var client = CreateClient(
@@ -483,7 +502,7 @@ public sealed class AuthTokenProviderTests
     public void BuildGrpcClientOptions_WithStaticApiKeyAndBearerToken_PrefersBearerOnly()
     {
         using var client = new HonuaMobileClient(
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://api.honua.test"),
@@ -509,7 +528,7 @@ public sealed class AuthTokenProviderTests
             now.AddMinutes(-5)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
             {
                 Content = new StringContent(
                     """
@@ -521,7 +540,7 @@ public sealed class AuthTokenProviderTests
                     """,
                     Encoding.UTF8,
                     "application/problem+json"),
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -576,7 +595,7 @@ public sealed class AuthTokenProviderTests
             now.AddMinutes(-5)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
                     """
@@ -588,7 +607,7 @@ public sealed class AuthTokenProviderTests
                     """,
                     Encoding.UTF8,
                     "application/json"),
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -610,7 +629,7 @@ public sealed class AuthTokenProviderTests
         cts.Cancel();
         var provider = new RefreshingAuthTokenProvider(
             new InMemoryAuthTokenStore(),
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await provider.GetTokenAsync(cts.Token));
     }
@@ -629,7 +648,7 @@ public sealed class AuthTokenProviderTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 Interlocked.Increment(ref refreshCalls);
                 return new HttpResponseMessage(HttpStatusCode.OK)
@@ -645,7 +664,7 @@ public sealed class AuthTokenProviderTests
                         Encoding.UTF8,
                         "application/json"),
                 };
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -675,7 +694,7 @@ public sealed class AuthTokenProviderTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("https://auth.honua.test/token/refresh"),
@@ -707,10 +726,7 @@ public sealed class AuthTokenProviderTests
         };
 
         return new HonuaMobileClient(
-            new HttpClient(new StubHttpMessageHandler(handler))
-            {
-                BaseAddress = options.BaseUri,
-            },
+            new StubHttpMessageHandler(handler),
             options,
             provider);
     }

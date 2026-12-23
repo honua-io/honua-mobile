@@ -17,7 +17,7 @@ public sealed class QueuedEditRoundTripTests
         var databasePath = Path.Combine(Path.GetTempPath(), $"honua-queued-edits-{Guid.NewGuid():N}.gpkg");
         try
         {
-            await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true });
             var journal = new GeoPackageSdkOfflineStoreAdapter(store);
             var edits = new EditGenerator(seed: 546);
             var queued = Enumerable.Range(0, editCount).Select(edits.Next).ToDictionary(edit => edit.OperationId);

@@ -1022,7 +1022,8 @@ public sealed class HonuaMobileClientHttpTests
                 BaseAddress = options.BaseUri,
                 MaxResponseContentBufferSize = maxResponseContentBufferSize,
             },
-            options);
+            options,
+            authTokenProvider: null);
     }
 
     private static IReadOnlyDictionary<string, string> ParseForm(string body)

@@ -17,6 +17,7 @@ GeoPackageSyncStore Open(string? password) => new(new GeoPackageSyncStoreOptions
 {
     DatabasePath = databasePath,
     EncryptionKey = password,
+    AllowUnencryptedStore = password is null,
 });
 
 SQLitePCL.Batteries_V2.Init();
@@ -68,7 +69,7 @@ if (encrypted)
         await Open("invalid-package-smoke-key").InitializeAsync();
         throw new InvalidOperationException("The database opened with the wrong key.");
     }
-    catch (SqliteException)
+    catch (OfflineStoreKeyException)
     {
         // Reopen with the correct key below to verify the failed attempt preserved the data.
     }

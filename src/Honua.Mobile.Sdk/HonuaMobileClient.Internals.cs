@@ -35,8 +35,6 @@ public sealed partial class HonuaMobileClient
         AttachIdempotencyKey(request, idempotencyKey);
         await ApplyHttpAuthenticationAsync(request, ct).ConfigureAwait(false);
 
-        // Apply per-request timeout via a linked cancellation token so the caller's
-        // HttpClient (potentially owned by IHttpClientFactory) is not mutated.
         using var timeoutCts = new CancellationTokenSource(_requestTimeout);
         using var linkedCts = CreateLinkedDisposeCancellation(ct, timeoutCts.Token);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token).ConfigureAwait(false);
@@ -82,6 +80,11 @@ public sealed partial class HonuaMobileClient
         if (request.Headers.Authorization is not null)
         {
             EnsureSecureTransport(ResolveAbsoluteRequestUri(request));
+            return;
+        }
+
+        if (!HonuaAuthHttpMessageHandler.IsCredentialOrigin(ResolveAbsoluteRequestUri(request), GetHonuaOrigins(_options)))
+        {
             return;
         }
 

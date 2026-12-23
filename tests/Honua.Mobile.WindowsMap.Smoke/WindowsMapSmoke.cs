@@ -27,12 +27,12 @@ internal static class WindowsMapSmoke
 
     public static void ConfigureServices(IServiceCollection services)
     {
-        services.AddKeyedSingleton<HttpClient>("smoke-upstream", (_, _) => new HttpClient(new SmokeUpstream()));
+        services.AddKeyedSingleton<HttpMessageHandler>("smoke-upstream", (_, _) => new SmokeUpstream());
         services.AddSingleton(sp => new HonuaVirtualResourceRouter(
             sp.GetRequiredService<IHonuaLocalResourceRegistry>(),
             new HonuaVirtualResourceRouterOptions { ServerBaseUri = Upstream },
-            new AuthTokenProviderMapProxyAuthorizer(clientOptions: new HonuaMobileClientOptions { BearerToken = Credential }),
-            sp.GetRequiredKeyedService<HttpClient>("smoke-upstream")));
+            new AuthTokenProviderMapProxyAuthorizer(clientOptions: new HonuaMobileClientOptions { BaseUri = Upstream, BearerToken = Credential }),
+            sp.GetRequiredKeyedService<HttpMessageHandler>("smoke-upstream")));
     }
 
     public static void Observe(MapPage page, IServiceProvider services)
@@ -91,7 +91,7 @@ internal static class WindowsMapSmoke
                 var fixture = Path.Combine(AppContext.BaseDirectory, "map-smoke-world.pmtiles");
                 var bytes = await File.ReadAllBytesAsync(fixture, ct);
                 var tileOffset = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(56)));
-                var store = await SqliteXyzTileStore.OpenAsync(Path.ChangeExtension(resultFile, ".sqlite"), ct);
+                var store = await SqliteXyzTileStore.OpenUnencryptedAsync(Path.ChangeExtension(resultFile, ".sqlite"), ct);
                 await store.WriteAsync("survey", 0, 0, 0, bytes[tileOffset..], ct);
                 var registry = services.GetRequiredService<IHonuaLocalResourceRegistry>();
                 registry.RegisterSqliteTileStore("survey", store);

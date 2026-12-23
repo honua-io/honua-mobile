@@ -6,7 +6,6 @@ on:
       base_url:
         description: "Cloud Honua base URL"
         required: true
-        default: "https://staging-api.honua.io"
       service_id:
         description: "FeatureServer service id for the seeded offline fixture"
         required: true

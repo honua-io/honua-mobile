@@ -39,18 +39,19 @@ from nuget.org; use a source checkout until that public cut completes.
 
 `Honua.Mobile.Offline` uses `Microsoft.Data.Sqlite.Core` and leaves native SQLite
 selection to the application. Install exactly one provider in the application
-project before opening an offline store. The field collector template includes
-stock SQLite. The examples for adding Honua to a new MAUI app use
+project before opening an offline store. The field collector template and
+the examples for adding Honua to a new MAUI app use
 `SQLitePCLRaw.bundle_e_sqlcipher` **2.1.11**, the version used by the encrypted-store
 tests. Do not combine it with `Microsoft.Data.Sqlite` (the non-Core package),
 `SQLitePCLRaw.bundle_e_sqlite3`, or another native SQLite bundle. Check transitive
 package references as well when upgrading an existing app.
 
-This provider also supports unencrypted stores. Encryption additionally requires
-an app-managed key and `GeoPackageSyncStoreOptions.EncryptionKey`; installing the
-provider alone does not encrypt a database. Follow [encrypted offline
-storage](../guides/encrypted-offline-storage.md) for key handling, existing-file
-migration, and physical-device validation before adopting it in a field app.
+Offline stores are encrypted unless the app sets
+`GeoPackageSyncStoreOptions.AllowUnencryptedStore`. The dependency-injection
+registration creates the key and keeps it in the platform's secure storage. With a
+plaintext provider, opening an encrypted store fails before anything is written.
+See [encrypted offline storage](../guides/encrypted-offline-storage.md) for key
+handling and physical-device validation.
 
 ### Method 1: Project Templates (Recommended)
 
@@ -65,10 +66,10 @@ dotnet new list honua-fieldcollector
 Available templates:
 - `honua-fieldcollector` - Complete field data collection app
 
-Create and build a project with the template's stock SQLite provider.
+Create and build a project. Name your Honua server when you create it.
 
 ```bash
-dotnet new honua-fieldcollector -n MyFieldApp
+dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
 cd MyFieldApp
 dotnet build
 ```
@@ -152,7 +153,7 @@ public static class MauiProgram
         builder.Services
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = new Uri("https://your-honua-server.com"),
+                BaseUri = new Uri("https://honua.example.com"),
                 ApiKey = "your-api-key-here",
             })
             .AddHonuaSdkGeoPackageOfflineSync(
@@ -213,7 +214,7 @@ public static class MauiProgram
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
-    <application android:allowBackup="true" android:icon="@mipmap/appicon" android:supportsRtl="true">
+    <application android:allowBackup="false" android:icon="@mipmap/appicon" android:supportsRtl="true">
         <!-- Additional configuration -->
     </application>
 
@@ -253,7 +254,7 @@ public static class MauiProgram
         <false/>
         <key>NSExceptionDomains</key>
         <dict>
-            <key>your-honua-server.com</key>
+            <key>honua.example.com</key>
             <dict>
                 <key>NSExceptionRequiresForwardSecrecy</key>
                 <false/>
@@ -294,7 +295,7 @@ your application's, not a schema the SDK binds automatically.
 ```json
 {
   "HonuaMobile": {
-    "ServerEndpoint": "https://your-honua-server.com",
+    "ServerEndpoint": "https://honua.example.com",
     "ApiKey": "",
     "OfflineStorage": {
       "Enabled": true,

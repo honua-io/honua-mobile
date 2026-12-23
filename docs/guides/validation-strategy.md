@@ -139,8 +139,8 @@ Known coverage gaps, with the owner ticket where one exists:
 - **Map annotations** -- unit-only (the plugin host and its tests were removed); no MAUI UI harness
   yet.
 - **Cloud acceptance against production** -- the
-  `cloud-acceptance.yml` workflow currently targets
-  `staging-api.honua.io` by default and is blocked on production tenancy
+  `cloud-acceptance.yml` workflow targets the server
+  named in its `base_url` input and is blocked on production tenancy
   in honua-io/honua-server#965 before it can be promoted to a recurring
   schedule.
 

@@ -499,7 +499,7 @@ public sealed class HonuaSceneClientAdapterTests
             PreferGrpcForFeatureEdits = false,
         };
 
-        return new HonuaMobileClient(new HttpClient(handler), options);
+        return new HonuaMobileClient(handler, options);
     }
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)

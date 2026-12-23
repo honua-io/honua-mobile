@@ -162,7 +162,7 @@ public sealed class BackgroundSyncOrchestratorTests
                     },
                 ],
             };
-            var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true });
             var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
             await store.InitializeAsync();
 
@@ -192,7 +192,7 @@ public sealed class BackgroundSyncOrchestratorTests
                 }
             }
 
-            var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true });
             await restartedStore.InitializeAsync();
             Assert.Equal(100, await restartedStore.CountPendingAsync());
 

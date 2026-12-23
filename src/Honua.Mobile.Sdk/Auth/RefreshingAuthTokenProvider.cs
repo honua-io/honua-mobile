@@ -16,8 +16,14 @@ public sealed class RefreshingAuthTokenProviderOptions
 {
     /// <summary>
     /// Token refresh endpoint. When unset, refresh attempts return the current stored token.
+    /// A relative endpoint is resolved against <see cref="BaseUri"/>.
     /// </summary>
     public Uri? RefreshEndpoint { get; init; }
+
+    /// <summary>
+    /// Server address a relative <see cref="RefreshEndpoint"/> is resolved against.
+    /// </summary>
+    public Uri? BaseUri { get; init; }
 
     /// <summary>
     /// Clock used for expiration checks. Defaults to <see cref="TimeProvider.System"/>.
@@ -46,7 +52,7 @@ public sealed class RefreshingAuthTokenProviderOptions
 /// <summary>
 /// Token provider that stores tokens locally and can refresh bearer tokens through a mockable HTTP endpoint.
 /// </summary>
-public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
+public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposable
 {
     private readonly IAuthTokenStore _store;
     private readonly HttpClient _http;
@@ -63,20 +69,51 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
     private volatile bool _cacheLoaded;
 
     /// <summary>
-    /// Initializes a new <see cref="RefreshingAuthTokenProvider"/>.
+    /// Initializes a new <see cref="RefreshingAuthTokenProvider"/> that owns its HTTP transport.
     /// </summary>
     /// <param name="store">Secure token store.</param>
-    /// <param name="http">HTTP client used for refresh requests.</param>
     /// <param name="options">Provider options.</param>
     public RefreshingAuthTokenProvider(
         IAuthTokenStore store,
-        HttpClient http,
         RefreshingAuthTokenProviderOptions? options = null)
+        : this(store, HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(pins: []), options, ownsTransport: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="RefreshingAuthTokenProvider"/> that sends refresh requests through
+    /// <paramref name="transport"/>.
+    /// </summary>
+    /// <param name="store">Secure token store.</param>
+    /// <param name="transport">
+    /// HTTP transport for refresh requests. Its own redirect following is turned off, so a refresh token is
+    /// only ever sent to the configured endpoint. The caller keeps ownership.
+    /// </param>
+    /// <param name="options">Provider options.</param>
+    public RefreshingAuthTokenProvider(
+        IAuthTokenStore store,
+        HttpMessageHandler transport,
+        RefreshingAuthTokenProviderOptions? options = null)
+        : this(store, transport, options, ownsTransport: false)
+    {
+    }
+
+    private RefreshingAuthTokenProvider(
+        IAuthTokenStore store,
+        HttpMessageHandler transport,
+        RefreshingAuthTokenProviderOptions? options,
+        bool ownsTransport)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _http = http ?? throw new ArgumentNullException(nameof(http));
+        ArgumentNullException.ThrowIfNull(transport);
+        _http = new HttpClient(new HonuaCredentialSafeRedirectHandler(transport), disposeHandler: ownsTransport);
         _options = options ?? new RefreshingAuthTokenProviderOptions();
     }
+
+    /// <summary>
+    /// Releases the HTTP transport when this provider created it.
+    /// </summary>
+    public void Dispose() => _http.Dispose();
 
     /// <inheritdoc />
     public async ValueTask<HonuaAuthToken?> GetTokenAsync(CancellationToken ct = default)
@@ -345,13 +382,13 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
             return refreshEndpoint;
         }
 
-        if (_http.BaseAddress is null)
+        if (_options.BaseUri is null)
         {
             throw new InvalidOperationException(
-                "RefreshingAuthTokenProvider requires an absolute refresh endpoint or HttpClient.BaseAddress.");
+                "RefreshingAuthTokenProvider requires an absolute RefreshEndpoint or RefreshingAuthTokenProviderOptions.BaseUri.");
         }
 
-        return new Uri(_http.BaseAddress, refreshEndpoint);
+        return new Uri(_options.BaseUri, refreshEndpoint);
     }
 
     private void EnsureAllowedRefreshEndpoint(Uri refreshEndpoint)

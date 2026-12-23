@@ -52,8 +52,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             server.BaseUri,
             Path.Combine(_rootDirectory, "evidence"));
 
-        using var http = new HttpClient();
-        using var client = CreateMobileClient(http, config);
+        using var client = CreateMobileClient(config);
         var result = await RunHarnessAsync(
             config,
             new HonuaMobileSdkFeatureClient(client),
@@ -205,8 +204,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
     internal static async Task RunCloudHarnessAsync(AcceptanceHarnessConfiguration config)
     {
-        using var http = new HttpClient();
-        using var client = CreateMobileClient(http, config);
+        using var client = CreateMobileClient(config);
         var fixture = new CloudFixtureRows(client, config);
         var result = await RunHarnessAsync(
             config,
@@ -330,6 +328,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         var plan = AcceptanceWorkflowPlan.Create(config);
         var evidence = DisconnectedFieldWorkflowEvidence.Started(config, plan);
@@ -399,6 +398,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         await store.InitializeAsync();
         await store.EnqueueAsync(plan.SyncableOperations[0].SyncOperation!);
@@ -436,6 +436,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
             {
                 DatabasePath = config.DatabasePath,
+                AllowUnencryptedStore = true,
             });
             var pendingAfterRestart = await restartedStore.CountPendingAsync();
 
@@ -485,6 +486,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         await store.InitializeAsync();
 
@@ -504,6 +506,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = config.DatabasePath,
+                    AllowUnencryptedStore = true,
                 }));
             var alwaysSuccess = new AlwaysSuccessFeatureClient();
             var sync = new SdkOfflineSyncEngine(
@@ -624,6 +627,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
         var manifest = CreateManifest(config);
@@ -1873,10 +1877,9 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         }
     }
 
-    private static HonuaMobileClient CreateMobileClient(HttpClient http, AcceptanceHarnessConfiguration config)
+    private static HonuaMobileClient CreateMobileClient(AcceptanceHarnessConfiguration config)
     {
         return new HonuaMobileClient(
-            http,
             new HonuaMobileClientOptions
             {
                 BaseUri = config.BaseUri,

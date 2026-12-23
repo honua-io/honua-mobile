@@ -278,13 +278,13 @@ public sealed class RequestFailureTests : IDisposable
         };
 
     private GeoPackageSyncStore CreateStore()
-        => new(new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_directory, "store.gpkg") });
+        => new(new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_directory, "store.gpkg"), AllowUnencryptedStore = true });
 
     private static FeatureAttachmentAddRequest CreatePhoto()
         => new() { Source = Layer, ObjectId = 7, Name = "photo.jpg", ContentType = "image/jpeg", Content = new MemoryStream([1, 2, 3]) };
 
     private static HonuaMobileClient CreateClient(EditScenarioServer server, string transport, TimeSpan timeout)
-        => new(new HttpClient(), new HonuaMobileClientOptions
+        => new(new HonuaMobileClientOptions
         {
             BaseUri = server.RestUri,
             GrpcEndpoint = server.GrpcUri,

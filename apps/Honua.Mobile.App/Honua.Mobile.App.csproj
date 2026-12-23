@@ -51,6 +51,13 @@
 		<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
 	</PropertyGroup>
 
+	<!-- The simulator only lets an app use the keychain, which holds the offline store key, with this entitlement. An iOS build without a runtime identifier targets the simulator unless it publishes. -->
+	<PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios' And ($(RuntimeIdentifier.StartsWith('iossimulator')) Or ('$(RuntimeIdentifier)' == '' And '$(_IsPublishing)' != 'true'))">
+		<CodesignEntitlements>Platforms\iOS\Entitlements.Simulator.plist</CodesignEntitlements>
+		<!-- The simulator needs no signing certificate. -->
+		<CodesignRequireProvisioningProfile>false</CodesignRequireProvisioningProfile>
+	</PropertyGroup>
+
 	<ItemGroup>
 		<!-- App Icon -->
 		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
@@ -70,7 +77,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.Data.Sqlite" />
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" />
 		<PackageReference Include="Microsoft.Maui.Controls" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" />
 	</ItemGroup>
@@ -102,5 +109,9 @@
     <Import Condition="'$(HonuaMapSmoke)' == 'true' and $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'" Project="../../src/Honua.Mobile.Maui.Maps/buildTransitive/Honua.Mobile.Maui.Maps.targets" />
 
 	<Import Project="..\..\build\Honua.Mobile.BuildMetadata.props" />
+
+	<ItemGroup>
+		<RuntimeHostConfigurationOption Include="Honua.Mobile.App.ServerAddress" Value="$(HonuaMobileApiBaseUrl)" Condition="'$(HonuaMobileApiBaseUrl)' != ''" />
+	</ItemGroup>
 
 </Project>

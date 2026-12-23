@@ -166,7 +166,7 @@ public sealed class FeatureServerEditTests
     }
 
     private static HonuaMobileClient CreateClient(HttpStatusCode status, string answer)
-        => new(new HttpClient(new FixedAnswer(status, answer)), new HonuaMobileClientOptions
+        => new(new FixedAnswer(status, answer), new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://field.test"),
             PreferGrpcForFeatureEdits = false,

@@ -132,7 +132,7 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
             OperationType = OfflineOperationType.Add,
             PayloadJson = "{\"note\":\"preserve pending data\"}",
         });
-        await Assert.ThrowsAsync<SqliteException>(() => CreateStore(incorrectKey).InitializeAsync());
+        await Assert.ThrowsAsync<OfflineStoreKeyException>(() => CreateStore(incorrectKey).InitializeAsync());
         var recovered = CreateStore("correct-key");
         await recovered.InitializeAsync();
         Assert.Equal("preserved-op", Assert.Single(await recovered.GetPendingAsync(10)).OperationId);
@@ -294,6 +294,7 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
     {
         DatabasePath = _path,
         EncryptionKey = key,
+        AllowUnencryptedStore = key is null,
     });
 
     private sealed class RecordingSdkFeatureClient : IHonuaFeatureQueryClient, IHonuaFeatureEditClient

@@ -473,7 +473,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
     }
 
     private GeoPackageSyncStore CreateStore()
-        => new(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        => new(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
 
     private static OfflineFeaturePage CreateFeaturePage(string packageId, string sourceId, string featureId, string name)
         => new()

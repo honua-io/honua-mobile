@@ -8,16 +8,17 @@ using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 namespace Honua.Mobile.Offline.GeoPackage;
 
 /// <summary>
-/// Composite encrypted SQLite implementation of <see cref="IGeoPackageSyncStore"/> that delegates
+/// Composite SQLite implementation of <see cref="IGeoPackageSyncStore"/> that delegates
 /// to focused, composable offline stores sharing a single <see cref="OfflineSqliteConnectionFactory"/>:
 /// <see cref="SyncQueue"/>, <see cref="Catalog"/>, <see cref="Features"/>, and <see cref="Documents"/>.
 /// </summary>
 /// <remarks>
+/// The store is encrypted with SQLCipher unless <see cref="GeoPackageSyncStoreOptions.AllowUnencryptedStore"/> is set.
 /// Cached spatial layers are persisted in OGC GeoPackage feature tables (<c>gpkg_contents</c>
 /// <c>data_type = 'features'</c>, <c>gpkg_geometry_columns</c>, GeoPackage Standard Binary <c>geom</c>
 /// headers + ISO WKB, and typed attribute columns) alongside SQLite R-tree bounding-box indexes and
 /// replica sync metadata. Callers that only need a subset of capabilities can compose
-/// <see cref="EncryptedDocumentOutboxStore"/>, <see cref="NativeReplicaFeatureStore"/>,
+/// <see cref="OfflineDocumentOutboxStore"/>, <see cref="NativeReplicaFeatureStore"/>,
 /// <see cref="OfflineCatalogStore"/>, or <see cref="OfflineSyncQueueStore"/> directly.
 /// </remarks>
 public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAsyncDisposable
@@ -27,15 +28,30 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     /// <summary>
     /// Initializes a new <see cref="GeoPackageSyncStore"/> with the specified options.
     /// </summary>
-    /// <param name="options">Store configuration including the database path and optional SQLCipher key.</param>
+    /// <param name="options">
+    /// Store configuration. Set <see cref="GeoPackageSyncStoreOptions.EncryptionKey"/>, or set
+    /// <see cref="GeoPackageSyncStoreOptions.AllowUnencryptedStore"/> to keep the store in plaintext.
+    /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when the options name neither a key nor an unencrypted store, or name both.</exception>
     public GeoPackageSyncStore(GeoPackageSyncStoreOptions options)
+        : this(options, keyProvider: null)
     {
-        _connectionFactory = new OfflineSqliteConnectionFactory(options);
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="GeoPackageSyncStore"/> whose key comes from <paramref name="keyProvider"/>
+    /// unless the options carry a key or allow an unencrypted store.
+    /// </summary>
+    /// <param name="options">Store configuration.</param>
+    /// <param name="keyProvider">Supplies the key the first time the store is opened.</param>
+    public GeoPackageSyncStore(GeoPackageSyncStoreOptions options, IOfflineStoreKeyProvider? keyProvider)
+    {
+        _connectionFactory = new OfflineSqliteConnectionFactory(options, keyProvider);
         SyncQueue = new OfflineSyncQueueStore(_connectionFactory);
         Catalog = new OfflineCatalogStore(_connectionFactory);
         Features = new NativeReplicaFeatureStore(_connectionFactory, SyncQueue);
-        Documents = new EncryptedDocumentOutboxStore(_connectionFactory);
+        Documents = new OfflineDocumentOutboxStore(_connectionFactory);
     }
 
     /// <summary>
@@ -56,10 +72,10 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     /// <summary>
     /// The underlying composable store for application-owned JSON documents and CAS-leased outbox operations.
     /// </summary>
-    public EncryptedDocumentOutboxStore Documents { get; }
+    public OfflineDocumentOutboxStore Documents { get; }
 
     /// <inheritdoc />
-    public bool IsEncrypted => _connectionFactory.Options.EncryptionKey is not null;
+    public bool IsEncrypted => _connectionFactory.IsEncrypted;
 
     internal OfflineSqliteConnectionFactory ConnectionFactory => _connectionFactory;
 
@@ -70,7 +86,7 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     /// </remarks>
     public SqliteConnection CreatePackageConnection(string databasePath, bool readOnly = false)
     {
-        var key = _connectionFactory.Options.EncryptionKey;
+        var key = _connectionFactory.GetResolvedKey();
         if (key is not null && readOnly && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
         {
             key = null;
@@ -80,15 +96,13 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     }
 
     /// <inheritdoc />
-    public Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
+    public async Task PreparePackageForWriteAsync(string databasePath, CancellationToken ct = default)
     {
-        var key = _connectionFactory.Options.EncryptionKey;
+        var key = await _connectionFactory.ResolveKeyAsync(ct).ConfigureAwait(false);
         if (key is not null && OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(databasePath))
         {
-            return OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(databasePath, key, ct);
+            await OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(databasePath, key, ct).ConfigureAwait(false);
         }
-
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -104,7 +118,7 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
             + "\n" + OfflineSyncQueueStore.SchemaSql
             + "\n" + OfflineCatalogStore.SchemaSql
             + "\n" + NativeReplicaFeatureStore.SchemaSql
-            + "\n" + EncryptedDocumentOutboxStore.SchemaSql;
+            + "\n" + OfflineDocumentOutboxStore.SchemaSql;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
         await OfflineSyncQueueStore.EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);

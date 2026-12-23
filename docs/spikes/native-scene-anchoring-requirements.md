@@ -1,4 +1,4 @@
-> Historical design: the mobile field packages no longer ship routing, native AR anchoring or a plugin host. See [field runtime scope](field-runtime-scope.md).
+> Historical design: the mobile field packages no longer ship routing, native AR anchoring or a plugin host. See [field runtime scope](../guides/field-runtime-scope.md).
 
 # Native Scene Anchoring Requirements
 
@@ -9,7 +9,7 @@ bounded platform plan instead of a generic AR/VR promise. It is part of the
 3D/scene sequence in
 [#12](https://github.com/honua-io/honua-mobile/issues/12) and depends on the
 scene foundation described in the
-[Mobile 3D and AR Dependency Matrix](mobile-3d-ar-dependency-matrix.md).
+[Mobile 3D and AR Dependency Matrix](../guides/mobile-3d-ar-dependency-matrix.md).
 
 Platform requirements and source links are current as of 2026-05-01. Recheck
 the vendor pages before creating implementation PRs because ARKit, ARCore,
@@ -154,11 +154,11 @@ questions the online path would answer:
 | Offline input | Requirement |
 |---------------|-------------|
 | Scene metadata | Cached from `IHonuaSceneClient` / `Honua.Sdk.*` and tied to the same scene id and revision as the rendered data. |
-| Scene package | Validated through the package manifest policy from [Offline 3D Scene Packages](offline-3d-scene-packages.md). Expired or partial packages must not render protected assets. |
+| Scene package | Validated through the package manifest policy from [Offline 3D Scene Packages](../guides/offline-3d-scene-packages.md). Expired or partial packages must not render protected assets. |
 | Terrain/elevation | Include tiles or precomputed samples needed for the AR area. Missing terrain falls back to 2D/relative-height overlays with a visible warning. |
 | Control points | Package known surveyed points, marker definitions, or field asset anchors with quality metadata and revision ids. |
 | Geospatial tracking | Treat ARCore VPS and ARKit GeoTracking as online-only unless a platform explicitly documents an offline mode for the target deployment. |
-| Auth | Follow [Protected 3D Scene Auth](protected-3d-scene-auth.md). Do not store bearer tokens or long-lived signed URLs in AR calibration records. |
+| Auth | Follow [Protected 3D Scene Auth](../guides/protected-3d-scene-auth.md). Do not store bearer tokens or long-lived signed URLs in AR calibration records. |
 
 Offline fallback order:
 

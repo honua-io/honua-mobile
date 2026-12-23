@@ -11,7 +11,7 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
     private readonly GeoPackageSyncStore _store;
 
     public OfflineAddedFeatureIdentityTests()
-        => _store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        => _store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
 
     public async ValueTask DisposeAsync()
     {
@@ -131,7 +131,7 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
             await command.ExecuteNonQueryAsync();
         }
 
-        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
         await store.InitializeAsync();
 
         Assert.Equal(["add"], (await store.GetPendingAsync(10)).Select(operation => operation.OperationId));

@@ -429,7 +429,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
             BaseUri = new Uri("https://api.honua.test" + basePath),
             BearerToken = "attachment-session",
             PreferGrpcForFeatureQueries = false,
-        });
+        }, authTokenProvider: null);
         IHonuaFeatureAttachmentClient attachments = new HonuaMobileSdkFeatureClient(mobile);
         var listed = await attachments.ListAttachmentsAsync(AttachmentListRequest());
 
@@ -527,12 +527,12 @@ public sealed class HonuaMobileSdkFeatureClientTests
     }
 
     [Theory]
-    [InlineData(false, HttpStatusCode.OK, false)]
-    [InlineData(false, HttpStatusCode.NotFound, true)]
-    [InlineData(true, HttpStatusCode.OK, true)]
-    [InlineData(true, HttpStatusCode.Forbidden, false)]
+    [InlineData(false, HttpStatusCode.OK)]
+    [InlineData(false, HttpStatusCode.NotFound)]
+    [InlineData(true, HttpStatusCode.OK)]
+    [InlineData(true, HttpStatusCode.Forbidden)]
     public async Task ListAttachmentsAsync_StalledResponseBodyHonorsRequestTimeout(
-        bool useFallback, HttpStatusCode stalledStatus, bool useTransportTimeout)
+        bool useFallback, HttpStatusCode stalledStatus)
     {
         var body = new System.IO.Pipelines.Pipe();
         var requests = 0;
@@ -549,16 +549,11 @@ public sealed class HonuaMobileSdkFeatureClientTests
                 Content = new StreamContent(body.Reader.AsStream()),
             });
         });
-        var shortTimeout = TimeSpan.FromMilliseconds(250);
-        using var http = new HttpClient(handler)
-        {
-            Timeout = useTransportTimeout ? shortTimeout : Timeout.InfiniteTimeSpan,
-        };
-        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        using var mobile = new HonuaMobileClient(handler, new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
             PreferGrpcForFeatureQueries = false,
-            Timeout = useTransportTimeout ? Timeout.InfiniteTimeSpan : shortTimeout,
+            Timeout = TimeSpan.FromMilliseconds(250),
         });
 
         try
@@ -593,8 +588,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
                 Content = new StreamContent(body.Reader.AsStream()),
             });
         });
-        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        using var mobile = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        using var mobile = new HonuaMobileClient(handler, new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
             PreferGrpcForFeatureQueries = false,
@@ -665,7 +659,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
             PreferGrpcForFeatureEdits = false,
         };
         var client = new HonuaMobileClient(
-            new HttpClient(handler) { BaseAddress = options.BaseUri },
+            handler,
             options);
 
         return new HonuaMobileSdkFeatureClient(client);

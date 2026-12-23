@@ -33,6 +33,17 @@ public static class HonuaEndpointSecurity
     }
 
     /// <summary>
+    /// Determines whether <paramref name="uri"/> is an absolute HTTP or HTTPS address.
+    /// </summary>
+    /// <param name="uri">The address to inspect.</param>
+    /// <returns><see langword="true"/> when <paramref name="uri"/> can address a server.</returns>
+    public static bool IsServerAddress(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return uri.IsAbsoluteUri && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+    }
+
+    /// <summary>
     /// Determines whether <paramref name="uri"/> satisfies the mobile transport-security policy.
     /// </summary>
     /// <param name="uri">The endpoint URI to validate.</param>

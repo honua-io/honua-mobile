@@ -10,7 +10,7 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 - **Offline 3D Scene Packages**: `ScenePackageDownloader`, `ScenePackageDownloadRequest`, and `HonuaSceneAssetSessionProxyAdapter` (`Honua.Mobile.Offline.ScenePackages`, `Honua.Mobile.Maui.Maps.VirtualBridge`, `Honua.Sdk.Abstractions.Scenes`)
 - **Portable Sensor & NFC Ingestion**: `ISensorSource`, `SensorReadingBuffer`, `SensorAggregator`, and `NdefParser` (`Honua.Mobile.Sdk.Sensors`, `Honua.Mobile.Sdk.Sensors.Nfc`)
 - **Geofence & Background Location Workflows**: `HonuaDeviceLocationCoordinator`, `HonuaBackgroundLocationLifecycleController`, `HonuaSdkGeofenceWorkflowController`, and `IHonuaGeofenceWorkflowEventSink` (`Honua.Mobile.Maui.Location`, `Honua.Sdk.Geometry`)
-- **Composable Encrypted Offline Stores & Prefetching**: `GeoPackageSyncStore`, `NativeReplicaFeatureStore`, `EncryptedDocumentOutboxStore`, `BackgroundSyncOrchestrator`, and `BackgroundPrefetchScheduler` (`Honua.Mobile.Offline.GeoPackage`, `Honua.Mobile.Offline.Sync`, `Honua.Sdk.Offline`)
+- **Composable Offline Stores & Prefetching**: `GeoPackageSyncStore`, `NativeReplicaFeatureStore`, `OfflineDocumentOutboxStore`, `BackgroundSyncOrchestrator`, and `BackgroundPrefetchScheduler` (`Honua.Mobile.Offline.GeoPackage`, `Honua.Mobile.Offline.Sync`, `Honua.Sdk.Offline`)
 - **Sanitized Diagnostics & Exception Reporting**: `IMobileExceptionReporter`, `LocalMobileExceptionReporter`, `FileMobileExceptionReportQueue`, and `MobileExceptionReportingOptions` (`Honua.Mobile.Maui.Diagnostics`)
 
 ## Reactive Map Layers and Renderer Hints
@@ -83,7 +83,7 @@ using Honua.Sdk.Abstractions.Scenes;
 public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
     HttpClient authenticatedHttpClient,
     IGeoPackageSyncStore syncStore,
-    HonuaOfflineScenePackageManifest manifest,
+    HonuaScenePackageManifest manifest,
     Uri assetBaseUri,
     string cacheRoot,
     CancellationToken ct = default)
@@ -187,7 +187,7 @@ Dispose `HonuaSdkGeofenceWorkflowController` with `await workflowController.Disp
 
 ### OGC GeoPackage Feature Cache + Atomic Outbox Enqueue
 
-`GeoPackageSyncStore` composes `NativeReplicaFeatureStore`, `OfflineSyncQueueStore`, `OfflineCatalogStore`, and `EncryptedDocumentOutboxStore` over a shared SQLCipher-capable `OfflineSqliteConnectionFactory`. Cached layers are persisted as standard OGC GeoPackage feature tables (`gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs) readable directly by desktop GIS tools such as QGIS:
+`GeoPackageSyncStore` composes `NativeReplicaFeatureStore`, `OfflineSyncQueueStore`, `OfflineCatalogStore`, and `OfflineDocumentOutboxStore` over a shared `OfflineSqliteConnectionFactory`. The store is [encrypted](encrypted-offline-storage.md) unless `AllowUnencryptedStore` is set. Cached layers are persisted as standard OGC GeoPackage feature tables (`gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs). Desktop GIS tools can read an unencrypted store directly:
 
 ```csharp
 using Honua.Mobile.Offline.GeoPackage;

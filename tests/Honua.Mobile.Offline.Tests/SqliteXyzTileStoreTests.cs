@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Text;
+using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.MapAreas;
-using Microsoft.Data.Sqlite;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -15,13 +15,13 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [Fact]
     public async Task TilesPersistAcrossReopenWithExactXyzAndSourceKeys()
     {
-        var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var store = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         await store.WriteAsync("streets", 4, 7, 11, [0x89, 0x50, 0, 0xFF]);
         await store.WriteAsync("streets", 4, 11, 7, [2]);
         await store.WriteAsync("streets", 5, 7, 11, [3]);
         await store.WriteAsync("Streets", 4, 7, 11, [4]);
 
-        var reopened = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var reopened = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         Assert.Equal(new byte[] { 0x89, 0x50, 0, 0xFF }, await reopened.ReadAsync("streets", 4, 7, 11));
         Assert.Equal(new byte[] { 2 }, await reopened.ReadAsync("streets", 4, 11, 7));
         Assert.Equal(new byte[] { 3 }, await reopened.ReadAsync("streets", 5, 7, 11));
@@ -33,8 +33,8 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [Fact]
     public async Task ReplaceAndClearAreVisibleAcrossIndependentStores()
     {
-        var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
-        var second = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var store = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
+        var second = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         await Task.WhenAll(
             Task.Run(() => store.WriteAsync("streets", 0, 0, 0, [1])),
             Task.Run(() => second.WriteAsync("terrain", 0, 0, 0, [2])));
@@ -51,7 +51,7 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [Fact]
     public async Task CancelledOverwriteLeavesPriorBytes()
     {
-        var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var store = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         await store.WriteAsync("streets", 0, 0, 0, [1]);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -82,9 +82,9 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
         var store = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
         await store.WriteAsync("private", 0, 0, 0, [7]);
 
-        await Assert.ThrowsAsync<SqliteException>(() =>
+        await Assert.ThrowsAsync<OfflineStoreKeyException>(() =>
             SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, "wrong-key"));
-        await Assert.ThrowsAsync<SqliteException>(() => SqliteXyzTileStore.OpenAsync(DatabasePath));
+        await Assert.ThrowsAsync<OfflineStoreKeyException>(() => SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath));
 
         var reopened = await SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, key);
         Assert.Equal(new byte[] { 7 }, await reopened.ReadAsync("private", 0, 0, 0));
@@ -93,13 +93,13 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [Fact]
     public async Task EncryptedOpenRefusesAnExistingPlaintextTileCache()
     {
-        var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var store = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         await store.WriteAsync("public", 0, 0, 0, [9]);
 
-        await Assert.ThrowsAsync<SqliteException>(() =>
+        await Assert.ThrowsAsync<OfflineStoreKeyException>(() =>
             SqliteXyzTileStore.OpenEncryptedAsync(DatabasePath, "new-key"));
 
-        var reopened = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        var reopened = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         Assert.Equal(new byte[] { 9 }, await reopened.ReadAsync("public", 0, 0, 0));
     }
 
@@ -122,7 +122,7 @@ public sealed class SqliteXyzTileStoreTests : IDisposable
     [InlineData(4, -1, 0)]
     public async Task InvalidXyzCoordinatesFailBeforeStorage(int zoom, int x, int y)
     {
-        await using var store = await SqliteXyzTileStore.OpenAsync(DatabasePath);
+        await using var store = await SqliteXyzTileStore.OpenUnencryptedAsync(DatabasePath);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => store.ReadAsync("streets", zoom, x, y));
     }
 

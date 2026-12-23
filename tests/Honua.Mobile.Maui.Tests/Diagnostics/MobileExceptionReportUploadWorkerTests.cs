@@ -67,20 +67,20 @@ public sealed class MobileExceptionReportUploadWorkerTests
     {
         HttpRequestMessage? capturedRequest = null;
         string? capturedBody = null;
-        using var http = new HttpClient(new StubHttpMessageHandler(async (request, _) =>
+        using var transport = new StubHttpMessageHandler(async (request, _) =>
         {
             capturedRequest = request;
             capturedBody = request.Content is null
                 ? null
                 : await request.Content.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.Accepted);
-        }));
+        });
         var options = new MobileExceptionReportingOptions
         {
             Mode = MobileExceptionReportingMode.ServerUpload,
             UploadEndpoint = new Uri("https://api.honua.test/mobile/exception-reports"),
         };
-        var uploader = new HttpMobileExceptionReportUploader(http, options);
+        var uploader = new HttpMobileExceptionReportUploader(transport, options);
         var report = CreateReport(message: "sanitized failure");
 
         var uploaded = await uploader.UploadAsync(report);
@@ -100,18 +100,18 @@ public sealed class MobileExceptionReportUploadWorkerTests
     public async Task HttpUploader_AppliesRequestCustomizersBeforeSending()
     {
         HttpRequestMessage? capturedRequest = null;
-        using var http = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        using var transport = new StubHttpMessageHandler((request, _) =>
         {
             capturedRequest = request;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Accepted));
-        }));
+        });
         var options = new MobileExceptionReportingOptions
         {
             Mode = MobileExceptionReportingMode.ServerUpload,
             UploadEndpoint = new Uri("https://api.honua.test/mobile/exception-reports"),
         };
         var uploader = new HttpMobileExceptionReportUploader(
-            http,
+            transport,
             options,
             [new HeaderRequestCustomizer("X-Honua-Test", "customized")]);
 
@@ -127,13 +127,13 @@ public sealed class MobileExceptionReportUploadWorkerTests
     public async Task HttpUploader_WithoutEndpointDoesNotSendRequest()
     {
         var sent = false;
-        using var http = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        using var transport = new StubHttpMessageHandler((_, _) =>
         {
             sent = true;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
-        }));
+        });
         var uploader = new HttpMobileExceptionReportUploader(
-            http,
+            transport,
             new MobileExceptionReportingOptions
             {
                 Mode = MobileExceptionReportingMode.ServerUpload,

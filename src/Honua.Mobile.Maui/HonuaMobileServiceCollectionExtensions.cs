@@ -44,12 +44,14 @@ public static class HonuaMobileServiceCollectionExtensions
     /// <param name="clientOptions">Client configuration including endpoints and authentication.</param>
     /// <returns>The service collection for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> or <paramref name="clientOptions"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <see cref="HonuaMobileClientOptions.BaseUri"/> does not name a server.</exception>
     public static IServiceCollection AddHonuaMobileSdk(
         this IServiceCollection services,
         HonuaMobileClientOptions clientOptions)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(clientOptions);
+        clientOptions.Validate();
 
         services.AddSingleton(clientOptions);
         ConfigurePinnedSocketsPrimaryHandler(services.AddHttpClient("HonuaMobile"));
@@ -57,10 +59,8 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddHonuaMobileAuthHandler();
         services.AddSingleton(sp =>
         {
-            var factory = sp.GetRequiredService<IHttpClientFactory>();
-            var httpClient = factory.CreateClient("HonuaMobile");
-            var authTokenProvider = sp.GetService<IAuthTokenProvider>();
-            return new HonuaMobileClient(httpClient, clientOptions, authTokenProvider);
+            var transport = sp.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("HonuaMobile");
+            return new HonuaMobileClient(transport, clientOptions, sp.GetService<IAuthTokenProvider>());
         });
         return services;
     }
@@ -163,14 +163,10 @@ public static class HonuaMobileServiceCollectionExtensions
     {
         services.AddSingleton(options ?? new RefreshingAuthTokenProviderOptions());
         ConfigurePinnedSocketsPrimaryHandler(services.AddHttpClient("HonuaMobileAuth"));
-        services.AddSingleton<IAuthTokenProvider>(sp =>
-        {
-            var factory = sp.GetRequiredService<IHttpClientFactory>();
-            return new RefreshingAuthTokenProvider(
-                sp.GetRequiredService<IAuthTokenStore>(),
-                factory.CreateClient("HonuaMobileAuth"),
-                sp.GetRequiredService<RefreshingAuthTokenProviderOptions>());
-        });
+        services.AddSingleton<IAuthTokenProvider>(sp => new RefreshingAuthTokenProvider(
+            sp.GetRequiredService<IAuthTokenStore>(),
+            sp.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("HonuaMobileAuth"),
+            sp.GetRequiredService<RefreshingAuthTokenProviderOptions>()));
 
         return services;
     }
@@ -219,15 +215,11 @@ public static class HonuaMobileServiceCollectionExtensions
             if (options.Mode == MobileExceptionReportingMode.ServerUpload)
             {
                 ConfigurePinnedSocketsPrimaryHandler(services.AddHttpClient("HonuaMobileExceptionReportUploader"));
-                services.TryAddSingleton<IMobileExceptionReportUploader>(sp =>
-                {
-                    var factory = sp.GetRequiredService<IHttpClientFactory>();
-                    return new HttpMobileExceptionReportUploader(
-                        factory.CreateClient("HonuaMobileExceptionReportUploader"),
-                        sp.GetRequiredService<MobileExceptionReportingOptions>(),
-                        sp.GetServices<IMobileExceptionReportUploadRequestCustomizer>(),
-                        sp.GetService<ILogger<HttpMobileExceptionReportUploader>>());
-                });
+                services.TryAddSingleton<IMobileExceptionReportUploader>(sp => new HttpMobileExceptionReportUploader(
+                    sp.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("HonuaMobileExceptionReportUploader"),
+                    sp.GetRequiredService<MobileExceptionReportingOptions>(),
+                    sp.GetServices<IMobileExceptionReportUploadRequestCustomizer>(),
+                    sp.GetService<ILogger<HttpMobileExceptionReportUploader>>()));
                 services.TryAddSingleton<IMobileExceptionReportUploadWorker, MobileExceptionReportUploadWorker>();
             }
         }
@@ -245,6 +237,11 @@ public static class HonuaMobileServiceCollectionExtensions
     /// Registers the SDK-owned offline sync engine with mobile GeoPackage storage adapters.
     /// Requires <see cref="AddHonuaMobileSdk"/> to be called first.
     /// </summary>
+    /// <remarks>
+    /// The store is encrypted. Unless <paramref name="storeOptions"/> carries a key, a random key is created with the
+    /// store and kept in the platform's secure storage. Set <see cref="GeoPackageSyncStoreOptions.AllowUnencryptedStore"/>
+    /// to keep the store in plaintext.
+    /// </remarks>
     /// <param name="services">The service collection.</param>
     /// <param name="storeOptions">GeoPackage store configuration.</param>
     /// <param name="manifest">SDK offline package manifest to sync.</param>
@@ -266,7 +263,9 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton(storeOptions);
         services.AddSingleton(manifest);
         services.AddSingleton((syncOptions ?? new SdkOfflineSyncEngineOptions()) with { RequireIdempotentEdits = true });
-        services.AddSingleton<GeoPackageSyncStore>();
+        services.TryAddSingleton<IMauiSecureStorage, PlatformMauiSecureStorage>();
+        services.TryAddSingleton<IOfflineStoreKeyProvider, SecureStorageOfflineStoreKeyProvider>();
+        services.AddSingleton(sp => new GeoPackageSyncStore(storeOptions, sp.GetRequiredService<IOfflineStoreKeyProvider>()));
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
         services.AddSingleton<SdkFeatureClient>();
@@ -528,26 +527,14 @@ public static class HonuaMobileServiceCollectionExtensions
         // Singleton services hold an HttpClient for the app lifetime. Using SocketsHttpHandler with
         // a bounded PooledConnectionLifetime and infinite handler lifetime keeps DNS and mobile
         // Wi-Fi <-> cellular transitions fresh while wiring SPKI certificate pins consistently.
-        // Pins apply only to the Honua hosts so third-party tile hosts, CDNs, presigned storage and
-        // external identity providers keep normal platform validation. Automatic redirects are
-        // disabled in favor of HonuaCredentialSafeRedirectHandler, which drops credentials whenever a
-        // redirect crosses origins.
         return builder
             .ConfigurePrimaryHttpMessageHandler(sp =>
             {
                 var options = sp.GetService<HonuaMobileClientOptions>();
-                var pins = options?.CertificatePins ?? [];
-                var pinnedHosts = options is null
-                    ? null
-                    : HonuaMobileClient.GetHonuaOrigins(options).Select(origin => origin.Host).ToArray();
-                var handler = HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
-                    pins,
-                    pinnedHosts,
-                    HonuaCertificatePinning.DefaultPooledConnectionLifetime);
-                handler.AllowAutoRedirect = false;
-                return handler;
+                return options is null
+                    ? HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(pins: [])
+                    : HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(options);
             })
-            .AddHttpMessageHandler(() => new HonuaCredentialSafeRedirectHandler())
             .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
     }
 }
