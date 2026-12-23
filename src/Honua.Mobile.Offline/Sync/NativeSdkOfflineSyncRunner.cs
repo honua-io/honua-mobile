@@ -75,7 +75,7 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
                 && ex is HonuaException or HonuaMobileAuthException or HttpRequestException or TimeoutException
                     or OperationCanceledException or InvalidOperationException or NotSupportedException)
             {
-                failures.Add(new SyncFailure(source.SourceId, ex.Message));
+                failures.Add(new SyncFailure(source.SourceId, ex.Message, MobileSyncProblemHelper.FromException(ex).Retryable));
             }
         }
 

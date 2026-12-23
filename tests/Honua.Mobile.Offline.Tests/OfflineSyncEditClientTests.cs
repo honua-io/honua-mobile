@@ -31,10 +31,12 @@ public sealed class OfflineSyncEditClientTests
         Assert.Equal(MobileSyncProblemCategory.Authentication, error.Problem.Category);
     }
 
-    [Fact]
-    public async Task ApplyEditsAsync_RejectionThatMentionsAConflict_IsNotAnEditConflict()
+    [Theory]
+    [InlineData(400)]
+    [InlineData(null)]
+    public async Task ApplyEditsAsync_RejectionThatMentionsAConflict_IsNotAnEditConflict(int? serverCode)
     {
-        var client = CreateClient(new FeatureEditError { Code = 400, Message = "Attribute rule conflict" });
+        var client = CreateClient(new FeatureEditError { Code = serverCode, Message = "Attribute rule conflict" });
 
         var response = await client.ApplyEditsAsync(new FeatureEditRequest());
 

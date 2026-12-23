@@ -87,12 +87,12 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 
     private static FeatureEditError? ToEngineError(FeatureEditError? error)
     {
-        if (error?.Code is not { } code)
+        if (error is null)
         {
-            return error;
+            return null;
         }
 
-        var problem = MobileSyncProblemHelper.FromErrorCode(code, error.Message);
+        var problem = MobileSyncProblemHelper.FromErrorCode(error.Code, error.Message);
         if (problem.PausesSync)
         {
             throw new MobileSyncException(problem, new InvalidOperationException(error.Message));
