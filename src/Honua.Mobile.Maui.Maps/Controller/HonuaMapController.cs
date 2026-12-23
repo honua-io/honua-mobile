@@ -1259,11 +1259,16 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 writer.WriteStartObject();
                 if (feature.Attributes is not null)
                 {
-                    foreach (var (key, value) in feature.Attributes)
+                    foreach (var (key, value) in feature.Attributes.Where(attribute => attribute.Key != HonuaGeoJsonFeatureNormalizer.ExactIdProperty))
                     {
                         writer.WritePropertyName(key);
                         HonuaJsonValueNormalizer.WriteValue(writer, value);
                     }
+                }
+
+                if (!string.IsNullOrWhiteSpace(feature.Id))
+                {
+                    writer.WriteString(HonuaGeoJsonFeatureNormalizer.ExactIdProperty, feature.Id);
                 }
 
                 writer.WriteEndObject();

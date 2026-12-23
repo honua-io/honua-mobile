@@ -14,6 +14,12 @@ namespace Honua.Mobile.Maui.Maps.VirtualBridge;
 /// </summary>
 public sealed class HonuaGeoJsonFeatureNormalizer
 {
+    /// <summary>
+    /// The feature property that carries the exact id to the map host, which reads the same name. The map engine turns
+    /// GeoJSON ids into numbers.
+    /// </summary>
+    internal const string ExactIdProperty = "honua:id";
+
     private static readonly HonuaFeatureReprojector DefaultReprojector = new();
     private readonly HonuaFeatureReprojector _reprojector;
 
@@ -105,22 +111,22 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         writer.WritePropertyName("properties");
-        if (featureRoot.TryGetProperty("properties", out var propertiesElement)
-            && propertiesElement.ValueKind == JsonValueKind.Object)
+        writer.WriteStartObject();
+        if ((featureRoot.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+            || (featureRoot.TryGetProperty("attributes", out properties) && properties.ValueKind == JsonValueKind.Object))
         {
-            propertiesElement.WriteTo(writer);
-        }
-        else if (featureRoot.TryGetProperty("attributes", out var attributesElement)
-            && attributesElement.ValueKind == JsonValueKind.Object)
-        {
-            attributesElement.WriteTo(writer);
-        }
-        else
-        {
-            writer.WriteStartObject();
-            writer.WriteEndObject();
+            foreach (var property in properties.EnumerateObject().Where(property => !property.NameEquals(ExactIdProperty)))
+            {
+                property.WriteTo(writer);
+            }
         }
 
+        if (idElement.ValueKind != JsonValueKind.Undefined)
+        {
+            writer.WriteString(ExactIdProperty, idElement.ToString());
+        }
+
+        writer.WriteEndObject();
         writer.WriteEndObject();
     }
 

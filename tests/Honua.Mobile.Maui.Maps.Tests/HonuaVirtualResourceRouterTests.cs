@@ -318,6 +318,41 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         Assert.Equal(47.6062, coords[1].GetDouble(), precision: 4);
     }
 
+    [Theory]
+    [InlineData("\"007\"", "007")]
+    [InlineData("\"0d4b7f8e-93c1-4a53-8f0e-2f4d9f8a7c11\"", "0d4b7f8e-93c1-4a53-8f0e-2f4d9f8a7c11")]
+    [InlineData("9007199254740993123", "9007199254740993123")]
+    public async Task Route3_OfflineStoreFeatures_CarryTheirExactId(string storedId, string exactId)
+    {
+        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_tempDir, "exact-ids.gpkg"),
+            AllowUnencryptedStore = true,
+        });
+        await syncStore.InitializeAsync();
+        await syncStore.UpsertFeatureAsync("landmarks", $$"""
+            {
+              "type": "Feature",
+              "id": {{storedId}},
+              "geometry": { "type": "Point", "coordinates": [-122.3, 47.6] },
+              "properties": { "OBJECTID": 7, "honua:id": "from the data", "name": "Center" }
+            }
+            """);
+        using var archives = new FileSystemOfflineArchiveStore();
+        using var router = new HonuaVirtualResourceRouter(new HonuaLocalResourceRegistry(archives, syncStore));
+
+        using var response = await router.HandleAsync(new HonuaVirtualRequest
+        {
+            Method = "GET",
+            Uri = new Uri("https://honua-local.invalid/offline/store/layers/landmarks/features.geojson"),
+        });
+
+        using var collection = await JsonDocument.ParseAsync(response.Content!);
+        var properties = collection.RootElement.GetProperty("features")[0].GetProperty("properties").EnumerateObject().ToList();
+        Assert.Equal(["OBJECTID", "name", "honua:id"], properties.Select(property => property.Name));
+        Assert.Equal(exactId, properties[2].Value.GetString());
+    }
+
     [Fact]
     public async Task Route4_OfflineMapAreaLayer_StreamsBlobFromDownloadedGeoPackage()
     {

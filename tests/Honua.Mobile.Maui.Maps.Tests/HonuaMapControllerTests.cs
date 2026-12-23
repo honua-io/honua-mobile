@@ -380,6 +380,27 @@ public sealed class HonuaMapControllerTests
         Assert.True(HonuaMapLayerDiff.Empty.IsEmpty);
     }
 
+    [Theory]
+    [InlineData("007")]
+    [InlineData("9007199254740993123")]
+    [InlineData("0d4b7f8e-93c1-4a53-8f0e-2f4d9f8a7c11")]
+    public async Task RenderFeaturesAsync_CarriesTheExactIdInAProperty(string id)
+    {
+        using var controller = new HonuaMapController();
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        await controller.RenderFeaturesAsync(CreateLayer("poi", zIndex: 1), new FeatureQueryResult
+        {
+            Features = [new FeatureRecord { Id = id, Attributes = new Dictionary<string, JsonElement> { ["honua:id"] = JsonSerializer.SerializeToElement("from the data") } }],
+        });
+
+        using var collection = JsonDocument.Parse(Assert.Single(renderer.FeatureLayerDataCalls).InlineGeoJson!);
+        var property = Assert.Single(collection.RootElement.GetProperty("features")[0].GetProperty("properties").EnumerateObject());
+        Assert.Equal("honua:id", property.Name);
+        Assert.Equal(id, property.Value.GetString());
+    }
+
     [Fact]
     public async Task RenderFeaturesAsync_NormalizesGeoServicesProjectedGeometryToRfc7946Wgs84()
     {

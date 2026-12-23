@@ -1,59 +1,11 @@
-import { expect, test } from "@playwright/test";
-import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
-import { once } from "node:events";
+import { coordinate, expect, origin, test } from "./map-page.mjs";
 
-const assets = new URL("../dist/", import.meta.url);
-const installedHost = process.env.HONUA_MAP_BROWSER_ASSET_DIR
-  ? pathToFileURL(resolve(process.env.HONUA_MAP_BROWSER_ASSET_DIR) + sep) : null;
 const archive = await readFile(new URL("../../../tests/fixtures/maps/world.pmtiles", import.meta.url));
-const origin = "https://honua-local.invalid";
-const coordinate = { latitude: 21.31, longitude: -157.86 };
-let host;
-let server;
 
-test.beforeAll(async () => {
-  server = createServer(async (request, response) => {
-    const pathname = new URL(request.url, "http://localhost").pathname;
-    if (installedHost && !pathname.startsWith("/map-host/")) {
-      response.writeHead(404).end();
-      return;
-    }
-    const root = installedHost ?? assets;
-    const file = new URL(installedHost ? pathname.slice("/map-host/".length) : "." + pathname, root);
-    if (!file.href.startsWith(root.href)) {
-      response.writeHead(404).end();
-      return;
-    }
-    try {
-      const data = await readFile(file);
-      const type = pathname.endsWith(".html") ? "text/html" : pathname.endsWith(".css") ? "text/css" : "text/javascript";
-      response.writeHead(200, { "Content-Type": type }).end(data);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  host = "http://127.0.0.1:" + server.address().port;
-});
-
-test.afterAll(() => new Promise(resolve => server.close(resolve)));
-
-test("bundled host renders offline tiles, exchanges v1 messages and reports WebGL loss", async ({ context, page }) => {
+test("bundled host renders offline tiles, exchanges v1 messages and reports WebGL loss", async ({ context, host, map, page }) => {
+  const { initialize, next, rpc, send, violations } = map;
   const ranges = [];
-  const violations = [];
-  await page.exposeFunction("recordCspViolation", directive => violations.push(directive));
-  await page.addInitScript(() => {
-    const channel = new EventTarget();
-    window.bridgeEvents = [];
-    channel.postMessage = message => window.bridgeEvents.push(message);
-    window.chrome ??= {};
-    window.chrome.webview = channel;
-    window.addEventListener("securitypolicyviolation", event => window.recordCspViolation(event.violatedDirective));
-  });
   await context.route(origin + "/offline/pmtiles/world", async route => {
     const request = route.request();
     const headers = {
@@ -77,21 +29,6 @@ test("bundled host renders offline tiles, exchanges v1 messages and reports WebG
     json: { type: "Feature", properties: { name: new URL(route.request().url()).searchParams.get("rev") },
       geometry: { type: "Point", coordinates: [coordinate.longitude, coordinate.latitude] } },
   }));
-  const send = message => page.evaluate(data => window.chrome.webview.dispatchEvent(new MessageEvent("message", { data })), { v: 1, ...message });
-  const next = async (type, requestId) => {
-    const handle = await page.waitForFunction(([type, id]) => window.bridgeEvents.find(event =>
-      event.v === 1 && event.type === type && (!id || event.requestId === id)), [type, requestId]);
-    return handle.jsonValue();
-  };
-  const rpc = async (type, payload) => {
-    const requestId = crypto.randomUUID();
-    await send({ type, requestId, ...payload });
-    const result = await next("rpcResponse", requestId);
-    expect(result.success).toBe(true);
-    return result;
-  };
-
-  await page.goto(host + "/map-host/map-host.html");
   const style = {
     version: 8,
     sources: {
@@ -104,8 +41,6 @@ test("bundled host renders offline tiles, exchanges v1 messages and reports WebG
       { id: "sites", type: "circle", source: "survey", paint: { "circle-radius": 12 } },
     ],
   };
-  const initialize = style => send({ type: "init", virtualResourceOrigin: origin, camera: { center: coordinate, zoom: 1, bearing: 0, pitch: 0 },
-    isInteractive: true, minZoom: 0, maxZoom: 22, styleJson: JSON.stringify(style) });
   await initialize(style);
   await next("ready");
   await expect(page.locator("canvas.maplibregl-canvas")).toBeVisible();
