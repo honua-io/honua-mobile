@@ -45,8 +45,8 @@ have been removed:
   `ApplyEditsAsync(FeatureEditRequest)` instead.
 - Unused `AddHonuaMobileFieldCollection` no-op stub and stale `examples/shared` XAML stub.
 - Earlier #421 removals: `AddHonuaRouting`, `AddHonuaNativeSceneAnchoring`,
-  `AddHonuaMapPluginHost`, `AddHonuaMapPlugin`, `HonuaMobileClient.Routing`,
-  and routing options (`RoutingServiceId`, `RoutingRouteLayerName`,
+  `AddHonuaMapPluginHost`, `AddHonuaMapPlugin`, the `Routing` property of
+  `HonuaMobileClient`, and routing options (`RoutingServiceId`, `RoutingRouteLayerName`,
   `RoutingServiceAreaLayerName`, `RoutingClosestFacilityLayerName`).
 
 Applications that need routing or other `Honua.Sdk.*` services can reference

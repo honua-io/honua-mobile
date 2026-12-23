@@ -120,7 +120,8 @@ int waiting = await store.CountPendingAsync(cancellationToken);
 ```
 
 Background sync does not run while `IConnectivityStateProvider` reports that the device is offline.
-Subscribe to `BackgroundSyncOrchestrator.SyncFailed` to see errors that stop a background run.
+Subscribe to `BackgroundSyncOrchestrator.SyncCompleted` to see the result of each run. Its `Error` is set when
+the run could not finish.
 
 ## The offline store does not open
 

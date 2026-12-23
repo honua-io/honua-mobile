@@ -85,6 +85,7 @@ public sealed partial class GuideDocsAccuracyTests
     [InlineData("```csharp\nawait client.RepairImaginaryDatabaseAsync();\n```", "RepairImaginaryDatabaseAsync()")]
     [InlineData("```csharp\nusing Honua.Imaginary;\n```", "Honua.Imaginary")]
     [InlineData("```xml\n<honua:HonuaImaginaryView />\n```", "HonuaImaginaryView")]
+    [InlineData("Subscribe to `BackgroundSyncOrchestrator.ImaginaryEvent`.", "BackgroundSyncOrchestrator.ImaginaryEvent")]
     public void MissingName_IsReported(string markdown, string expected)
         => Assert.Contains(expected, FindMissingNames(markdown));
 
@@ -131,6 +132,9 @@ public sealed partial class GuideDocsAccuracyTests
                 .Select(name => name + "()"));
         }
 
+        missing.UnionWith(InlineMember().Matches(markdown)
+            .Where(match => Api.Types.Contains(match.Groups["type"].Value) && !Api.Members.Contains(match.Groups["member"].Value))
+            .Select(match => $"{match.Groups["type"].Value}.{match.Groups["member"].Value}"));
         return missing;
     }
 
@@ -165,6 +169,9 @@ public sealed partial class GuideDocsAccuracyTests
 
     [GeneratedRegex(@"`(?<name>Honua(?:\.[A-Za-z0-9_]+)+)`")]
     private static partial Regex QualifiedHonuaName();
+
+    [GeneratedRegex(@"`(?<type>[A-Z]\w*)\.(?<member>[A-Z]\w*)(?![\w.])")]
+    private static partial Regex InlineMember();
 
     [GeneratedRegex(@"<honua:(?<name>\w+)")]
     private static partial Regex HonuaControl();
@@ -238,6 +245,11 @@ public sealed partial class GuideDocsAccuracyTests
                     .Where(method => (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Family)
                     .Select(method => metadata.GetString(method.Name)));
                 Members.UnionWith(type.GetProperties().Select(handle => metadata.GetString(metadata.GetPropertyDefinition(handle).Name)));
+                Members.UnionWith(type.GetEvents().Select(handle => metadata.GetString(metadata.GetEventDefinition(handle).Name)));
+                Members.UnionWith(type.GetFields()
+                    .Select(metadata.GetFieldDefinition)
+                    .Where(field => (field.Attributes & FieldAttributes.FieldAccessMask) is FieldAttributes.Public)
+                    .Select(field => metadata.GetString(field.Name)));
             }
         }
     }
