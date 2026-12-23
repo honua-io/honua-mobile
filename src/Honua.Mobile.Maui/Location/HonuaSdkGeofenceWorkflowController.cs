@@ -68,11 +68,11 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
                 "Minimum native radius must be finite and positive.");
         }
 
-        if (PositionCheckInterval <= TimeSpan.Zero)
+        if (PositionCheckInterval <= TimeSpan.Zero || PositionCheckInterval > TimeSpan.FromDays(1))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(PositionCheckInterval),
-                "Position check interval must be positive.");
+                "Position check interval must be positive and at most one day.");
         }
 
         BackgroundUpdates?.Validate();
@@ -456,6 +456,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         lock (_transitionGate)
         {
             _monitored?.PauseFollowing();
+            _monitored = null;
             if (_pendingEvents.Count > 0)
             {
                 _logger.LogWarning("Discarded {EventCount} undelivered geofence events during disposal.", _pendingEvents.Count);

@@ -586,6 +586,17 @@ public sealed class HonuaDeviceLocationTests
         }).AsTask());
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public async Task PositionCheckInterval_MustBeUsable(int days)
+    {
+        await using var workflow = new GeofenceWorkflow();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => workflow.Controller.StartAsync(
+            CreateLShapedSiteRequest() with { PositionCheckInterval = TimeSpan.FromDays(days) }).AsTask());
+    }
+
     [Fact]
     public async Task FenceWithoutArea_NeedsADistance()
     {
