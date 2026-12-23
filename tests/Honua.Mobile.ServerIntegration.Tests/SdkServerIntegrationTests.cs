@@ -11,6 +11,34 @@ namespace Honua.Mobile.ServerIntegration.Tests;
 public sealed class SdkServerIntegrationTests
 {
     [Fact]
+    public async Task QueryPagesAsync_StreamsTheWholeLayerOfTheScenarioServer()
+    {
+        await using var server = new EditScenarioServer();
+        for (var objectId = 1; objectId <= 2500; objectId++)
+        {
+            server.Seed(objectId, "streamed");
+        }
+
+        await server.StartAsync();
+        using var client = new HonuaMobileClient(new HonuaMobileClientOptions
+        {
+            BaseUri = server.RestUri,
+            GrpcEndpoint = server.GrpcUri,
+            PreferGrpcForFeatureQueries = true,
+            AllowRestFallbackOnGrpcFailure = false,
+            AllowInsecureTransportForDevelopment = true,
+        });
+
+        var objectIds = new HashSet<string?>();
+        await foreach (var page in client.QueryPagesAsync(new FeatureQueryRequest { Source = new FeatureSource { ServiceId = "scenario", LayerId = 1 } }))
+        {
+            objectIds.UnionWith(page.Features.Select(feature => feature.Id));
+        }
+
+        Assert.Equal(2500, objectIds.Count);
+    }
+
+    [Fact]
     public async Task HonuaMobileClient_RoundTripsImplementedRestServerSurface()
     {
         await using var server = await HonuaIntegrationServer.StartAsync();

@@ -162,6 +162,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             [.., "ApplyEdits"] => HandleGrpcEditAsync(context),
             [.., "DownloadReplicaPage"] => HandleReplicaDownloadAsync(context),
             [.., "QueryFeatures"] => HandleGrpcQueryAsync(context),
+            [.., "QueryFeaturesStream"] => WriteGrpcMessageAsync(context, CreateGrpcFeaturePage()),
             [.., "UploadAttachment"] => HandleGrpcAttachmentUploadAsync(context),
             [.., "DeleteAttachment"] => HandleGrpcAttachmentDeleteAsync(context),
             [.., "addAttachment"] => HandleRestAttachmentAsync(context, new { addAttachmentResult = AttachmentSaved }),
@@ -479,6 +480,13 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private static int? ParseCount(string? value)
         => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) ? count : null;
+
+    private FeaturePage CreateGrpcFeaturePage()
+    {
+        var page = new FeaturePage { ObjectIdFieldName = "objectid", IsLastPage = true };
+        page.Features.Add(Notes.Select(ToGrpcFeature));
+        return page;
+    }
 
     private static Feature ToGrpcFeature(KeyValuePair<long, string> row)
     {
