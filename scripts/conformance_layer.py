@@ -21,7 +21,7 @@ LAYER_ID = 72007
 READ_PAGE_SIZE = 1000
 REPLICA_PAGE_PATH = "/geospatial.v1.FeatureService/DownloadReplicaPage"
 QUERY_PATHS = ("/geospatial.v1.FeatureService/QueryFeatures", "/geospatial.v1.FeatureService/QueryFeaturesStream")
-REST_SERVICES_PATH = re.compile(r"(?:^|/)(?:rest/services|sharing/rest)(?:/|$)|/(?:FeatureServer|MapServer)(?:/|$)", re.I)
+REST_PATH = re.compile(r"(?:^|/)(?:rest/services|sharing/rest|ogc)(?:/|$)|/(?:FeatureServer|MapServer)(?:/|$)", re.I)
 
 
 def load_environment(path: str | None) -> dict[str, Any]:
@@ -114,13 +114,16 @@ class ConformanceLayer:
 
 
 def count_native_grpc_calls(log: list[dict[str, Any]], paths: tuple[str, ...]) -> int:
-    """Count the calls to the paths. Fail when the app used REST or gRPC-Web, or when a call did not succeed."""
+    """Count the calls to the paths. Fail when the app used REST or gRPC-Web, or when a call got no HTTP answer.
+
+    The log does not hold the gRPC status. A call that fails there shows in the result of the app.
+    """
     requests = [entry for entry in log if entry["event"] == "request"]
     calls = [entry for entry in requests if entry["path"] in paths]
     answers = {entry["sequence"]: entry for entry in log if entry["event"] == "response"}
-    over_rest = [entry["path"] for entry in requests if REST_SERVICES_PATH.search(entry["path"])]
+    over_rest = [entry["path"] for entry in requests if REST_PATH.search(entry["path"])]
     check(not over_rest, f"The app used REST: {over_rest}")
     for call in calls:
         check("te" in call["headerNames"], f"The app did not use native gRPC: {call}")
-        check(answers.get(call["sequence"], {}).get("status") == 200, f"The call has no successful answer: {call}")
+        check(answers.get(call["sequence"], {}).get("status") == 200, f"The call has no HTTP 200 answer: {call}")
     return len(calls)

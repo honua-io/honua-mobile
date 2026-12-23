@@ -15,24 +15,29 @@ export function arrangeAndroidCanvas(map: MapLibre) {
   let width = 0;
   let height = 0;
   let allocations = 0;
+  let isSettled = false;
   const refresh = () => {
     frame = 0;
-    if (!canvas.width || !canvas.height || gl.isContextLost() ||
-        (canvas.width === width && canvas.height === height)) return;
-    const newWidth = canvas.width;
-    canvas.width = newWidth === 1 ? 2 : 1;
+    if (!canvas.width || !canvas.height || gl.isContextLost()) return;
+    if (canvas.width !== width || canvas.height !== height) {
+      width = canvas.width;
+      height = canvas.height;
+      allocations = 0;
+      isSettled = false;
+    }
+    if (isSettled) return;
+    canvas.width = width === 1 ? 2 : 1;
     // Reading the drawing-buffer extent forces WebView to allocate the intermediate size.
     void gl.drawingBufferWidth;
-    canvas.width = newWidth;
+    canvas.width = width;
     allocations += 1;
-    if (!keepsDrawnPixels(gl) && allocations < MAX_ALLOCATIONS_PER_SIZE) {
+    const isUsable = keepsDrawnPixels(gl);
+    if (!isUsable && allocations < MAX_ALLOCATIONS_PER_SIZE) {
       schedule();
       return;
     }
-    if (allocations === MAX_ALLOCATIONS_PER_SIZE) console.error('The WebGL drawing buffer stays blank.');
-    allocations = 0;
-    width = newWidth;
-    height = canvas.height;
+    if (!isUsable) console.error('The WebGL drawing buffer stays blank.');
+    isSettled = true;
     map.triggerRepaint();
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(refresh); };

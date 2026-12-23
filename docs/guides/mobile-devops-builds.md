@@ -15,12 +15,12 @@ app build or simulator result does not satisfy that phone journey.
 
 The Android and iOS jobs of CI install the app in
 `tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj` on an
-emulator or a simulator. The app queries a layer of several pages and downloads
+emulator or a simulator. The app queries a layer of 2500 features and downloads
 it for offline use, both over native gRPC and with REST fallback turned off. It
 writes `honua-mobile-platform-smoke-result.json` in its data folder. The job
 fails when the app writes no result, or when a count differs from the server's.
 
-- Android uses the Honua Server and PostGIS images that the SDK conformance
+- Android needs several pages for the layer. It uses the Honua Server and PostGIS images that the SDK conformance
   action of `honua-io/honua-server` pins. The script compares every downloaded
   row with a separate read of the server, and reads the request log of the
   action's proxy to prove that the app used gRPC.

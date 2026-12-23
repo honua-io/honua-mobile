@@ -64,7 +64,7 @@ jobs:
 
             // Check 4: Breaking changes for SDK
             // The body of a dependency update quotes the release notes of other projects.
-            const quotesReleaseNotes = /^(chore|build)\(deps\): /.test(title);
+            const quotesReleaseNotes = /^(chore|build)\(deps(-dev)?\): /.test(title);
             const hasBreakingSection = body.includes('## Breaking Changes') || body.includes('BREAKING CHANGE');
             const likelyBreaking = title.toLowerCase().includes('breaking') ||
                                   (!quotesReleaseNotes && (

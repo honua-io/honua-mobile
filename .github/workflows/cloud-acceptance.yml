@@ -105,6 +105,9 @@ jobs:
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults
 
+      - name: Refuse a run that did not reach the deployment
+        run: python3 scripts/ci/check_test_skips.py ./TestResults --allow-none
+
       - name: Upload acceptance artifacts
         uses: actions/upload-artifact@v7
         if: always()

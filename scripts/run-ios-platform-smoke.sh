@@ -136,7 +136,7 @@ rm -f "${documents_dir}/${RESULT_FILE}"
 bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}" >/dev/null
 
 result_json=""
-deadline=$((SECONDS + 45))
+deadline=$((SECONDS + 120))
 while (( SECONDS < deadline )); do
   if [[ -f "${documents_dir}/${RESULT_FILE}" ]]; then
     result_json="$(cat "${documents_dir}/${RESULT_FILE}")"

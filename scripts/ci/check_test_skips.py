@@ -41,8 +41,10 @@ def problems(results: Path, allowed: list[dict[str, str]], today: date) -> list[
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, help="Directory with the TRX files of the run")
-    allowed = json.loads(ALLOWED_SKIPS.read_text(encoding="utf-8"))
-    found = problems(parser.parse_args().results, allowed, date.today())
+    parser.add_argument("--allow-none", action="store_true", help="Refuse the listed skips too")
+    arguments = parser.parse_args()
+    allowed = [] if arguments.allow_none else json.loads(ALLOWED_SKIPS.read_text(encoding="utf-8"))
+    found = problems(arguments.results, allowed, date.today())
     for problem in found:
         print(f"::error::{problem}")
     sys.exit(1 if found else 0)

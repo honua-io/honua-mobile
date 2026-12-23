@@ -305,13 +305,14 @@ class GateVerificationTests(unittest.TestCase):
     def test_count_native_grpc_calls_refuses_every_other_transport_and_every_failure(self) -> None:
         path = gate.REPLICA_PAGE_PATH
         self.assertEqual(2, gate.count_native_grpc_calls(request_log(path, path), (path,)))
-        with self.assertRaisesRegex(AssertionError, "REST"):
-            gate.count_native_grpc_calls(request_log(path, "/rest/services/s/FeatureServer/1/query"), (path,))
+        for rest_path in ("/rest/services/s/FeatureServer/1/query", "/ogc/features/collections/1/items"):
+            with self.subTest(path=rest_path), self.assertRaisesRegex(AssertionError, "REST"):
+                gate.count_native_grpc_calls(request_log(path, rest_path), (path,))
         with self.assertRaisesRegex(AssertionError, "native gRPC"):
             gate.count_native_grpc_calls(request_log(path, header_names=["content-type"]), (path,))
-        with self.assertRaisesRegex(AssertionError, "successful"):
+        with self.assertRaisesRegex(AssertionError, "no HTTP 200 answer"):
             gate.count_native_grpc_calls(request_log(path, status=502), (path,))
-        with self.assertRaisesRegex(AssertionError, "successful"):
+        with self.assertRaisesRegex(AssertionError, "no HTTP 200 answer"):
             gate.count_native_grpc_calls(request_log(path)[:1], (path,))
 
     def test_push_config_quotes_remote_sh_command(self) -> None:

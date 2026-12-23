@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from changed_scopes import changed_scopes
+from changed_scopes import changed_paths, changed_scopes
 from require_jobs import problems
 
 JOBS = {"changes": "always", "test": "core"}
@@ -34,6 +36,36 @@ class ChangedScopesTests(unittest.TestCase):
 
     def test_a_project_file_selects_packing(self) -> None:
         self.assertTrue(changed_scopes(["src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj"])["packaging"])
+
+    def test_shared_build_files_and_the_live_query_test_select_the_platform_jobs(self) -> None:
+        for path in ("build/Honua.Mobile.BuildMetadata.props", "tests/Honua.Mobile.Smoke.Tests/SmokeTests.cs"):
+            with self.subTest(path=path):
+                scopes = changed_scopes([path])
+                self.assertTrue(scopes["core"] and scopes["platform"])
+
+    def test_a_file_that_moves_out_of_the_sources_counts_at_its_old_path(self) -> None:
+        self.assertEqual({"docs/a.cs", "src/a.cs"}, self.paths_after_moving("src/a.cs", "docs/a.cs"))
+
+    def test_a_path_outside_ascii_keeps_its_name(self) -> None:
+        self.assertEqual({"src/\u00e9.cs", "src/b.cs"}, self.paths_after_moving("src/b.cs", "src/\u00e9.cs"))
+
+    def paths_after_moving(self, source: str, target: str) -> set[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+
+            def git(*arguments: str) -> None:
+                subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *arguments],
+                               cwd=repository, check=True, capture_output=True)
+
+            git("init")
+            (repository / source).parent.mkdir(parents=True)
+            (repository / source).write_text("class A;\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "first")
+            (repository / target).parent.mkdir(parents=True, exist_ok=True)
+            git("mv", source, target)
+            git("commit", "-m", "second")
+            return set(changed_paths("HEAD~1..HEAD", repository))
 
     def test_a_scheduled_run_selects_every_scope(self) -> None:
         self.assertTrue(all(changed_scopes([], run_everything=True).values()))
