@@ -3,6 +3,7 @@ using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Features;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
@@ -17,6 +18,7 @@ public enum OfflineSetup
 {
     SdkOverGrpc,
     SdkOverRest,
+    SdkOverOgc,
     NativeReplica,
 }
 
@@ -26,6 +28,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"honua-offline-edits-{Guid.NewGuid():N}.gpkg");
+    private readonly FeatureSource _source;
     private readonly ServiceProvider _services;
 
     public OfflineEditDevice(
@@ -33,7 +36,10 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         OfflineSetup setup,
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview)
     {
-        var overRest = setup == OfflineSetup.SdkOverRest;
+        var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
+        _source = setup == OfflineSetup.SdkOverOgc
+            ? new FeatureSource { CollectionId = "field" }
+            : new FeatureSource { ServiceId = "field", LayerId = 0 };
         var services = new ServiceCollection()
             .AddLogging(logging => logging.AddProvider(EngineLog))
             .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
@@ -41,13 +47,18 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             {
                 BaseUri = server.RestUri,
                 GrpcEndpoint = server.GrpcUri,
-                PreferGrpcForFeatureQueries = !overRest,
-                PreferGrpcForFeatureEdits = !overRest,
+                PreferGrpcForFeatureQueries = !overHttp,
+                PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
             });
         var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock };
         var syncOptions = new OfflineSyncEngineOptions { ConflictStrategy = conflictStrategy };
-        var manifest = CreateManifest(overRest ? FeatureProtocolIds.GeoServicesFeatureService : FeatureProtocolIds.Grpc);
+        var manifest = CreateManifest(setup switch
+        {
+            OfflineSetup.SdkOverRest => FeatureProtocolIds.GeoServicesFeatureService,
+            OfflineSetup.SdkOverOgc => FeatureProtocolIds.OgcFeatures,
+            _ => FeatureProtocolIds.Grpc,
+        });
         if (setup == OfflineSetup.NativeReplica)
         {
             services.AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, accountScope: "field-user", syncOptions);
@@ -69,25 +80,35 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public IGeoPackageSyncStore Store => _services.GetRequiredService<IGeoPackageSyncStore>();
 
+    public HonuaMobileSdkFeatureClient OnlineClient => _services.GetRequiredService<HonuaMobileSdkFeatureClient>();
+
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
-        => _services.GetRequiredService<IOfflineChangeJournal>().EnqueueAsync(new OfflineChangeJournalEntry
+        => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
+
+    public Task QueueAsync(OfflineChangeJournalEntry entry)
+        => _services.GetRequiredService<IOfflineChangeJournal>().EnqueueAsync(entry);
+
+    public OfflineChangeJournalEntry CreateEntry(string operationId, OfflineEditOperationKind kind)
+        => new()
         {
             OperationId = operationId,
             PackageId = PackageId,
             SourceId = SourceId,
-            Source = new FeatureSource { ServiceId = "field", LayerId = 0 },
-            OperationKind = OfflineEditOperationKind.Update,
-            Feature = new FeatureEditFeature
+            Source = _source,
+            OperationKind = kind,
+        };
+
+    public static FeatureEditFeature CreateFeature(long objectId, string note)
+        => new()
+        {
+            Id = objectId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ObjectId = objectId,
+            Attributes = new Dictionary<string, JsonElement>
             {
-                Id = objectId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ObjectId = objectId,
-                Attributes = new Dictionary<string, JsonElement>
-                {
-                    ["objectid"] = JsonSerializer.SerializeToElement(objectId),
-                    ["note"] = JsonSerializer.SerializeToElement(note),
-                },
+                ["objectid"] = JsonSerializer.SerializeToElement(objectId),
+                ["note"] = JsonSerializer.SerializeToElement(note),
             },
-        });
+        };
 
     public Task<SyncRunResult> SyncAsync() => _services.GetRequiredService<IOfflineSyncRunner>().SyncAsync();
 
@@ -111,7 +132,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         File.Delete(_databasePath);
     }
 
-    private static OfflinePackageManifest CreateManifest(string protocol)
+    private OfflinePackageManifest CreateManifest(string protocol)
         => new()
         {
             PackageId = PackageId,
@@ -126,7 +147,12 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                     {
                         Id = SourceId,
                         Protocol = protocol,
-                        Locator = new SourceLocator { ServiceId = "field", LayerId = 0 },
+                        Locator = new SourceLocator
+                        {
+                            ServiceId = _source.ServiceId,
+                            LayerId = _source.LayerId,
+                            CollectionId = _source.CollectionId,
+                        },
                     },
                 },
             ],

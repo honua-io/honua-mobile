@@ -33,11 +33,7 @@ internal static class OfflineEditFeatureKeys
                     AddKey(property.Value, keys);
                     break;
                 case "deleteobjectids" when property.Value.ValueKind == JsonValueKind.Array:
-                    foreach (var id in property.Value.EnumerateArray())
-                    {
-                        AddKey(id, keys);
-                    }
-
+                    AddKeys(property.Value, keys);
                     break;
                 case "deletescsv" when property.Value.ValueKind == JsonValueKind.String:
                     foreach (var id in property.Value.GetString()!.Split(',', StringSplitOptions.TrimEntries))
@@ -46,11 +42,30 @@ internal static class OfflineEditFeatureKeys
                     }
 
                     break;
+                case "edit":
+                    ReadEdit(property.Value, keys);
+                    break;
                 case "feature":
                     ReadFeatures(property.Value, keys);
                     break;
                 case "addsjson" or "updatesjson" when property.Value.ValueKind == JsonValueKind.String:
                     ReadJsonText(property.Value.GetString()!, features => ReadFeatures(features, keys));
+                    break;
+            }
+        }
+    }
+
+    private static void ReadEdit(JsonElement edit, HashSet<string> keys)
+    {
+        foreach (var property in edit.EnumerateObject())
+        {
+            switch (property.Name)
+            {
+                case "feature" or "patch":
+                    ReadFeatures(property.Value, keys);
+                    break;
+                case "deleteObjectIds":
+                    AddKeys(property.Value, keys);
                     break;
             }
         }
@@ -89,6 +104,14 @@ internal static class OfflineEditFeatureKeys
 
                     break;
             }
+        }
+    }
+
+    private static void AddKeys(JsonElement ids, HashSet<string> keys)
+    {
+        foreach (var id in ids.EnumerateArray())
+        {
+            AddKey(id, keys);
         }
     }
 

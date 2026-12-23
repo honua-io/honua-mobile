@@ -253,12 +253,11 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
 
     private OfflineEditOperation ToMobileOperation(OfflineChangeJournalEntry entry)
     {
-        var payload = ToPayload(entry);
         return new OfflineEditOperation
         {
             OperationId = entry.OperationId,
             LayerKey = GetPackageSourceKey(entry.PackageId, entry.SourceId),
-            TargetCollection = payload.CollectionId ?? payload.ServiceId ?? entry.SourceId,
+            TargetCollection = entry.Source.CollectionId ?? entry.Source.ServiceId ?? entry.SourceId,
             OperationType = entry.OperationKind switch
             {
                 OfflineEditOperationKind.Add => OfflineOperationType.Add,
@@ -267,7 +266,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                 OfflineEditOperationKind.Delete => OfflineOperationType.Delete,
                 _ => throw new InvalidOperationException($"Unsupported SDK offline operation kind '{entry.OperationKind}'."),
             },
-            PayloadJson = HonuaMobileOfflineJson.Serialize(payload),
+            PayloadJson = HonuaMobileOfflineJson.Serialize(ToPayload(entry)),
             CreatedAtUtc = entry.CreatedAtUtc,
             AttemptCount = entry.AttemptCount,
         };
@@ -286,9 +285,8 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             throw new InvalidOperationException("Native edit journals require a gRPC service and layer.");
         }
 
-        var patch = entry.OperationKind == OfflineEditOperationKind.Patch ? entry.Patch : null;
         if (entry.OperationKind == OfflineEditOperationKind.Patch &&
-            (!isOgc || patch is null || patch.Patch.ValueKind == JsonValueKind.Undefined ||
+            (!isOgc || entry.Patch is not { } patch || patch.Patch.ValueKind == JsonValueKind.Undefined ||
              (string.IsNullOrWhiteSpace(patch.Id) && !patch.ObjectId.HasValue)))
         {
             throw new InvalidOperationException("An offline merge patch requires an OGC collection, a feature identifier and a document.");
@@ -296,28 +294,23 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
 
         return new OfflineOperationPayload
         {
-            PackageId = entry.PackageId,
-            SourceId = entry.SourceId,
-            BaseSyncToken = entry.BaseSyncToken,
             Protocol = _nativeJournalProtocol ?? (isOgc ? "ogcfeatures" : "FeatureServer"),
-            ServiceId = entry.Source.ServiceId,
-            LayerId = entry.Source.LayerId,
-            CollectionId = entry.Source.CollectionId,
-            FeatureId = patch is null ? entry.Feature?.Id ?? entry.DeleteIds.FirstOrDefault() : patch.Id,
-            PatchObjectId = patch?.ObjectId,
-            Patch = patch?.Patch,
-            Feature = patch is not null || entry.Feature is null
-                ? null
-                : isOgc ? ToGeoJsonFeature(entry.Feature) : ToFeatureServerFeature(entry.Feature),
-            DeleteObjectIds = entry.DeleteObjectIds,
-            DeletesCsv = entry.DeleteObjectIds.Count == 0 ? null : string.Join(',', entry.DeleteObjectIds),
-            Metadata = entry.Metadata,
+            Edit = QueuedEditJson.Serialize(entry),
         };
     }
 
     private static OfflineChangeJournalEntry ToSdkEntry(string fallbackPackageId, OfflineEditOperation operation)
     {
         var payload = DeserializePayload(operation.PayloadJson);
+        return payload.Edit is { } edit
+            ? QueuedEditJson.Deserialize(edit) with { OperationId = operation.OperationId, AttemptCount = operation.AttemptCount }
+            : ToSdkEntry(fallbackPackageId, operation, payload);
+    }
+
+    /// <summary>Reads an edit that an app wrote as an <see cref="OfflineOperationPayload"/>.</summary>
+    private static OfflineChangeJournalEntry ToSdkEntry(
+        string fallbackPackageId, OfflineEditOperation operation, OfflineOperationPayload payload)
+    {
         var source = new FeatureSource
         {
             ServiceId = payload.ServiceId,
@@ -439,7 +432,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         var id = fallbackId;
         long? objectId = null;
 
-        if (feature.TryGetProperty("id", out var idElement))
+        if (feature.TryGetProperty("id", out var idElement) && idElement.ValueKind != JsonValueKind.Null)
         {
             id = idElement.ValueKind == JsonValueKind.String ? idElement.GetString() : idElement.GetRawText();
         }
@@ -589,38 +582,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         return false;
     }
 
-    private static JsonElement ToFeatureServerFeature(FeatureEditFeature feature)
-        => ToJsonElement(writer =>
-        {
-            writer.WriteStartObject();
-            writer.WritePropertyName("attributes");
-            WriteJsonObject(writer, feature.Attributes);
-            writer.WritePropertyName("geometry");
-            WriteJsonElementOrNull(writer, feature.Geometry);
-            writer.WriteEndObject();
-        });
-
-    private static JsonElement ToGeoJsonFeature(FeatureEditFeature feature)
-        => ToJsonElement(writer =>
-        {
-            writer.WriteStartObject();
-            writer.WriteString("type", "Feature");
-            if (feature.Id is null)
-            {
-                writer.WriteNull("id");
-            }
-            else
-            {
-                writer.WriteString("id", feature.Id);
-            }
-
-            writer.WritePropertyName("properties");
-            WriteJsonObject(writer, feature.Attributes);
-            writer.WritePropertyName("geometry");
-            WriteJsonElementOrNull(writer, feature.Geometry);
-            writer.WriteEndObject();
-        });
-
     private static string SerializeJson(Action<Utf8JsonWriter> writeJson)
     {
         using var stream = new MemoryStream();
@@ -638,13 +599,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         return document.RootElement.Clone();
     }
 
-    private static JsonElement ToJsonElement(Action<Utf8JsonWriter> writeJson)
-    {
-        var json = SerializeJson(writeJson);
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
-    }
-
     private static void WriteJsonObject(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement>? values)
     {
         writer.WriteStartObject();
@@ -658,17 +612,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         }
 
         writer.WriteEndObject();
-    }
-
-    private static void WriteJsonElementOrNull(Utf8JsonWriter writer, JsonElement? value)
-    {
-        if (value is { } element)
-        {
-            element.WriteTo(writer);
-            return;
-        }
-
-        writer.WriteNullValue();
     }
 
     private static string GetCheckpointKey(string packageId, string sourceId)

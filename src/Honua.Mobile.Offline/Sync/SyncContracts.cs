@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Honua.Mobile.Offline.GeoPackage;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -250,4 +251,11 @@ public sealed class OfflineOperationPayload
     /// SDK or application metadata associated with the queued edit.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
+    /// <summary>
+    /// The complete SDK journal entry. When it is present, the only other member in use is <see cref="Protocol"/>.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal JsonElement? Edit { get; init; }
 }
