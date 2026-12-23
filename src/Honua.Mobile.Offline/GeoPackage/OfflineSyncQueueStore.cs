@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     attempt_count INTEGER NOT NULL DEFAULT 0,
     retry_count INTEGER NOT NULL DEFAULT 0,
     next_attempt_at_utc TEXT,
+    feature_keys_json TEXT,
     last_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
 );
@@ -113,6 +114,8 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
             connection, "honua_sync_queue", "retry_count", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "next_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>
@@ -140,13 +143,14 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         await using var command = connection.CreateCommand();
         await RejectAcknowledgedOperationAsync(connection, operation.OperationId, ct).ConfigureAwait(false);
         command.CommandText = @"
-INSERT INTO honua_sync_queue (operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, claimed_at_utc, attempt_count, status)
-VALUES ($operation_id, $layer_key, $target_collection, $operation_type, $payload_json, $priority, $created_at_utc, NULL, $attempt_count, 'pending')
+INSERT INTO honua_sync_queue (operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, claimed_at_utc, attempt_count, status, feature_keys_json)
+VALUES ($operation_id, $layer_key, $target_collection, $operation_type, $payload_json, $priority, $created_at_utc, NULL, $attempt_count, 'pending', $feature_keys_json)
 ON CONFLICT(operation_id) DO UPDATE SET
   layer_key = excluded.layer_key,
   target_collection = excluded.target_collection,
   operation_type = excluded.operation_type,
   payload_json = excluded.payload_json,
+  feature_keys_json = excluded.feature_keys_json,
   priority = excluded.priority,
   created_at_utc = excluded.created_at_utc,
   claimed_at_utc = NULL,
@@ -175,6 +179,7 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
+        command.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(operation.PayloadJson)));
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
         {
@@ -502,6 +507,10 @@ ORDER BY priority ASC, created_at_utc ASC;
         }
     }
 
+    /// <summary>
+    /// Selects the operations to claim. Only the oldest unfinished edit of a feature qualifies, so a waiting or
+    /// claimed edit holds back every later edit of the same feature.
+    /// </summary>
     private static async Task<IReadOnlyList<string>> ReadPendingOperationIdsAsync(
         SqliteConnection connection,
         int maxCount,
@@ -511,40 +520,62 @@ ORDER BY priority ASC, created_at_utc ASC;
         CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT operation_id
-FROM honua_sync_queue
-WHERE ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
-  AND (
-    (
-        status IN ('pending', 'retry')
-        AND (next_attempt_at_utc IS NULL OR next_attempt_at_utc <= $now_utc)
-    )
-    OR (
-        status = 'in_progress'
-        AND (
-          claimed_at_utc IS NULL
-          OR claimed_at_utc <= $stale_claim_cutoff_utc
-        )
-    )
-  )
-ORDER BY priority ASC, created_at_utc ASC
-LIMIT $limit;
-";
-        command.Parameters.AddWithValue("$limit", maxCount);
-        command.Parameters.AddWithValue("$stale_claim_cutoff_utc", staleClaimCutoffUtc.ToString("O", CultureInfo.InvariantCulture));
+        command.CommandText = """
+            SELECT operation_id,
+                   layer_key,
+                   feature_keys_json,
+                   CASE WHEN feature_keys_json IS NULL THEN payload_json END,
+                   priority,
+                   created_at_utc,
+                   CASE WHEN status = 'in_progress'
+                       THEN claimed_at_utc IS NULL OR claimed_at_utc <= $stale_claim_cutoff_utc
+                       ELSE next_attempt_at_utc IS NULL OR next_attempt_at_utc <= $now_utc
+                   END
+            FROM honua_sync_queue
+            WHERE status IN ('pending', 'retry', 'in_progress')
+              AND ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
+            ORDER BY rowid;
+            """;
+        command.Parameters.AddWithValue("$stale_claim_cutoff_utc", ToDbTimestamp(staleClaimCutoffUtc));
         command.Parameters.AddWithValue("$now_utc", ToDbTimestamp(nowUtc));
         command.Parameters.AddWithValue("$layer_key_prefix", OfflineSqliteConnectionFactory.ToDbValue(layerKeyPrefix));
         command.Parameters.AddWithValue("$layer_key_prefix_like", layerKeyPrefix is null ? DBNull.Value : EscapeLikePattern(layerKeyPrefix) + "%");
 
-        var operationIds = new List<string>(capacity: maxCount);
+        var claimable = new List<(string OperationId, int Priority, string CreatedAtUtc)>();
+        var featuresWithEarlierEdit = new HashSet<(string LayerKey, string FeatureKey)>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            operationIds.Add(reader.GetString(0));
+            var layerKey = reader.GetString(1);
+            var isFirstForItsFeatures = true;
+            foreach (var featureKey in ReadFeatureKeys(reader))
+            {
+                isFirstForItsFeatures &= featuresWithEarlierEdit.Add((layerKey, featureKey.ToUpperInvariant()));
+            }
+
+            if (isFirstForItsFeatures && reader.GetBoolean(6))
+            {
+                claimable.Add((reader.GetString(0), reader.GetInt32(4), reader.GetString(5)));
+            }
         }
 
-        return operationIds;
+        return claimable
+            .OrderBy(operation => operation.Priority)
+            .ThenBy(operation => operation.CreatedAtUtc, StringComparer.Ordinal)
+            .Take(maxCount)
+            .Select(operation => operation.OperationId)
+            .ToArray();
+    }
+
+    private static IEnumerable<string> ReadFeatureKeys(SqliteDataReader reader)
+    {
+        if (reader.IsDBNull(2))
+        {
+            return OfflineEditFeatureKeys.Read(reader.GetString(3));
+        }
+
+        using var keys = JsonDocument.Parse(reader.GetString(2));
+        return keys.RootElement.EnumerateArray().Select(key => key.GetString()!).ToArray();
     }
 
     private static string EscapeLikePattern(string value)
@@ -583,10 +614,10 @@ LIMIT $limit;
         return string.Join(", ", parameterNames);
     }
 
-    private static string ToNonBlankIdsJson(IReadOnlyList<string> serverFeatureIds)
+    private static string ToNonBlankIdsJson(IEnumerable<string> featureIds)
     {
         var ids = new JsonArray();
-        foreach (var id in serverFeatureIds.Where(id => !string.IsNullOrWhiteSpace(id)))
+        foreach (var id in featureIds.Where(id => !string.IsNullOrWhiteSpace(id)))
         {
             ids.Add((JsonNode?)JsonValue.Create(id));
         }

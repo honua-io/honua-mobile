@@ -33,6 +33,67 @@ public sealed class OfflineEditDeliveryTests
             server.ReceivedEdits.OrderBy(edit => edit.ObjectId));
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task RetriedEdit_NeverOverwritesNewer(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("older", 7, "older");
+        await device.QueueUpdateAsync("newer", 7, "newer");
+        await device.QueueUpdateAsync("other-feature", 8, "other");
+        var dropped = false;
+        server.ReplyTo = edit =>
+        {
+            if (edit.Note != "older" || dropped)
+            {
+                return EditReply.Accept;
+            }
+
+            dropped = true;
+            return EditReply.DropConnection;
+        };
+
+        await RunCyclesUntilQueueIsEmptyAsync(device);
+
+        Assert.True(dropped);
+        Assert.Equal("newer", server.Notes[7]);
+        Assert.Equal("other", server.Notes[8]);
+        Assert.Equal(["older", "older", "newer"], server.ReceivedEdits.Where(edit => edit.ObjectId == 7).Select(edit => edit.Note));
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task EditWaitingForRetry_HoldsBackOnlyItsOwnFeature(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.Note == "older" ? EditReply.ServerError : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("older", 7, "older");
+        await device.QueueUpdateAsync("newer", 7, "newer");
+        await device.QueueUpdateAsync("other-first", 8, "first");
+        await device.QueueUpdateAsync("other-second", 8, "second");
+
+        await device.SyncAsync();
+
+        Assert.False(server.Notes.ContainsKey(7));
+        Assert.Equal("second", server.Notes[8]);
+        Assert.Equal(2, await device.Store.CountPendingAsync());
+
+        server.ReplyTo = _ => EditReply.Accept;
+        await RunCyclesUntilQueueIsEmptyAsync(device);
+
+        Assert.Equal("newer", server.Notes[7]);
+    }
+
     /// <summary>The gRPC channel waits a few real seconds before it dials a host that refused it, so this polls.</summary>
     private static async Task RunCyclesUntilQueueIsEmptyAsync(OfflineEditDevice device)
     {
