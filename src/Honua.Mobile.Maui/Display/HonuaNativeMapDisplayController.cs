@@ -1,6 +1,7 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Geometry;
 using NetTopologySuite.Geometries;
@@ -21,11 +22,10 @@ public sealed class HonuaNativeMapDisplayController
     /// </summary>
     private const int OgcPageSize = 1000;
 
-    /// <summary>Number of pages after which the feature clients refuse to read more of one query.</summary>
-    private const int ClientPageLimit = 100;
+    private const double FullCircleInDegrees = 360;
 
-    private const double HalfCircle = 180;
-    private const double FullCircle = 360;
+    /// <summary>Circumference of the sphere of Web Mercator, whose radius is 6,378,137 metres.</summary>
+    private const double FullCircleInWebMercator = 2 * Math.PI * 6_378_137;
 
     private static readonly HonuaCoordinateTransformer CoordinateTransformer = new();
 
@@ -79,7 +79,9 @@ public sealed class HonuaNativeMapDisplayController
     }
 
     /// <summary>
-    /// Reads the pages of a query until the answer is complete or <paramref name="maxFeatures"/> are loaded.
+    /// Reads the pages of a query until the answer is complete or <paramref name="maxFeatures"/> are loaded. Bounds in
+    /// degrees or Web Mercator that reach past the antimeridian are read as one query for each side of it. Bounds
+    /// without a CRS are longitude and latitude in degrees.
     /// </summary>
     /// <param name="client">Client that queries the layer.</param>
     /// <param name="query">Query from <see cref="CreateFeatureQuery"/>.</param>
@@ -87,7 +89,8 @@ public sealed class HonuaNativeMapDisplayController
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
     /// All loaded features in one result. <see cref="FeatureQueryResult.HasMoreResults"/> is <see langword="true"/>
-    /// when the server has more features for the query.
+    /// when the server has more features for the query. That includes a server that repeats a page and a client that
+    /// ends the pages with <see cref="HonuaIncompletePagesException"/>.
     /// </returns>
     public static async Task<FeatureQueryResult> LoadFeaturesAsync(
         IHonuaFeatureQueryClient client,
@@ -101,31 +104,54 @@ public sealed class HonuaNativeMapDisplayController
 
         var features = new List<FeatureRecord>();
         var result = new FeatureQueryResult();
-        var pageCount = 0;
-        try
+        var isPartial = false;
+        var queries = SplitAtAntimeridian(query);
+        foreach (var side in queries)
         {
-            await foreach (var page in client.QueryPagesAsync(query, ct).ConfigureAwait(false))
+            var idsOfOtherSide = features.Select(feature => feature.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var loadedIds = new HashSet<string>(StringComparer.Ordinal);
+            var hasMoreResults = false;
+            try
             {
-                pageCount++;
-                result = page;
-                var remaining = maxFeatures - features.Count;
-                features.AddRange(page.Features.Take(remaining));
-                if (page.Features.Count > remaining)
+                await foreach (var page in client.QueryPagesAsync(side, ct).ConfigureAwait(false))
                 {
-                    return Combine(hasMoreResults: true);
+                    if (page.Features.Count > 0 && page.Features.All(feature => feature.Id is { } id && loadedIds.Contains(id)))
+                    {
+                        hasMoreResults = true;
+                        break;
+                    }
+
+                    result = page;
+                    loadedIds.UnionWith(page.Features.Select(feature => feature.Id).OfType<string>());
+                    var found = page.Features.Where(feature => feature.Id is null || !idsOfOtherSide.Contains(feature.Id)).ToList();
+                    var remaining = maxFeatures - features.Count;
+                    features.AddRange(found.Take(remaining));
+                    if (found.Count > remaining)
+                    {
+                        return Combine(hasMoreResults: true);
+                    }
+
+                    // An OGC server may link to a next page that is empty. The client reads that page and does not return it.
+                    hasMoreResults = page.HasMoreResults && !IsOgcSource(query.Source);
                 }
             }
+            catch (HonuaIncompletePagesException)
+            {
+                hasMoreResults = true;
+            }
+
+            isPartial |= hasMoreResults;
         }
-        catch (InvalidOperationException) when (pageCount >= ClientPageLimit)
+
+        return Combine(isPartial);
+
+        FeatureQueryResult Combine(bool hasMoreResults) => result with
         {
-            return Combine(hasMoreResults: true);
-        }
-
-        // An OGC server may link to a next page that is empty. The client reads that page and does not return it.
-        return Combine(result.HasMoreResults && !IsOgcSource(query.Source));
-
-        FeatureQueryResult Combine(bool hasMoreResults)
-            => result with { Features = features, NumberReturned = features.Count, HasMoreResults = hasMoreResults };
+            Features = features,
+            NumberReturned = features.Count,
+            NumberMatched = queries.Count == 1 ? result.NumberMatched : null,
+            HasMoreResults = hasMoreResults,
+        };
     }
 
     /// <summary>
@@ -163,27 +189,74 @@ public sealed class HonuaNativeMapDisplayController
     private static bool IsOgcSource(FeatureSource source) => !string.IsNullOrWhiteSpace(source.CollectionId);
 
     private static FeatureBoundingBox ToCrs84(FeatureBoundingBox extent)
+        => WrapAroundWorld(ToLongitudeLatitude(extent) with { Crs = HonuaNativeMapProjection.Crs84 }, FullCircleInDegrees);
+
+    /// <summary>
+    /// OGC API Features defines a box that crosses the antimeridian. The other protocols do not, and a server that takes
+    /// the box as it is misses the features on the far side.
+    /// </summary>
+    private static IReadOnlyList<FeatureQueryRequest> SplitAtAntimeridian(FeatureQueryRequest query)
     {
-        var geographic = ToLongitudeLatitude(extent) with { Crs = HonuaNativeMapProjection.Crs84 };
-        return geographic.MaxX - geographic.MinX >= FullCircle
-            ? geographic with { MinX = -HalfCircle, MaxX = HalfCircle }
-            : geographic with { MinX = WrapLongitude(geographic.MinX), MaxX = WrapLongitude(geographic.MaxX) };
+        if (IsOgcSource(query.Source) || query.Bbox is not { } bounds || FindFullCircle(bounds.Crs) is not { } fullCircle)
+        {
+            return [query];
+        }
+
+        var wrapped = WrapAroundWorld(bounds, fullCircle);
+        return wrapped.MinX <= wrapped.MaxX
+            ? [query with { Bbox = wrapped }]
+            :
+            [
+                query with { Bbox = wrapped with { MaxX = fullCircle / 2 } },
+                query with { Bbox = wrapped with { MinX = -fullCircle / 2 } },
+            ];
     }
 
-    /// <summary>A map that crosses the antimeridian reports longitudes past 180 degrees, which servers refuse.</summary>
-    private static double WrapLongitude(double longitude)
-        => longitude is >= -HalfCircle and <= HalfCircle
-            ? longitude
-            : longitude - (FullCircle * Math.Floor((longitude + HalfCircle) / FullCircle));
+    /// <summary>Length of the equator in the units of a CRS, or <see langword="null"/> when it does not cover the world.</summary>
+    private static double? FindFullCircle(string? crs)
+    {
+        if (IsLongitudeLatitude(crs))
+        {
+            return FullCircleInDegrees;
+        }
+
+        return HonuaSpatialReference.TryParse(crs, out var reference)
+            ? reference.Code switch
+            {
+                >= 4001 and <= 4999 => FullCircleInDegrees,
+                3857 or 102100 or 900913 => FullCircleInWebMercator,
+                _ => null,
+            }
+            : null;
+    }
+
+    /// <summary>
+    /// A map that crosses the antimeridian reports bounds past the edge of the world. The result is inside the world,
+    /// and its west edge is greater than its east edge when it crosses the antimeridian.
+    /// </summary>
+    private static FeatureBoundingBox WrapAroundWorld(FeatureBoundingBox bounds, double fullCircle)
+    {
+        var halfCircle = fullCircle / 2;
+        return bounds.MaxX - bounds.MinX >= fullCircle
+            ? bounds with { MinX = -halfCircle, MaxX = halfCircle }
+            : bounds with { MinX = Wrap(bounds.MinX), MaxX = Wrap(bounds.MaxX) };
+
+        double Wrap(double x) => x >= -halfCircle && x <= halfCircle
+            ? x
+            : x - (fullCircle * Math.Floor((x + halfCircle) / fullCircle));
+    }
+
+    private static bool IsLongitudeLatitude(string? crs)
+        => string.IsNullOrWhiteSpace(crs) || crs.Trim().EndsWith("CRS84", StringComparison.OrdinalIgnoreCase);
 
     private static FeatureBoundingBox ToLongitudeLatitude(FeatureBoundingBox extent)
     {
-        if (string.IsNullOrWhiteSpace(extent.Crs) || extent.Crs.Trim().EndsWith("CRS84", StringComparison.OrdinalIgnoreCase))
+        if (IsLongitudeLatitude(extent.Crs))
         {
             return extent;
         }
 
-        var crs = HonuaSpatialReference.Parse(extent.Crs);
+        var crs = HonuaSpatialReference.Parse(extent.Crs!);
         if (HonuaFeatureReprojector.AreEquivalent(crs, HonuaSpatialReference.Wgs84))
         {
             return extent;

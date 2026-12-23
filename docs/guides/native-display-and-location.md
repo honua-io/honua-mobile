@@ -22,6 +22,10 @@ native map renderer:
   reads all pages of a layer up to `MaxFeaturesPerLayer` (10,000 by default).
   The adapter gets one result; `HasMoreResults` is `true` when the layer is not
   complete.
+  A view in degrees or Web Mercator that crosses the antimeridian is read on
+  both sides of it. A custom `IHonuaFeatureQueryClient` that cannot read
+  further pages throws `HonuaIncompletePagesException` after the last good page;
+  the controller keeps the loaded features. Any other exception fails the layer.
 - `IHonuaNativeMapAdapter` is the platform renderer boundary for Mapsui,
   platform maps, or a custom native view.
 

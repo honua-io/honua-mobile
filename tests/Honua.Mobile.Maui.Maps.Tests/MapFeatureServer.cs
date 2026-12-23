@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text.Json;
 using Geospatial.V1;
 using Google.Protobuf;
 using Honua.Mobile.Maui.Annotations;
@@ -29,6 +30,15 @@ internal sealed record MapFeatureServerOptions
 
     /// <summary>OGC API Features answers link to a next page, which is empty after the last feature.</summary>
     public bool AlwaysLinksToNextPage { get; init; }
+
+    /// <summary>Answers every page with the first features on the REST transports.</summary>
+    public bool IgnoresOffset { get; init; }
+
+    /// <summary>
+    /// Positions of the features, when they are not near each other. Queries then return only the features in their box,
+    /// and gRPC and GeoServices REST take the box as it is.
+    /// </summary>
+    public IReadOnlyList<HonuaMapCoordinate>? Positions { get; init; }
 }
 
 /// <summary>
@@ -100,7 +110,8 @@ internal sealed class MapFeatureServer : IAsyncDisposable
     private async Task AnswerGeoServicesAsync(HttpContext context)
     {
         var query = context.Request.Query.ToDictionary(pair => pair.Key, pair => pair.Value.ToString());
-        var (features, hasMore) = ReadPage(ReadInt(query, "resultOffset"), ReadInt(query, "resultRecordCount"));
+        var found = FindInGeoServicesBox(query);
+        var (features, hasMore) = ReadPage(found, _options.IgnoresOffset ? 0 : ReadInt(query, "resultOffset"), ReadInt(query, "resultRecordCount"));
         var epsg = _options.AnswersOnlyIn ?? ReadInt(query, "outSR") ?? Wgs84;
         await context.Response.WriteAsJsonAsync(new
         {
@@ -109,7 +120,7 @@ internal sealed class MapFeatureServer : IAsyncDisposable
             exceededTransferLimit = hasMore,
             features = features.Select(number =>
             {
-                var position = Project(PositionOf(number), epsg);
+                var position = Project(FindPosition(number), epsg);
                 return new { attributes = new { objectid = number }, geometry = new { x = position.X, y = position.Y } };
             }),
         });
@@ -125,7 +136,7 @@ internal sealed class MapFeatureServer : IAsyncDisposable
         }
 
         var offset = ReadInt(query, "offset") ?? 0;
-        var (features, hasMore) = ReadPage(offset, ReadInt(query, "limit") ?? 10);
+        var (features, hasMore) = ReadPage(FindInOgcBox(bbox), _options.IgnoresOffset ? 0 : offset, ReadInt(query, "limit") ?? 10);
         var crs = _options.AnswersOnlyIn is { } epsg
             ? $"{EpsgCrsPrefix}{epsg}"
             : query.GetValueOrDefault("crs", Crs84);
@@ -144,7 +155,7 @@ internal sealed class MapFeatureServer : IAsyncDisposable
             {
                 type = "Feature",
                 id = number,
-                geometry = new { type = "Point", coordinates = ToOgcCoordinates(PositionOf(number), crs) },
+                geometry = new { type = "Point", coordinates = ToOgcCoordinates(FindPosition(number), crs) },
                 properties = new { objectid = number },
             }),
         });
@@ -171,11 +182,12 @@ internal sealed class MapFeatureServer : IAsyncDisposable
             return;
         }
 
+        var found = FindInGrpcBox(request);
         var limit = request.ResultRecordCountLong > 0 ? (int)request.ResultRecordCountLong : (int?)null;
         var epsg = _options.AnswersOnlyIn ?? (request.OutSr is { Wkid: > 0 } outSr ? outSr.Wkid : Wgs84);
         if (context.Request.Path.Value!.EndsWith("/QueryFeatures", StringComparison.Ordinal))
         {
-            var (features, hasMore) = ReadPage(0, limit);
+            var (features, hasMore) = ReadPage(found, 0, limit);
             var response = new QueryFeaturesResponse
             {
                 ObjectIdFieldName = "objectid",
@@ -187,10 +199,10 @@ internal sealed class MapFeatureServer : IAsyncDisposable
         }
         else
         {
-            var total = Math.Min(limit ?? int.MaxValue, _options.FeatureCount);
+            var total = Math.Min(limit ?? int.MaxValue, found.Length);
             for (var offset = 0; offset == 0 || offset < total; offset += _options.PageCap)
             {
-                var (features, _) = ReadPage(offset, total - offset);
+                var (features, _) = ReadPage(found, offset, total - offset);
                 var page = new FeaturePage
                 {
                     ObjectIdFieldName = "objectid",
@@ -205,12 +217,47 @@ internal sealed class MapFeatureServer : IAsyncDisposable
         context.Response.AppendTrailer("grpc-status", "0");
     }
 
-    private (int[] FeatureNumbers, bool HasMore) ReadPage(int? offset, int? limit)
+    private (int[] FeatureNumbers, bool HasMore) ReadPage(int[] found, int? offset, int? limit)
     {
-        var first = offset ?? 0;
-        var count = Math.Clamp(_options.FeatureCount - first, 0, Math.Min(limit ?? _options.PageCap, _options.PageCap));
-        return ([.. Enumerable.Range(first + 1, count)], first + count < _options.FeatureCount);
+        var page = found.Skip(offset ?? 0).Take(Math.Min(limit ?? _options.PageCap, _options.PageCap)).ToArray();
+        return (page, (offset ?? 0) + page.Length < found.Length);
     }
+
+    private HonuaMapCoordinate FindPosition(int featureNumber)
+        => _options.Positions is { } positions ? positions[featureNumber - 1] : PositionOf(featureNumber);
+
+    private int[] FindInBox(Func<HonuaMapCoordinate, bool> isInBox)
+        => _options.Positions is { } positions
+            ? [.. Enumerable.Range(1, positions.Count).Where(number => isInBox(positions[number - 1]))]
+            : [.. Enumerable.Range(1, _options.FeatureCount)];
+
+    private int[] FindInGrpcBox(QueryFeaturesRequest request) => FindInBox(position =>
+    {
+        var filter = request.SpatialFilter;
+        var corners = filter.Geometry.Polygon.Rings[0].Coords;
+        var point = Project(position, filter.SpatialReference?.Wkid ?? Wgs84);
+        return point.X >= corners.Min(corner => corner.X) && point.X <= corners.Max(corner => corner.X)
+            && point.Y >= corners.Min(corner => corner.Y) && point.Y <= corners.Max(corner => corner.Y);
+    });
+
+    private int[] FindInGeoServicesBox(IReadOnlyDictionary<string, string> query) => FindInBox(position =>
+    {
+        using var box = JsonDocument.Parse(query["geometry"]);
+        var point = Project(position, ReadInt(query, "inSR") ?? Wgs84);
+        return point.X >= Read("xmin") && point.X <= Read("xmax") && point.Y >= Read("ymin") && point.Y <= Read("ymax");
+
+        double Read(string edge) => box.RootElement.GetProperty(edge).GetDouble();
+    });
+
+    /// <summary>A west edge that is greater than the east edge means a box across the antimeridian.</summary>
+    private int[] FindInOgcBox(string? bbox) => FindInBox(position =>
+    {
+        var edges = bbox!.Split(',').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+        var isInLatitudes = position.Latitude >= edges[1] && position.Latitude <= edges[3];
+        var isEastOfWest = position.Longitude >= edges[0];
+        var isWestOfEast = position.Longitude <= edges[2];
+        return isInLatitudes && (edges[0] <= edges[2] ? isEastOfWest && isWestOfEast : isEastOfWest || isWestOfEast);
+    });
 
     private static bool IsBoxInRange(string bbox, string crs)
     {
@@ -239,9 +286,9 @@ internal sealed class MapFeatureServer : IAsyncDisposable
             : Transformer.Transform(coordinate, HonuaSpatialReference.Wgs84, HonuaSpatialReference.FromWkid(epsg));
     }
 
-    private static Feature ToGrpcFeature(int number, int epsg)
+    private Feature ToGrpcFeature(int number, int epsg)
     {
-        var position = Project(PositionOf(number), epsg);
+        var position = Project(FindPosition(number), epsg);
         var feature = new Feature
         {
             Id = number,

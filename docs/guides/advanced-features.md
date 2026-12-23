@@ -15,7 +15,7 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 
 ## Reactive Map Layers and Renderer Hints
 
-Feature layers need two registrations. `AddHonuaMobileSdk` adds the clients that read, edit and attach to features. `UseHonuaMaps` adds the map view and a transient `HonuaMapController`, which the page that asks for it disposes:
+Feature layers need two registrations. `AddHonuaMobileSdk` adds the clients that read, edit and attach to features. `UseHonuaMaps` adds the map view, which owns its controller. A page that wants its own controller takes a `Func<HonuaMapController>`, calls it and disposes the result:
 
 ```csharp
 using Honua.Mobile.Maui;
@@ -87,7 +87,7 @@ public static async Task ConfigureInspectionSceneAsync(
 
 When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapController` computes minimal `HonuaMapLayerDiff` and `HonuaAnnotationDiff` updates and refreshes visible feature layers on debounced `CameraIdle` events.
 
-A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view. A layer whose server returns very small pages stops after about 100 pages and is partial too:
+A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view. A layer is also partial when its server ignores the paging offset, or returns pages so small that loading stops after about 100 of them:
 
 ```csharp
 using Honua.Mobile.Maui.Controls;

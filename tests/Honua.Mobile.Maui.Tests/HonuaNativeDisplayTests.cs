@@ -84,18 +84,42 @@ public sealed class HonuaNativeDisplayTests
     }
 
     [Fact]
+    public async Task RefreshAsync_DrawsAFeatureOnBothSidesOfTheAntimeridianOnce()
+    {
+        var adapter = new RecordingNativeMapAdapter();
+        var featureClient = new RecordingFeatureQueryClient { PageSizes = [2, 1] };
+        var controller = new HonuaNativeMapDisplayController(adapter, featureClient) { MaxFeaturesPerLayer = 3 };
+        var view = CreateView();
+        view = view with { Extent = view.Extent with { MinX = 170, MaxX = 190 } };
+
+        await controller.RefreshAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] }, view);
+
+        Assert.Equal([(170, 180), (-180, -170)], featureClient.Requests.Select(request => (request.Bbox!.MinX, request.Bbox.MaxX)));
+        var rendered = Assert.Single(adapter.FeatureRenders).Features;
+        Assert.Equal(["1", "2", "3"], rendered.Features.Select(feature => feature.Id));
+        Assert.False(rendered.HasMoreResults);
+    }
+
+    [Theory]
+    [InlineData("EPSG:32604", 400_000, 900_000)]
+    [InlineData("EPSG:4326", -158, -157)]
+    [InlineData(null, -158, -157)]
+    public async Task RefreshAsync_AsksOnceForAViewInsideTheWorldAndForALocalCoordinateSystem(string? crs, double west, double east)
+    {
+        var featureClient = new RecordingFeatureQueryClient();
+        var controller = new HonuaNativeMapDisplayController(new RecordingNativeMapAdapter(), featureClient);
+        var view = CreateView();
+        view = view with { Extent = view.Extent with { MinX = west, MaxX = east, Crs = crs } };
+
+        await controller.RefreshAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] }, view);
+
+        Assert.Equal(view.Extent, Assert.Single(featureClient.Requests).Bbox);
+    }
+
+    [Fact]
     public void CreateFeatureQuery_LeavesTheViewToSourcesThatAreNotOgc()
     {
-        var layer = new HonuaNativeMapLayer
-        {
-            Id = "parks",
-            Source = new SourceDescriptor
-            {
-                Id = "parks",
-                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
-                Locator = new SourceLocator { ServiceId = "parks", LayerId = 0 },
-            },
-        };
+        var layer = CreateFeatureServerLayer();
         var view = CreateView();
 
         var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view);
@@ -217,6 +241,18 @@ public sealed class HonuaNativeDisplayTests
             Id = id,
             Protocol = FeatureProtocolIds.OgcFeatures,
             Locator = new SourceLocator { CollectionId = id },
+        };
+
+    private static HonuaNativeMapLayer CreateFeatureServerLayer()
+        => new()
+        {
+            Id = "parks",
+            Source = new SourceDescriptor
+            {
+                Id = "parks",
+                Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+                Locator = new SourceLocator { ServiceId = "parks", LayerId = 0 },
+            },
         };
 
     private static HonuaNativeMapViewState CreateView()

@@ -47,6 +47,9 @@ public sealed partial class HonuaMobileClient
     /// <param name="request">SDK feature query request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>An async sequence of provider-neutral feature query pages.</returns>
+    /// <exception cref="HonuaIncompletePagesException">
+    /// A REST server has more features than the pages before this exception, and paging cannot reach them.
+    /// </exception>
     public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
         FeatureQueryRequest request,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -199,12 +202,6 @@ public sealed partial class HonuaMobileClient
                 : null,
             token => QueryFeatureServerSdkRestPagesAsync(request, token),
             ct);
-
-    private IAsyncEnumerable<FeatureQueryResult> QueryFeatureServerSdkRestPagesAsync(FeatureQueryRequest request, CancellationToken ct)
-    {
-        EnsureFeatureQueryRestAllowed();
-        return _featureServerClient.QueryPagesAsync(request, ct);
-    }
 
     private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(
         FeatureEditRequest request, string? idempotencyKey, CancellationToken ct)

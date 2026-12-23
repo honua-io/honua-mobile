@@ -291,7 +291,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
     private HttpClient CreateSdkHttpClient(HttpCompletionOption completionOption)
     {
-        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, KeepStatedCrs, SendAsync, completionOption, _requestTimeout))
+        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, KeepRestAnswer, SendAsync, completionOption, _requestTimeout))
         {
             BaseAddress = _baseUri,
             Timeout = Timeout.InfiniteTimeSpan,

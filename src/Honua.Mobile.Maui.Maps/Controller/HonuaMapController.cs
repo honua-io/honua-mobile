@@ -725,7 +725,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         var sourceCrs = !string.IsNullOrWhiteSpace(features.Extent?.Crs)
             ? features.Extent.Crs
             : featuresCrs ?? layer.Projection.SourceCrs;
-        await PublishLayerAsync(layer, features, sourceCrs, ct).ConfigureAwait(false);
+        RaiseLayerLoaded(await PublishLayerAsync(layer, features, sourceCrs, ct).ConfigureAwait(false));
     }
 
     /// <inheritdoc />
@@ -935,6 +935,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         HonuaNativeMapViewState viewState,
         CancellationToken ct)
     {
+        HonuaMapLayerLoad? load = null;
         await _queryConcurrencyGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -948,7 +949,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
             var sourceCrs = !string.IsNullOrWhiteSpace(result.Extent?.Crs)
                 ? result.Extent.Crs
                 : query.OutputCrs;
-            await PublishLayerAsync(layer, result, sourceCrs, ct, viewportQuery: true).ConfigureAwait(false);
+            load = await PublishLayerAsync(layer, result, sourceCrs, ct, viewportQuery: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -975,9 +976,21 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 }
             }
         }
+
+        // Outside the handling of failed queries, because an exception of the app's own handler is not one.
+        RaiseLayerLoaded(load);
     }
 
-    private async Task PublishLayerAsync(
+    private void RaiseLayerLoaded(HonuaMapLayerLoad? load)
+    {
+        if (load is not null)
+        {
+            LayerLoaded?.Invoke(this, load);
+        }
+    }
+
+    /// <returns>What the layer shows now, or <see langword="null"/> when a newer scene or view replaced the query.</returns>
+    private async Task<HonuaMapLayerLoad?> PublishLayerAsync(
         HonuaNativeMapLayer layer,
         FeatureQueryResult result,
         string? sourceCrs,
@@ -995,7 +1008,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 || (_hasScene && (!_layerStates.TryGetValue(layer.Id, out var current)
                     || !current.HasSameFeatureQuery(snapshot))))
             {
-                return;
+                return null;
             }
 
             Uri? virtualUri = null;
@@ -1016,7 +1029,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         }
 
         await dispatch.ConfigureAwait(false);
-        LayerLoaded?.Invoke(this, load);
+        return load;
     }
 
     private void InvalidateFeatureDataLocked(string layerId)

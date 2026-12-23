@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Honua.Mobile.Maui.Annotations;
 using Honua.Mobile.Maui.Controls;
@@ -142,6 +143,127 @@ public sealed class MapLayerTests
     }
 
     [Theory]
+    [InlineData(GeoServicesRest)]
+    [InlineData(OgcApiFeatures)]
+    public async Task LayerOfAServerThatIgnoresTheOffset_DrawsTheLoadedPageAndIsPartial(string transport)
+    {
+        await using var server = await MapFeatureServer.StartAsync(
+            new MapFeatureServerOptions { FeatureCount = 1500, IgnoresOffset = true });
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateLayer(transport));
+        await map.MoveCameraAsync();
+
+        Assert.Empty(map.Errors);
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 1000, IsPartial: true), Assert.Single(map.Loads));
+        Assert.Equal(1000, (await map.ReadDrawnFeaturesAsync()).Count);
+    }
+
+    [Theory]
+    [InlineData(GeoServicesRest, 2)]
+    [InlineData(OgcApiFeatures, 2)]
+    [InlineData(GeoServicesRest, 100)]
+    [InlineData(OgcApiFeatures, 101)]
+    public async Task SignInThatFailsOnALaterPage_IsReportedAsAFailedQuery(string transport, int failingRequest)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 1500, PageCap = 10 });
+        var requestCount = 0;
+        await using var map = await MapUnderTest.ShowAsync(server, transport, accessTokenProvider: _ =>
+            Interlocked.Increment(ref requestCount) == failingRequest
+                ? throw new InvalidOperationException("sign in again")
+                : ValueTask.FromResult<string?>("token"));
+
+        await map.AddLayerAsync(CreateLayer(transport));
+        await map.MoveCameraAsync();
+
+        var error = Assert.Single(map.Errors);
+        AssertQueryFailed(error);
+        Assert.Contains("sign in again", error.Message, StringComparison.Ordinal);
+        Assert.Empty(map.Loads);
+        Assert.Empty(map.Renderer.FeatureLayerDataCalls);
+    }
+
+    [Theory]
+    [InlineData(Grpc, 170, 200, "1,2,3,6")]
+    [InlineData(Grpc, -190, -160, "1,2,3,6")]
+    [InlineData(Grpc, 190, 200, "2")]
+    [InlineData(Grpc, 0, 359, "1,2,3,4,5,6")]
+    [InlineData(Grpc, -300, 100, "1,2,3,4,5,6")]
+    [InlineData(GeoServicesRest, 170, 200, "1,2,3,6")]
+    [InlineData(OgcApiFeatures, 170, 200, "1,2,3,6")]
+    public async Task ViewPastTheAntimeridian_LoadsBothSides(string transport, double west, double east, string expectedIds)
+    {
+        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateLayer(transport));
+        await map.MoveCameraAsync(CreateEquatorialBounds(west, east));
+
+        var expected = expectedIds.Split(',');
+        Assert.Empty(map.Errors);
+        Assert.Equal(expected, (await map.ReadDrawnFeaturesAsync()).Select(feature => feature.Id).Order());
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", expected.Length, IsPartial: false), Assert.Single(map.Loads));
+    }
+
+    [Fact]
+    public async Task ViewInMetresPastTheAntimeridian_LoadsBothSides()
+    {
+        const double metresPerDegree = 20_037_508.342789244 / 180;
+        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var map = await MapUnderTest.ShowAsync(server, Grpc);
+        var view = new HonuaNativeMapViewState
+        {
+            Extent = new FeatureBoundingBox
+            {
+                MinX = 170 * metresPerDegree,
+                MinY = -1_000_000,
+                MaxX = 200 * metresPerDegree,
+                MaxY = 1_000_000,
+                Crs = HonuaNativeMapProjection.WebMercator,
+            },
+            DisplayCrs = HonuaNativeMapProjection.WebMercator,
+        };
+
+        await map.DisplayAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] }, view);
+
+        Assert.Equal(["1", "2", "3", "6"], (await map.ReadDrawnFeaturesAsync()).Select(feature => feature.Id).Order());
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public async Task ViewPastTheAntimeridian_KeepsOneLimitForBothSides(int limit, bool isPartial)
+    {
+        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var map = await MapUnderTest.ShowAsync(server, Grpc, maxFeaturesPerLayer: limit);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync(CreateEquatorialBounds(170, 200));
+
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", limit, isPartial), Assert.Single(map.Loads));
+    }
+
+    [Fact]
+    public async Task ExceptionOfALayerLoadedHandler_IsNotAFailedQuery()
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var services = MapUnderTest.CreateServices(server, GeoServicesRest, new FakeRendererFactory());
+        using var controller = services.GetRequiredService<Func<HonuaMapController>>()();
+        var queryErrors = new List<HonuaMapErrorEventArgs>();
+        controller.QueryErrorOccurred += (_, error) => queryErrors.Add(error);
+        controller.LayerLoaded += (_, _) => throw new FormatException("defect in the app");
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] });
+
+        var thrown = await Record.ExceptionAsync(() => controller.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds));
+
+        Assert.Empty(queryErrors);
+        Assert.IsType<FormatException>(thrown);
+        Assert.NotNull(controller.GetLayerLoad("hydrants"));
+    }
+
+    [Theory]
     [InlineData(3857)]
     [InlineData(4326)]
     public async Task OgcLayer_DrawsInTheCoordinateSystemThatTheServerStates(int epsg)
@@ -269,7 +391,7 @@ public sealed class MapLayerTests
     public async Task LayerWithoutQueryClient_ThrowsAndNamesTheMissingCall()
     {
         using var services = new ServiceCollection().AddHonuaMapsServices().BuildServiceProvider();
-        using var controller = services.GetRequiredService<HonuaMapController>();
+        using var controller = services.GetRequiredService<Func<HonuaMapController>>()();
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] }));
@@ -283,8 +405,9 @@ public sealed class MapLayerTests
     {
         await using var server = await MapFeatureServer.StartAsync();
         await using var services = MapUnderTest.CreateServices(server, GeoServicesRest, new FakeRendererFactory());
-        using var controller = services.GetRequiredService<HonuaMapController>();
-        using var other = services.GetRequiredService<HonuaMapController>();
+        var createController = services.GetRequiredService<Func<HonuaMapController>>();
+        using var controller = createController();
+        using var other = createController();
 
         await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] });
         await controller.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
@@ -292,6 +415,35 @@ public sealed class MapLayerTests
         Assert.NotSame(controller, other);
         Assert.Equal(1, server.QueryCount);
     }
+
+    [Fact]
+    public async Task DisposedController_IsNotKeptByTheContainer()
+    {
+        await using var services = new ServiceCollection().AddHonuaMapsServices().BuildServiceProvider();
+
+        var controller = CreateAndDisposeController(services);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(controller.IsAlive);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference CreateAndDisposeController(IServiceProvider services)
+        {
+            using var controller = services.GetRequiredService<Func<HonuaMapController>>()();
+            return new WeakReference(controller);
+        }
+    }
+
+    /// <summary>Features 3 and 6 are on the antimeridian, which has two longitudes.</summary>
+    private static MapFeatureServerOptions AroundTheAntimeridian { get; } = new()
+    {
+        Positions = [new(0, 175), new(0, -165), new(0, 180), new(0, 10), new(0, -100), new(0, -180)],
+    };
+
+    private static FeatureBoundingBox CreateEquatorialBounds(double west, double east)
+        => new() { MinX = west, MinY = -10, MaxX = east, MaxY = 10, Crs = HonuaNativeMapProjection.Wgs84 };
 
     private static void AssertQueryFailed(HonuaMapErrorEventArgs error)
     {
@@ -374,7 +526,8 @@ public sealed class MapLayerTests
             MapFeatureServer server,
             string transport,
             FakeRendererFactory rendererFactory,
-            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer)
+            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer,
+            Func<CancellationToken, ValueTask<string?>>? accessTokenProvider = null)
             => new ServiceCollection()
                 .AddHonuaMobileSdk(new HonuaMobileClientOptions
                 {
@@ -382,6 +535,7 @@ public sealed class MapLayerTests
                     GrpcEndpoint = server.GrpcUri,
                     PreferGrpcForFeatureQueries = transport == Grpc,
                     AllowInsecureTransportForDevelopment = true,
+                    AccessTokenProvider = accessTokenProvider,
                 })
                 .AddHonuaMapsServices(new HonuaMapsOptions { MaxFeaturesPerLayer = maxFeaturesPerLayer }.UseRendererFactory(rendererFactory))
                 .BuildServiceProvider();
@@ -389,10 +543,11 @@ public sealed class MapLayerTests
         public static async Task<MapUnderTest> ShowAsync(
             MapFeatureServer server,
             string transport,
-            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer)
+            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer,
+            Func<CancellationToken, ValueTask<string?>>? accessTokenProvider = null)
         {
             var rendererFactory = new FakeRendererFactory();
-            var map = new MapUnderTest(CreateServices(server, transport, rendererFactory, maxFeaturesPerLayer), rendererFactory);
+            var map = new MapUnderTest(CreateServices(server, transport, rendererFactory, maxFeaturesPerLayer, accessTokenProvider), rendererFactory);
             await WaitUntilAsync(() => map.Renderer.UserLocationCalls.Count > 0);
             return map;
         }
