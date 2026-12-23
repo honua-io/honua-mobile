@@ -413,7 +413,8 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         }
     }
 
-    internal static async Task EnsureColumnExistsAsync(
+    /// <returns><see langword="true"/> when the column was missing and is now added.</returns>
+    internal static async Task<bool> EnsureColumnExistsAsync(
         SqliteConnection connection,
         string tableName,
         string columnName,
@@ -431,13 +432,14 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         {
             if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
             {
-                return;
+                return false;
             }
         }
 
         await using var alterCommand = connection.CreateCommand();
         alterCommand.CommandText = $"ALTER TABLE \"{tableName}\" ADD COLUMN \"{columnName}\" {columnDefinition};";
         await alterCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return true;
     }
 
     internal static void ValidateSqlIdentifier(string identifier, string parameterName)
@@ -455,6 +457,9 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         => value.HasValue
             ? value.Value.ToString("O", CultureInfo.InvariantCulture)
             : DBNull.Value;
+
+    internal static object ToDbValue(long? value)
+        => value.HasValue ? value.Value : DBNull.Value;
 
     internal static object ToDbValue(double? value)
         => value.HasValue ? value.Value : DBNull.Value;

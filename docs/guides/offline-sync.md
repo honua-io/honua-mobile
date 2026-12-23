@@ -571,26 +571,40 @@ a crash window between saving and queuing.
 
 The caller supplies a stable operation ID, the cache feature's object ID, and the
 upload payload appropriate for the target collection. These payloads can differ
-when the server assigns the final object ID. This method does not upload or
-reconcile server IDs. Custom stores that do not implement atomic writes throw
+when the server assigns the final object ID. For an add, give the cached feature a
+local object ID, for example a negative number, and see
+[Edit a feature before its add is uploaded](#edit-a-feature-before-its-add-is-uploaded).
+Custom stores that do not implement atomic writes throw
 `NotSupportedException` rather than silently using two transactions.
 
+
+### Edit a feature before its add is uploaded
+
+A feature that was added offline has a local object ID until the server assigns one.
+Use the same local ID, which cannot be zero, for the cached feature, the queued add and
+every later edit of that feature. Later edits wait until the add is uploaded.
+
+When the server confirms the add, one transaction records the acknowledgement, gives the
+cached feature the ID from the server and puts that ID in the later queued edits. The
+feature therefore appears once after the next download, and all its edits reach it. Read
+the feature from the cache again after a sync before you queue another edit of it.
+
+This works when the server returns a numeric ID. A layer with text IDs keeps the local
+cached feature, and the app removes it with `DeleteFeatureAsync`. An add that was written
+with `UpsertFeatureAndEnqueueAsync` is matched to its cached feature even when the upload
+payload has no ID.
 
 ### Recover the server identity after an upload
 
 The mobile `OfflineSyncEngine` commits `OfflineUploadAcknowledgement` and removes
-its queued operation in one transaction. Operations synced through the
-`Honua.Sdk.Offline` journal adapter (`GeoPackageSdkOfflineStoreAdapter`) are
-removed without an acknowledgement, so `GetUploadAcknowledgementAsync` returns
-`null` for them. Read `GetUploadAcknowledgementAsync(operationId)`
+its queued operation in one transaction. Read `GetUploadAcknowledgementAsync(operationId)`
 after a restart to recover server IDs before updating an app record's sync state.
 A failed acknowledgement write keeps the queued operation available for retry.
 Acknowledgements survive repeated sync and initialization; operation IDs cannot
 be reused after acknowledgement. Use a new operation ID for each later edit.
 
 FeatureServer edit-result IDs and OGC create/update IDs are retained when the
-server supplies them. An empty ID list means no identifier was supplied; it does
-not establish a local-to-server identity mapping. Server-wins conflict resolution
+server supplies them. An empty ID list means no identifier was supplied. Server-wins conflict resolution
 discards the local edit without recording an upload acknowledgement. Applications
 still own their record mapping, attachment completion and history. Retained results
 currently have no automatic expiry. Blank server IDs are ignored. If an operation
@@ -606,26 +620,26 @@ working: the default implementation calls `MarkSucceededAsync` and does not
 retain server IDs. Forward `MarkUploadedAsync` and `GetUploadAcknowledgementAsync`
 to retain them.
 
-### Geo gRPC replay for queued adds
+### Send each edit once
 
-For the mobile GeoPackage queue and mobile uploader, deployments with durable
-Geo gRPC edit receipts can set
-`GeoPackageSyncStoreOptions.QueueFeatureServerAddsForGeoGrpc` and
-`HonuaMobileClientOptions.SupportsDurableGrpcEditReceipts` to `true`.
-This requires a Honua Server deployment that honors Geo gRPC edit idempotency
-keys, persists receipts for at least 24 hours, and keeps replay on the same
-endpoint, database, tenant, and authenticated actor. Use an RPC timeout of five
-minutes or less and keep client and server clocks synchronized.
+An answer can get lost after the server has saved an edit. Every queued edit therefore has a
+key that is made from its operation ID, and a retry sends the same key.
 
-Eligible new ordinary FeatureServer adds then persist a `geogrpc` protocol marker when
-enqueued. Supply scalar JSON attributes and geometry in the layer coordinate
-system with the `spatialReference` member omitted. Adds carrying an explicit
-geometry spatial reference continue over HTTP. Previously queued
-FeatureServer edits use their original HTTP transport. Updates, deletes, and
-the SDK-owned offline journal keep their existing transport behavior.
+| Transport | Repeat of an edit whose answer was lost |
+| --- | --- |
+| GeoServices REST, gRPC | The server recognises the key and answers with the result of the first attempt. |
+| OGC API Features update, patch or delete | The key is sent. The server ignores it, but repeating the edit gives the same result. |
+| OGC API Features add | The server would save a second feature, so the client does not repeat it. The next sync marks the edit `failed` with the message of `HonuaIdempotencyNotSupportedException`. |
 
-The queue records its first possible dispatch time before network I/O. An add
-captured while offline can wait for connectivity before this window starts.
-If confirmation is lost, retries use the original key over Geo gRPC for up to
-23 hours from that timestamp. After the window or when confirmation cannot be
-recovered, check the server for the edit before manually requeuing.
+After such a failure, ask the user to check whether the feature is on the server. If it is
+missing, `IGeoPackageSyncStore.MarkPendingAsync(operationId)` sends the add again. Adds that
+never left the device, or that the server refused, are not affected.
+
+To use keys with online edits, pass `idempotencyKey` to the edit, item and attachment methods
+of `HonuaMobileClient`. `HonuaMobileSdkFeatureClient` has `ApplyIdempotentEditsAsync` for edits
+and the same parameter on its attachment methods. The same rules apply. A new GeoServices
+REST attachment with a key is refused as well, because the server ignores the key for it. An
+upload over gRPC accepts one.
+
+A store that decorates `IGeoPackageSyncStore` must forward `TryBeginUnrepeatableSendAsync` and
+`EndUnrepeatableSendAsync`, or adds to OGC API Features collections fail.

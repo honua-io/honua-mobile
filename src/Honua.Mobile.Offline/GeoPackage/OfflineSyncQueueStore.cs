@@ -14,6 +14,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// </summary>
 public sealed class OfflineSyncQueueStore : IDisposable, IAsyncDisposable
 {
+    private const long UnassignedObjectId = 0;
     internal const string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_queue (
     operation_id TEXT PRIMARY KEY,
@@ -29,6 +30,8 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     retry_count INTEGER NOT NULL DEFAULT 0,
     next_attempt_at_utc TEXT,
     feature_keys_json TEXT,
+    added_object_id INTEGER,
+    unconfirmed_send_at_utc TEXT,
     last_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
 );
@@ -116,6 +119,79 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
             connection, "honua_sync_queue", "next_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "unconfirmed_send_at_utc", "TEXT", ct).ConfigureAwait(false);
+        if (!await HasAddedObjectIdsAsync(connection, ct).ConfigureAwait(false))
+        {
+            await AddAddedObjectIdsAsync(connection, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> HasAddedObjectIdsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('honua_sync_queue') WHERE name = 'added_object_id');";
+        return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
+    }
+
+    /// <summary>Adds the column and identifies the features of the edits that are already queued.</summary>
+    private static async Task AddAddedObjectIdsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            if (await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+                connection, "honua_sync_queue", "added_object_id", "INTEGER", ct).ConfigureAwait(false))
+            {
+                await IdentifyQueuedFeaturesAsync(connection, ct).ConfigureAwait(false);
+            }
+
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task IdentifyQueuedFeaturesAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        var queued = new List<(string OperationId, bool IsAdd, string PayloadJson)>();
+        await using (var read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT operation_id, operation_type = 'add', payload_json FROM honua_sync_queue;";
+            await using var reader = await read.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                queued.Add((reader.GetString(0), reader.GetBoolean(1), reader.GetString(2)));
+            }
+        }
+
+        foreach (var (operationId, isAdd, payloadJson) in queued)
+        {
+            await using var update = connection.CreateCommand();
+            update.CommandText = """
+                UPDATE honua_sync_queue SET feature_keys_json = $feature_keys_json, added_object_id = $added_object_id
+                WHERE operation_id = $operation_id;
+                """;
+            update.Parameters.AddWithValue("$operation_id", operationId);
+            AddFeatureParameters(update, payloadJson, isAdd ? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null);
+            await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>An added feature is also known by the object ID of its cached row, which its payload may not have.</summary>
+    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, long? addedObjectId)
+    {
+        IEnumerable<string> featureKeys = OfflineEditFeatureKeys.Read(payloadJson);
+        if (addedObjectId is { } objectId)
+        {
+            featureKeys = featureKeys.Append(objectId.ToString(CultureInfo.InvariantCulture)).Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+
+        command.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(featureKeys));
+        command.Parameters.AddWithValue("$added_object_id", OfflineSqliteConnectionFactory.ToDbValue(addedObjectId));
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>
@@ -128,7 +204,7 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
-            await EnqueueCoreAsync(connection, operation, ct).ConfigureAwait(false);
+            await EnqueueCoreAsync(connection, operation, cachedObjectId: null, ct).ConfigureAwait(false);
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
         }
         catch
@@ -138,19 +214,25 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         }
     }
 
-    internal async Task EnqueueCoreAsync(SqliteConnection connection, OfflineEditOperation operation, CancellationToken ct)
+    /// <param name="connection">Connection with an open transaction.</param>
+    /// <param name="operation">The edit to queue.</param>
+    /// <param name="cachedObjectId">Object identifier of the cached row that shows the edit, when one is written with it.</param>
+    /// <param name="ct">Cancellation token.</param>
+    internal async Task EnqueueCoreAsync(
+        SqliteConnection connection, OfflineEditOperation operation, long? cachedObjectId, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         await RejectAcknowledgedOperationAsync(connection, operation.OperationId, ct).ConfigureAwait(false);
         command.CommandText = @"
-INSERT INTO honua_sync_queue (operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, claimed_at_utc, attempt_count, status, feature_keys_json)
-VALUES ($operation_id, $layer_key, $target_collection, $operation_type, $payload_json, $priority, $created_at_utc, NULL, $attempt_count, 'pending', $feature_keys_json)
+INSERT INTO honua_sync_queue (operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, claimed_at_utc, attempt_count, status, feature_keys_json, added_object_id)
+VALUES ($operation_id, $layer_key, $target_collection, $operation_type, $payload_json, $priority, $created_at_utc, NULL, $attempt_count, 'pending', $feature_keys_json, $added_object_id)
 ON CONFLICT(operation_id) DO UPDATE SET
   layer_key = excluded.layer_key,
   target_collection = excluded.target_collection,
   operation_type = excluded.operation_type,
   payload_json = excluded.payload_json,
   feature_keys_json = excluded.feature_keys_json,
+  added_object_id = excluded.added_object_id,
   priority = excluded.priority,
   created_at_utc = excluded.created_at_utc,
   claimed_at_utc = NULL,
@@ -179,7 +261,14 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
-        command.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(operation.PayloadJson)));
+        AddFeatureParameters(
+            command,
+            operation.PayloadJson,
+            operation.OperationType == OfflineOperationType.Add
+                ? cachedObjectId is { } objectId and not UnassignedObjectId
+                    ? objectId
+                    : OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
+                : null);
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
         {
@@ -226,17 +315,36 @@ AND NOT EXISTS (
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Records server feature IDs for an uploaded operation and removes it from the queue atomically.</summary>
+    /// <summary>
+    /// Records server feature IDs for an uploaded operation and removes it from the queue atomically. Later queued
+    /// edits of a feature that was added offline get the object ID that the server assigned.
+    /// </summary>
     public async Task MarkUploadedAsync(string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct = default)
+    {
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            await MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Records an upload inside the caller's transaction.</summary>
+    /// <returns>The object ID that the server gave to a feature added offline, or null when no local ID changes.</returns>
+    internal static async Task<AssignedObjectId?> MarkUploadedCoreAsync(
+        SqliteConnection connection, string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
         ArgumentNullException.ThrowIfNull(serverFeatureIds);
 
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-        using var transaction = connection.BeginTransaction(deferred: false);
         await using var insert = connection.CreateCommand();
-        insert.Transaction = transaction;
         insert.CommandText = @"
 INSERT INTO honua_upload_acknowledgements
     (operation_id, layer_key, target_collection, server_feature_ids_json, uploaded_at_utc)
@@ -247,14 +355,100 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
         insert.Parameters.AddWithValue("$ids", ToNonBlankIdsJson(serverFeatureIds));
         insert.Parameters.AddWithValue("$uploaded_at", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         var inserted = await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        if (inserted == 0 && !await AcknowledgementExistsAsync(transaction, operationId, ct).ConfigureAwait(false))
+        if (inserted == 0 && !await AcknowledgementExistsAsync(connection, operationId, ct).ConfigureAwait(false))
         {
             throw new InvalidOperationException(
                 $"Operation '{operationId}' is no longer queued and has no acknowledgement; its server feature identifiers were not recorded.");
         }
 
-        await DeleteQueuedOperationAsync(transaction, operationId, ct).ConfigureAwait(false);
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        var assigned = await AssignObjectIdToLaterEditsAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
+        await DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
+        return assigned;
+    }
+
+    private static async Task<AssignedObjectId?> AssignObjectIdToLaterEditsAsync(
+        SqliteConnection connection, string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct)
+    {
+        if (serverFeatureIds.Count != 1 ||
+            !long.TryParse(serverFeatureIds[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var serverObjectId))
+        {
+            return null;
+        }
+
+        string layerKey;
+        long localObjectId;
+        await using (var readAdd = connection.CreateCommand())
+        {
+            readAdd.CommandText = """
+                SELECT layer_key, added_object_id FROM honua_sync_queue
+                WHERE operation_id = $operation_id AND added_object_id IS NOT NULL AND added_object_id <> $server_object_id;
+                """;
+            readAdd.Parameters.AddWithValue("$operation_id", operationId);
+            readAdd.Parameters.AddWithValue("$server_object_id", serverObjectId);
+            await using var reader = await readAdd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            layerKey = reader.GetString(0);
+            localObjectId = reader.GetInt64(1);
+        }
+
+        var laterEdits = await ReadLaterEditsAsync(connection, operationId, localObjectId, ct).ConfigureAwait(false);
+        foreach (var (laterOperationId, payloadJson) in laterEdits)
+        {
+            var assignedPayload = OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, localObjectId, serverObjectId);
+            await using var update = connection.CreateCommand();
+            update.CommandText = """
+                UPDATE honua_sync_queue SET payload_json = $payload_json, feature_keys_json = $feature_keys_json
+                WHERE operation_id = $operation_id;
+                """;
+            update.Parameters.AddWithValue("$operation_id", laterOperationId);
+            update.Parameters.AddWithValue("$payload_json", assignedPayload);
+            update.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(assignedPayload)));
+            await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        return new AssignedObjectId(layerKey, localObjectId, serverObjectId, HasLaterEdits: laterEdits.Count > 0);
+    }
+
+    /// <summary>
+    /// Reads the edits queued after an add that change the added feature. A later add with the same local
+    /// object ID starts another feature, so the edits from there on do not belong to this one.
+    /// </summary>
+    private static async Task<IReadOnlyList<(string OperationId, string PayloadJson)>> ReadLaterEditsAsync(
+        SqliteConnection connection, string addOperationId, long localObjectId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            WITH added AS (
+                SELECT rowid AS position, layer_key FROM honua_sync_queue WHERE operation_id = $operation_id
+            ), next_add AS (
+                SELECT MIN(queue.rowid) AS position
+                FROM honua_sync_queue queue, added
+                WHERE queue.layer_key = added.layer_key
+                  AND queue.rowid > added.position
+                  AND queue.added_object_id = $local_object_id
+            )
+            SELECT later.operation_id, later.payload_json
+            FROM honua_sync_queue later, added, next_add
+            WHERE later.layer_key = added.layer_key
+              AND later.rowid > added.position
+              AND (next_add.position IS NULL OR later.rowid < next_add.position)
+              AND EXISTS (SELECT 1 FROM json_each(later.feature_keys_json) WHERE value = $local_key);
+            """;
+        command.Parameters.AddWithValue("$operation_id", addOperationId);
+        command.Parameters.AddWithValue("$local_object_id", localObjectId);
+        command.Parameters.AddWithValue("$local_key", localObjectId.ToString(CultureInfo.InvariantCulture));
+        var edits = new List<(string OperationId, string PayloadJson)>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            edits.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return edits;
     }
 
     /// <summary>Reads a persisted upload acknowledgement, or null if none exists.</summary>
@@ -296,7 +490,8 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     }
 
     /// <summary>
-    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait and attempt count.
+    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait, attempt count and the record
+    /// of an unconfirmed send.
     /// </summary>
     public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
         => UpdateOperationAsync(
@@ -307,9 +502,26 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             retry_count = 0,
             next_attempt_at_utc = NULL,
             claimed_at_utc = NULL,
+            unconfirmed_send_at_utc = NULL,
             last_error = NULL
             """,
             ct);
+
+    /// <summary>
+    /// Records that an edit is about to go to a server that cannot recognise a repeat of it.
+    /// </summary>
+    /// <returns><see langword="false"/> when an earlier send of the edit has no known outcome, so it must not be sent again.</returns>
+    public async Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => await UpdateOperationAsync(
+            operationId,
+            "unconfirmed_send_at_utc = $sent_at_utc",
+            ct,
+            condition: "unconfirmed_send_at_utc IS NULL",
+            ("$sent_at_utc", ToDbTimestamp(Now))).ConfigureAwait(false) > 0;
+
+    /// <summary>Clears the record of a send after the server is known not to have saved the edit.</summary>
+    public Task EndUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => UpdateOperationAsync(operationId, "unconfirmed_send_at_utc = NULL", ct);
 
     /// <summary>
     /// Returns a claimed operation to the queue without recording an outcome. The operation keeps its counts
@@ -407,22 +619,30 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     private static string ToDbTimestamp(DateTimeOffset value)
         => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
-    private async Task UpdateOperationAsync(
+    private Task<int> UpdateOperationAsync(
         string operationId,
         string assignments,
         CancellationToken ct,
         params (string Name, object Value)[] parameters)
+        => UpdateOperationAsync(operationId, assignments, ct, condition: "TRUE", parameters);
+
+    private async Task<int> UpdateOperationAsync(
+        string operationId,
+        string assignments,
+        CancellationToken ct,
+        string condition,
+        params (string Name, object Value)[] parameters)
     {
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         await using var command = lease.Connection.CreateCommand();
-        command.CommandText = $"UPDATE honua_sync_queue SET {assignments} WHERE operation_id = $operation_id;";
+        command.CommandText = $"UPDATE honua_sync_queue SET {assignments} WHERE operation_id = $operation_id AND {condition};";
         command.Parameters.AddWithValue("$operation_id", operationId);
         foreach (var (name, value) in parameters)
         {
             command.Parameters.AddWithValue(name, value);
         }
 
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<OfflineEditOperation>> GetPendingCoreAsync(
@@ -632,19 +852,17 @@ WHERE operation_id IN ({idParameters});
         return ids.ToJsonString();
     }
 
-    private static async Task<bool> AcknowledgementExistsAsync(SqliteTransaction transaction, string operationId, CancellationToken ct)
+    private static async Task<bool> AcknowledgementExistsAsync(SqliteConnection connection, string operationId, CancellationToken ct)
     {
-        await using var command = transaction.Connection!.CreateCommand();
-        command.Transaction = transaction;
+        await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;";
         command.Parameters.AddWithValue("$operation_id", operationId);
         return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
     }
 
-    private static async Task DeleteQueuedOperationAsync(SqliteTransaction transaction, string operationId, CancellationToken ct)
+    private static async Task DeleteQueuedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
     {
-        await using var command = transaction.Connection!.CreateCommand();
-        command.Transaction = transaction;
+        await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";
         command.Parameters.AddWithValue("$operation_id", operationId);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -664,3 +882,6 @@ SELECT CASE WHEN EXISTS (
         }
     }
 }
+
+/// <summary>The object identifier that the server gave to a feature that was added offline.</summary>
+internal sealed record AssignedObjectId(string LayerKey, long LocalObjectId, long ServerObjectId, bool HasLaterEdits);

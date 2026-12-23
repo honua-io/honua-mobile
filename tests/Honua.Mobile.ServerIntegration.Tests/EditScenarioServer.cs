@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Geospatial.V1;
 using Google.Protobuf;
@@ -10,7 +11,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -18,22 +21,38 @@ internal enum EditReply
 {
     Accept,
     DropConnection,
+    DropReplyAfterSave,
     BadRequest,
     Unauthorized,
     Forbidden,
     Conflict,
+    FirstAttemptStillRunning,
     ServerError,
+    Unavailable,
 }
 
 internal sealed record ReceivedEdit(long ObjectId, string Note);
 
+/// <summary>The exact bytes of an edit request that arrived.</summary>
+internal sealed record ReceivedWrite(string Method, string Path, string Body, string? IdempotencyKey);
+
 /// <summary>
-/// Loopback server that answers feature edits over REST and gRPC on fixed ports, so a test can take it away and bring it back.
+/// Loopback server that answers feature edits on every transport on fixed ports, so a test can take it away and bring it back.
+/// Like the Honua server, it replays the stored answer for a repeated key on GeoServices REST and gRPC edits and ignores
+/// the key on OGC API Features items.
 /// </summary>
 internal sealed class EditScenarioServer : IAsyncDisposable
 {
+    private const int GrpcFrameHeaderLength = 5;
+    private const string StillRunningMessage =
+        "A concurrent request with the same Idempotency-Key is already being processed. Retry after a brief delay.";
+
+    private static readonly object AttachmentSaved = new { objectId = 5, success = true };
     private readonly ConcurrentQueue<ReceivedEdit> _receivedEdits = new();
     private readonly ConcurrentDictionary<long, string> _notes = new();
+    private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
+    private readonly ConcurrentDictionary<string, byte[]> _answersByKey = new();
+    private long _lastAssignedObjectId = 1000;
     private WebApplication? _app;
     private int _downloads;
 
@@ -43,8 +62,13 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
 
+    /// <summary>Gives the HTTP status of the answer to an OGC API Features query.</summary>
+    public Func<Task<int>> ReplyToOgcQuery { get; set; } = () => Task.FromResult(StatusCodes.Status200OK);
+
     /// <summary>Every edit that arrived, whatever the answer was.</summary>
     public IReadOnlyList<ReceivedEdit> ReceivedEdits => _receivedEdits.ToArray();
+
+    public IReadOnlyList<ReceivedWrite> ReceivedWrites => _receivedWrites.ToArray();
 
     /// <summary>The value of each feature on the server.</summary>
     public IReadOnlyDictionary<long, string> Notes => _notes;
@@ -80,30 +104,88 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
     }
 
+    /// <summary>Puts a feature on the server without an edit.</summary>
+    public void Seed(long objectId, string note) => _notes[objectId] = note;
+
     private Task HandleAsync(HttpContext context)
-        => context.Request.Path.Value!.Split('/')[^1] switch
+        => context.Request.Path.Value!.Split('/') switch
         {
-            "applyEdits" => HandleRestEditAsync(context),
-            "ApplyEdits" => HandleGrpcEditAsync(context),
-            "DownloadReplicaPage" => HandleReplicaDownloadAsync(context),
-            "QueryFeatures" => HandleGrpcQueryAsync(context, new QueryFeaturesResponse { ObjectIdFieldName = "objectid" }),
-            "QueryFeaturesStream" => HandleGrpcQueryAsync(context, new FeaturePage { ObjectIdFieldName = "objectid", IsLastPage = true }),
-            "query" => HandleRestQueryAsync(context),
+            [.., "applyEdits"] => HandleRestEditAsync(context),
+            [.., "ApplyEdits"] => HandleGrpcEditAsync(context),
+            [.., "DownloadReplicaPage"] => HandleReplicaDownloadAsync(context),
+            [.., "QueryFeatures"] => HandleGrpcQueryAsync(context, CreateGrpcQueryResponse()),
+            [.., "QueryFeaturesStream"] => HandleGrpcQueryAsync(context, CreateGrpcFeaturePage()),
+            [.., "UploadAttachment"] => HandleGrpcAttachmentUploadAsync(context),
+            [.., "DeleteAttachment"] => HandleGrpcAttachmentDeleteAsync(context),
+            [.., "addAttachment"] => HandleRestAttachmentAsync(context, new { addAttachmentResult = AttachmentSaved }),
+            [.., "updateAttachment"] => HandleRestAttachmentAsync(context, new { updateAttachmentResult = AttachmentSaved }),
+            [.., "deleteAttachments"] => HandleRestAttachmentAsync(context, new { deleteAttachmentResults = new[] { AttachmentSaved } }),
+            [.., "query"] => HandleRestQueryAsync(context),
+            [.., "items"] when HttpMethods.IsGet(context.Request.Method) => HandleOgcQueryAsync(context),
+            [.., "items"] => HandleOgcEditAsync(context, itemId: null),
+            [.., "items", var itemId] => HandleOgcEditAsync(context, itemId),
             _ => context.Response.WriteAsJsonAsync(new { objectIdField = "objectid" }),
         };
 
     private async Task HandleRestEditAsync(HttpContext context)
     {
-        var form = await context.Request.ReadFormAsync();
-        using var updates = JsonDocument.Parse(form["updates"].ToString());
-        var attributes = updates.RootElement[0].GetProperty("attributes");
-        var edit = new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
-        switch (Receive(edit))
+        var body = await ReadBodyAsync(context);
+        var key = context.Request.Headers["Idempotency-Key"].SingleOrDefault();
+        RecordWrite(context, body, key);
+        var form = QueryHelpers.ParseQuery(Encoding.UTF8.GetString(body));
+        var answer = ApplyOnce(key, () =>
+        {
+            var adds = ReadFeatures(form, "adds").Select(feature => ApplyAdd(ReadNote(feature))).ToArray();
+            var updates = ReadFeatures(form, "updates")
+                .Select(feature => ApplyUpdate(ReadAttributes(feature).GetProperty("objectid").GetInt64(), ReadNote(feature)))
+                .ToArray();
+            var deletes = form.TryGetValue("deletes", out var ids)
+                ? ids.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(id => ApplyDelete(long.Parse(id, CultureInfo.InvariantCulture)))
+                    .ToArray()
+                : [];
+            return new AppliedEdits(adds, updates, deletes);
+        }, applied => JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            addResults = applied.Adds.Select(edit => new { objectId = edit.ObjectId, success = true }),
+            updateResults = applied.Updates.Select(edit => new { objectId = edit.ObjectId, success = true }),
+            deleteResults = applied.Deletes.Select(edit => new { objectId = edit.ObjectId, success = true }),
+        }));
+        await WriteHttpAnswerAsync(context, answer, StatusCodes.Status200OK);
+    }
+
+    private async Task HandleOgcEditAsync(HttpContext context, string? itemId)
+    {
+        var body = await ReadBodyAsync(context);
+        RecordWrite(context, body, context.Request.Headers["Idempotency-Key"].SingleOrDefault());
+        var answer = ApplyOnce(key: null, () =>
+        {
+            if (HttpMethods.IsDelete(context.Request.Method))
+            {
+                return new AppliedEdits([], [], [ApplyDelete(ParseItemId(itemId!))]);
+            }
+
+            using var document = JsonDocument.Parse(body);
+            var note = document.RootElement.GetProperty("properties").GetProperty("note").GetString()!;
+            return itemId is null
+                ? new AppliedEdits([ApplyAdd(note)], [], [])
+                : new AppliedEdits([], [ApplyUpdate(ParseItemId(itemId), note)], []);
+        }, applied => applied.Adds.Concat(applied.Updates).FirstOrDefault() is { } saved
+            ? JsonSerializer.SerializeToUtf8Bytes(ToOgcFeature(saved.ObjectId, saved.Note))
+            : []);
+        await WriteHttpAnswerAsync(context, answer, itemId is null ? StatusCodes.Status201Created : StatusCodes.Status200OK);
+    }
+
+    private static async Task WriteHttpAnswerAsync(HttpContext context, EditAnswer answer, int successStatus)
+    {
+        switch (answer.Reply)
         {
             case EditReply.Accept:
-                await context.Response.WriteAsJsonAsync(new { updateResults = new[] { new { objectId = edit.ObjectId, success = true } } });
+                context.Response.StatusCode = successStatus;
+                context.Response.ContentType = "application/json";
+                await context.Response.Body.WriteAsync(answer.Body);
                 break;
-            case EditReply.DropConnection:
+            case EditReply.DropConnection or EditReply.DropReplyAfterSave:
                 context.Abort();
                 break;
             case EditReply.BadRequest:
@@ -118,6 +200,13 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             case EditReply.Conflict:
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
                 break;
+            case EditReply.FirstAttemptStillRunning:
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsJsonAsync(new { error = new { code = 409, message = StillRunningMessage } });
+                break;
+            case EditReply.Unavailable:
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                break;
             default:
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 break;
@@ -126,17 +215,27 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private async Task HandleGrpcEditAsync(HttpContext context)
     {
-        var request = ApplyEditsRequest.Parser.ParseFrom(await ReadGrpcMessageAsync(context));
-        var update = request.Updates.Single();
-        var edit = new ReceivedEdit(update.Id, update.Attributes["note"].StringValue);
-        switch (Receive(edit))
+        var body = (await ReadBodyAsync(context))[GrpcFrameHeaderLength..];
+        var request = ApplyEditsRequest.Parser.ParseFrom(body);
+        var key = string.IsNullOrEmpty(request.IdempotencyKey) ? null : request.IdempotencyKey;
+        RecordWrite(context, body, key);
+        var answer = ApplyOnce(key, () => new AppliedEdits(
+            request.Adds.Select(feature => ApplyAdd(feature.Attributes["note"].StringValue)).ToArray(),
+            request.Updates.Select(feature => ApplyUpdate(feature.Id, feature.Attributes["note"].StringValue)).ToArray(),
+            request.Deletes.Select(ApplyDelete).ToArray()), applied =>
+        {
+            var response = new ApplyEditsResponse();
+            response.AddResults.Add(applied.Adds.Select(ToGrpcResult));
+            response.UpdateResults.Add(applied.Updates.Select(ToGrpcResult));
+            response.DeleteResults.Add(applied.Deletes.Select(ToGrpcResult));
+            return response.ToByteArray();
+        });
+        switch (answer.Reply)
         {
             case EditReply.Accept:
-                var response = new ApplyEditsResponse();
-                response.UpdateResults.Add(new EditResult { ObjectId = edit.ObjectId, Success = true });
-                await WriteGrpcMessageAsync(context, response);
+                await WriteGrpcMessageAsync(context, answer.Body);
                 break;
-            case EditReply.DropConnection:
+            case EditReply.DropConnection or EditReply.DropReplyAfterSave:
                 context.Abort();
                 break;
             case EditReply.BadRequest:
@@ -157,13 +256,58 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         }
     }
 
+    private async Task HandleRestAttachmentAsync(HttpContext context, object answer)
+    {
+        RecordWrite(context, await ReadBodyAsync(context), context.Request.Headers["Idempotency-Key"].SingleOrDefault());
+        await context.Response.WriteAsJsonAsync(answer);
+    }
+
+    private async Task HandleGrpcAttachmentUploadAsync(HttpContext context)
+    {
+        var body = (await ReadBodyAsync(context))[GrpcFrameHeaderLength..];
+        RecordWrite(context, body, UploadAttachmentRequest.Parser.ParseFrom(body).Upload.IdempotencyKey);
+        await WriteGrpcMessageAsync(context, new UploadAttachmentResponse { Attachment = new AttachmentDescriptor { AttachmentId = 5 } });
+    }
+
+    private async Task HandleGrpcAttachmentDeleteAsync(HttpContext context)
+    {
+        var body = (await ReadBodyAsync(context))[GrpcFrameHeaderLength..];
+        RecordWrite(context, body, DeleteAttachmentRequest.Parser.ParseFrom(body).IdempotencyKey);
+        await WriteGrpcMessageAsync(context, new DeleteAttachmentResponse { AttachmentId = 5 });
+    }
+
+    /// <summary>Applies the edits of one request, or repeats the first answer when its key was already used.</summary>
+    private EditAnswer ApplyOnce(string? key, Func<AppliedEdits> apply, Func<AppliedEdits, byte[]> toBody)
+    {
+        if (key is not null && _answersByKey.TryGetValue(key, out var stored))
+        {
+            return new EditAnswer(EditReply.Accept, stored);
+        }
+
+        try
+        {
+            var applied = apply();
+            var body = toBody(applied);
+            if (key is not null)
+            {
+                _answersByKey[key] = body;
+            }
+
+            var isReplyLost = applied.All.Any(edit => edit.Reply == EditReply.DropReplyAfterSave);
+            return new EditAnswer(isReplyLost ? EditReply.DropReplyAfterSave : EditReply.Accept, body);
+        }
+        catch (EditRefusedException refusal)
+        {
+            return new EditAnswer(refusal.Reply, []);
+        }
+    }
+
     private Task HandleReplicaDownloadAsync(HttpContext context)
     {
         Interlocked.Increment(ref _downloads);
-        return WriteGrpcMessageAsync(context, new DownloadReplicaPageResponse
-        {
-            Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture),
-        });
+        var page = new DownloadReplicaPageResponse { Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture) };
+        page.Upserts.Add(Notes.Select(ToGrpcFeature));
+        return WriteGrpcMessageAsync(context, page);
     }
 
     private Task HandleGrpcQueryAsync(HttpContext context, IMessage response)
@@ -175,35 +319,128 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     private Task HandleRestQueryAsync(HttpContext context)
     {
         Interlocked.Increment(ref _downloads);
-        return context.Response.WriteAsJsonAsync(new { objectIdFieldName = "objectid", features = Array.Empty<object>() });
+        return context.Response.WriteAsJsonAsync(new
+        {
+            objectIdFieldName = "objectid",
+            features = Notes.Select(row => new { attributes = new { objectid = row.Key, note = row.Value } }),
+        });
+    }
+
+    private async Task HandleOgcQueryAsync(HttpContext context)
+    {
+        context.Response.StatusCode = await ReplyToOgcQuery();
+        if (context.Response.StatusCode != StatusCodes.Status200OK)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _downloads);
+        await context.Response.WriteAsJsonAsync(new
+        {
+            type = "FeatureCollection",
+            features = Notes.Select(row => ToOgcFeature(row.Key, row.Value)),
+        });
+    }
+
+    private QueryFeaturesResponse CreateGrpcQueryResponse()
+    {
+        var response = new QueryFeaturesResponse { ObjectIdFieldName = "objectid" };
+        response.Features.Add(Notes.Select(ToGrpcFeature));
+        return response;
+    }
+
+    private FeaturePage CreateGrpcFeaturePage()
+    {
+        var page = new FeaturePage { ObjectIdFieldName = "objectid", IsLastPage = true };
+        page.Features.Add(Notes.Select(ToGrpcFeature));
+        return page;
+    }
+
+    private static Feature ToGrpcFeature(KeyValuePair<long, string> row)
+    {
+        var feature = new Feature { Id = row.Key };
+        feature.Attributes["objectid"] = new AttributeValue { Int64Value = row.Key };
+        feature.Attributes["note"] = new AttributeValue { StringValue = row.Value };
+        return feature;
+    }
+
+    private static object ToOgcFeature(long objectId, string note)
+        => new
+        {
+            type = "Feature",
+            id = objectId.ToString(CultureInfo.InvariantCulture),
+            geometry = (object?)null,
+            properties = new { objectid = objectId, note },
+        };
+
+    private AppliedEdit ApplyAdd(string note)
+    {
+        var reply = Receive(new ReceivedEdit(0, note));
+        var objectId = Interlocked.Increment(ref _lastAssignedObjectId);
+        _notes[objectId] = note;
+        return new AppliedEdit(objectId, note, reply);
+    }
+
+    private AppliedEdit ApplyUpdate(long objectId, string note)
+    {
+        var reply = Receive(new ReceivedEdit(objectId, note));
+        _notes[objectId] = note;
+        return new AppliedEdit(objectId, note, reply);
+    }
+
+    private AppliedEdit ApplyDelete(long objectId)
+    {
+        var reply = Receive(new ReceivedEdit(objectId, string.Empty));
+        _notes.TryRemove(objectId, out _);
+        return new AppliedEdit(objectId, string.Empty, reply);
     }
 
     private EditReply Receive(ReceivedEdit edit)
     {
         _receivedEdits.Enqueue(edit);
         var reply = ReplyTo(edit);
-        if (reply == EditReply.Accept)
-        {
-            _notes[edit.ObjectId] = edit.Note;
-        }
-
-        return reply;
+        return reply is EditReply.Accept or EditReply.DropReplyAfterSave ? reply : throw new EditRefusedException(reply);
     }
 
-    private static async Task<byte[]> ReadGrpcMessageAsync(HttpContext context)
+    private void RecordWrite(HttpContext context, byte[] body, string? key)
+        => _receivedWrites.Enqueue(new ReceivedWrite(
+            context.Request.Method, context.Request.Path + context.Request.QueryString, Convert.ToBase64String(body), key));
+
+    private static JsonElement[] ReadFeatures(Dictionary<string, StringValues> form, string field)
+    {
+        if (!form.TryGetValue(field, out var json))
+        {
+            return [];
+        }
+
+        using var document = JsonDocument.Parse(json.ToString());
+        return document.RootElement.EnumerateArray().Select(feature => feature.Clone()).ToArray();
+    }
+
+    private static JsonElement ReadAttributes(JsonElement feature) => feature.GetProperty("attributes");
+
+    private static string ReadNote(JsonElement feature) => ReadAttributes(feature).GetProperty("note").GetString()!;
+
+    private static long ParseItemId(string itemId) => long.Parse(itemId, CultureInfo.InvariantCulture);
+
+    private static EditResult ToGrpcResult(AppliedEdit edit) => new() { ObjectId = edit.ObjectId, Success = true };
+
+    private static async Task<byte[]> ReadBodyAsync(HttpContext context)
     {
         using var body = new MemoryStream();
         await context.Request.Body.CopyToAsync(body);
-        return body.ToArray()[5..];
+        return body.ToArray();
     }
 
-    private static async Task WriteGrpcMessageAsync(HttpContext context, IMessage message)
+    private static Task WriteGrpcMessageAsync(HttpContext context, IMessage message)
+        => WriteGrpcMessageAsync(context, message.ToByteArray());
+
+    private static async Task WriteGrpcMessageAsync(HttpContext context, byte[] payload)
     {
         context.Response.ContentType = "application/grpc";
-        var payload = message.ToByteArray();
-        var frame = new byte[payload.Length + 5];
+        var frame = new byte[payload.Length + GrpcFrameHeaderLength];
         BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1), payload.Length);
-        payload.CopyTo(frame, 5);
+        payload.CopyTo(frame, GrpcFrameHeaderLength);
         await context.Response.Body.WriteAsync(frame);
         context.Response.AppendTrailer("grpc-status", "0");
     }
@@ -213,5 +450,19 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         context.Response.ContentType = "application/grpc";
         context.Response.Headers["grpc-status"] = ((int)status).ToString(CultureInfo.InvariantCulture);
         context.Response.Headers["grpc-message"] = Uri.EscapeDataString(message);
+    }
+
+    private sealed record AppliedEdit(long ObjectId, string Note, EditReply Reply);
+
+    private sealed record AppliedEdits(AppliedEdit[] Adds, AppliedEdit[] Updates, AppliedEdit[] Deletes)
+    {
+        public IEnumerable<AppliedEdit> All => Adds.Concat(Updates).Concat(Deletes);
+    }
+
+    private sealed record EditAnswer(EditReply Reply, byte[] Body);
+
+    private sealed class EditRefusedException(EditReply reply) : Exception
+    {
+        public EditReply Reply { get; } = reply;
     }
 }

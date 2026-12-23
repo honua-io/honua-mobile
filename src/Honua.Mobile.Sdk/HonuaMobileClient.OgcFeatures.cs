@@ -13,6 +13,8 @@ namespace Honua.Mobile.Sdk;
 
 public sealed partial class HonuaMobileClient
 {
+    private const string AddingOgcItem = "an OGC API Features item is added";
+
     /// <summary>
     /// Retrieves the list of OGC Features API collections available on the server.
     /// </summary>
@@ -82,22 +84,15 @@ public sealed partial class HonuaMobileClient
         => CreateOgcItemAsync(request, idempotencyKey: null, ct);
 
     /// <summary>
-    /// Creates a new feature item in an OGC Features API collection, attaching a stable
-    /// <c>Idempotency-Key</c> so the server can dedupe a retried create (at-most-once,
-    /// honua-server #2250).
+    /// Creates a new feature item in an OGC Features API collection. The server ignores an idempotency key here
+    /// and assigns a new ID to each request, so a call with a key is refused.
     /// </summary>
-    /// <remarks>
-    /// An OGC create is a server-assigned-id POST and so is not naturally idempotent: a network
-    /// failure after the server commits but before the client reads the ack would, on retry,
-    /// create a duplicate feature. Supplying a stable key lets the server replay the original
-    /// response instead. OGC update (PATCH/PUT by id) and delete (by id) are naturally idempotent
-    /// and do not need a key.
-    /// </remarks>
     /// <param name="request">The collection ID and GeoJSON feature to create.</param>
-    /// <param name="idempotencyKey">Stable client-generated key (≤200 chars, no control characters), or <see langword="null"/>.</param>
+    /// <param name="idempotencyKey">Must be <see langword="null"/>.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the server response for the created item.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
+    /// <exception cref="HonuaIdempotencyNotSupportedException">Thrown when there is a key.</exception>
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
     public async Task<JsonDocument> CreateOgcItemAsync(
         OgcCreateItemRequest request,
@@ -105,9 +100,9 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureNoIdempotencyKey(idempotencyKey, AddingOgcItem);
 
-        // Honua.Sdk.OgcFeatures 6.4.0 CreateItemAsync does not yet accept an Idempotency-Key header.
-        if (string.IsNullOrWhiteSpace(idempotencyKey) && TryToOgcFeature(request.Feature, out var feature))
+        if (TryToOgcFeature(request.Feature, out var feature))
         {
             try
             {
@@ -129,8 +124,7 @@ public sealed partial class HonuaMobileClient
             path,
             query: null,
             CreateJsonContent(request.Feature, "application/geo+json"),
-            ct,
-            idempotencyKey).ConfigureAwait(false);
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -141,18 +135,31 @@ public sealed partial class HonuaMobileClient
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
-    public async Task<JsonDocument> ReplaceOgcItemAsync(OgcReplaceItemRequest request, CancellationToken ct = default)
+    public Task<JsonDocument> ReplaceOgcItemAsync(OgcReplaceItemRequest request, CancellationToken ct = default)
+        => ReplaceOgcItemAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Replaces an existing feature item in an OGC Features API collection and sends the key with the request.
+    /// </summary>
+    /// <param name="request">The collection ID, feature ID, and full replacement feature.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
+    public async Task<JsonDocument> ReplaceOgcItemAsync(
+        OgcReplaceItemRequest request, string? idempotencyKey, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureUsableIdempotencyKey(idempotencyKey);
 
         if (TryToOgcFeature(request.Feature, out var feature))
         {
             try
             {
                 using var deadline = CreateStreamingRequestDeadline(ct);
-                var replaced = await _streamingOgcFeaturesClient
-                    .UpdateItemAsync(request.CollectionId, request.FeatureId, feature, deadline.Token)
-                    .ConfigureAwait(false);
+                var replaced = await SendWithKeyAsync(
+                    idempotencyKey,
+                    () => _streamingOgcFeaturesClient.UpdateItemAsync(
+                        request.CollectionId, request.FeatureId, feature, deadline.Token)).ConfigureAwait(false);
                 return JsonSerializer.SerializeToDocument(replaced, HonuaMobileOgcJsonContext.Default.OgcFeature);
             }
             catch (HonuaOgcFeaturesException ex)
@@ -167,7 +174,8 @@ public sealed partial class HonuaMobileClient
             path,
             query: null,
             CreateJsonContent(request.Feature, "application/geo+json"),
-            ct).ConfigureAwait(false);
+            ct,
+            idempotencyKey).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -178,14 +186,27 @@ public sealed partial class HonuaMobileClient
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
-    public async Task<JsonDocument> PatchOgcItemAsync(OgcPatchItemRequest request, CancellationToken ct = default)
+    public Task<JsonDocument> PatchOgcItemAsync(OgcPatchItemRequest request, CancellationToken ct = default)
+        => PatchOgcItemAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Partially updates an existing feature item using JSON Merge Patch and sends the key with the request.
+    /// </summary>
+    /// <param name="request">The collection ID, feature ID, and merge-patch document.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
+    public async Task<JsonDocument> PatchOgcItemAsync(
+        OgcPatchItemRequest request, string? idempotencyKey, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         try
         {
             using var deadline = CreateStreamingRequestDeadline(ct);
-            return await _streamingOgcFeaturesClient.PatchItemDocumentAsync(request, deadline.Token).ConfigureAwait(false);
+            return await SendWithKeyAsync(
+                idempotencyKey,
+                () => _streamingOgcFeaturesClient.PatchItemDocumentAsync(request, deadline.Token)).ConfigureAwait(false);
         }
         catch (HonuaOgcFeaturesException ex)
         {
@@ -201,14 +222,26 @@ public sealed partial class HonuaMobileClient
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
-    public async Task<JsonDocument> DeleteOgcItemAsync(OgcDeleteItemRequest request, CancellationToken ct = default)
+    public Task<JsonDocument> DeleteOgcItemAsync(OgcDeleteItemRequest request, CancellationToken ct = default)
+        => DeleteOgcItemAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Deletes a feature item from an OGC Features API collection and sends the key with the request.
+    /// </summary>
+    /// <param name="request">The collection ID and feature ID to delete.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
+    public async Task<JsonDocument> DeleteOgcItemAsync(
+        OgcDeleteItemRequest request, string? idempotencyKey, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureUsableIdempotencyKey(idempotencyKey);
 
         // HonuaOgcFeaturesClient.DeleteItemAsync (SDK 6.4.0) discards the HTTP response body,
         // whereas DeleteOgcItemAsync preserves the raw server JSON acknowledgement.
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items/{Uri.EscapeDataString(request.FeatureId)}";
-        return await SendJsonAsync(HttpMethod.Delete, path, null, null, ct).ConfigureAwait(false);
+        return await SendJsonAsync(HttpMethod.Delete, path, null, null, ct, idempotencyKey).ConfigureAwait(false);
     }
 
     private static bool TryBuildOgcItemsParams(OgcItemsRequest request, out OgcItemsParams query)

@@ -470,6 +470,37 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             });
     }
 
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveImage_RepeatedKey_SavesOneFeature(bool preferGrpc)
+    {
+        Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
+
+        using var client = CreateMobileClient(preferGrpc);
+        var add = new FeatureEditRequest { Source = FeatureSource(), Adds = [CreateFeatureServerFeature("repeated-key")] };
+        var key = $"mobile-live-{Guid.NewGuid():N}";
+        var savedObjectIds = new HashSet<long>();
+        try
+        {
+            foreach (var response in new[] { await client.ApplyEditsAsync(add, key), await client.ApplyEditsAsync(add, key) })
+            {
+                Assert.True(response.Succeeded, FormatFeatureEditDiagnostic(response, "keyed ApplyEdits.Adds"));
+                savedObjectIds.Add(Assert.Single(response.AddResults).ObjectId!.Value);
+            }
+
+            Assert.Single(savedObjectIds);
+        }
+        finally
+        {
+            using var restClient = CreateMobileClient(preferGrpc: false);
+            foreach (var objectId in savedObjectIds)
+            {
+                await DeleteFeatureServerFeatureAsync(restClient, objectId);
+            }
+        }
+    }
+
     [SkippableFact]
     public async Task LiveImage_OgcFeaturesCrud_RoundTrip()
     {
@@ -1052,15 +1083,13 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
 
     private HonuaMobileClient CreateMobileClient(
         bool preferGrpc,
-        bool allowRestFallbackOnGrpcFailure = true,
-        bool supportsDurableGrpcEditReceipts = false)
+        bool allowRestFallbackOnGrpcFailure = true)
     {
         return new HonuaMobileClient(new HttpClient(),
-            CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure, supportsDurableGrpcEditReceipts));
+            CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure));
     }
 
-    private HonuaMobileClientOptions CreateClientOptions(bool preferGrpc, bool allowRestFallbackOnGrpcFailure,
-        bool supportsDurableGrpcEditReceipts = false)
+    private HonuaMobileClientOptions CreateClientOptions(bool preferGrpc, bool allowRestFallbackOnGrpcFailure)
         => new()
         {
             BaseUri = _server.BaseUri,
@@ -1071,7 +1100,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             PreferGrpcForFeatureQueries = preferGrpc,
             PreferGrpcForFeatureEdits = preferGrpc,
             AllowRestFallbackOnGrpcFailure = allowRestFallbackOnGrpcFailure,
-            SupportsDurableGrpcEditReceipts = supportsDurableGrpcEditReceipts,
         };
 
     private sealed class MissingFeatureAttachmentListHandler(long objectId) : DelegatingHandler(new HttpClientHandler())

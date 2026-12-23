@@ -1,6 +1,10 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Net;
+using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions.Features;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -13,12 +17,18 @@ namespace Honua.Mobile.Offline.Sync;
 public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 {
     private readonly IHonuaFeatureEditClient _inner;
+    private readonly GeoPackageSdkOfflineStoreAdapter? _journal;
 
     /// <summary>Initializes a new <see cref="OfflineSyncEditClient"/>.</summary>
     /// <param name="inner">Client that sends the edits.</param>
-    public OfflineSyncEditClient(IHonuaFeatureEditClient inner)
+    /// <param name="journal">
+    /// Queue that the edits come from. It is needed to add OGC API Features items, because the server saves a repeated
+    /// add twice and the queue records whether an add was already sent.
+    /// </param>
+    public OfflineSyncEditClient(IHonuaFeatureEditClient inner, GeoPackageSdkOfflineStoreAdapter? journal = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        _journal = journal;
     }
 
     /// <inheritdoc />
@@ -37,8 +47,79 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
     {
         var client = _inner as IHonuaIdempotentFeatureEditClient
             ?? throw new NotSupportedException("The registered feature edit client does not support idempotent edits.");
-        return SendAsync(request, () => client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken), cancellationToken);
+        return SendAsync(
+            request,
+            () => _journal is not null && IsOneOgcAdd(request)
+                ? SendUnrepeatableAddAsync(_journal, request, cancellationToken)
+                : client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken),
+            cancellationToken);
     }
+
+    private static bool IsOneOgcAdd(FeatureEditRequest request)
+        => !string.IsNullOrWhiteSpace(request.Source.CollectionId) &&
+           request is { Adds.Count: 1, Updates.Count: 0, Patches.Count: 0, DeleteIds.Count: 0, DeleteObjectIds.Count: 0 };
+
+    /// <summary>
+    /// Sends an add that the server would save again on a repeat. The queue records the send first, so that an add
+    /// whose answer was lost is refused instead of repeated.
+    /// </summary>
+    private async Task<FeatureEditResponse> SendUnrepeatableAddAsync(
+        GeoPackageSdkOfflineStoreAdapter journal, FeatureEditRequest request, CancellationToken cancellationToken)
+    {
+        await EnsureServerAnswersAsync(request.Source, cancellationToken).ConfigureAwait(false);
+        var operationId = await journal.TryBeginUnrepeatableSendAsync(request.Adds[0], cancellationToken).ConfigureAwait(false)
+            ?? throw new HonuaIdempotencyNotSupportedException("an OGC API Features item is added");
+        FeatureEditResponse response;
+        try
+        {
+            response = await _inner.ApplyEditsAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsBeforeSending(ex))
+        {
+            await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
+            throw;
+        }
+
+        if (!response.Succeeded && IsRefusal(response.Error ?? response.AddResults.Select(result => result.Error).FirstOrDefault()))
+        {
+            await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// Asks the server for one feature, so that a device without a connection stops here and the add stays unsent.
+    /// The HTTP handlers of the platforms do not all report whether a failed request left the device.
+    /// </summary>
+    private async Task EnsureServerAnswersAsync(FeatureSource source, CancellationToken cancellationToken)
+    {
+        if (_inner is not IHonuaFeatureQueryClient queryClient)
+        {
+            return;
+        }
+
+        try
+        {
+            await queryClient.QueryAsync(
+                new FeatureQueryRequest { Source = source, Limit = 1, IncludeGeometry = false }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HonuaMobileApiException ex) when (!MobileSyncProblemHelper.FromException(ex).Retryable)
+        {
+            // A final answer shows that the server is working. The add gets its own.
+        }
+    }
+
+    private static bool IsBeforeSending(Exception exception)
+        => exception is ArgumentException or NotSupportedException or HonuaMobileAuthException or HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+                or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError,
+        };
+
+    private static bool IsRefusal(FeatureEditError? error)
+        => (HttpStatusCode?)error?.Code is
+            >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout;
 
     private async Task<FeatureEditResponse> SendAsync(
         FeatureEditRequest request, Func<Task<FeatureEditResponse>> send, CancellationToken cancellationToken)
@@ -63,7 +144,9 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         catch (Exception ex) when (ex is not MobileSyncException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var problem = MobileSyncProblemHelper.FromException(ex);
+            var problem = ex is NotSupportedException && request.Patches.Count == 0
+                ? new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, ex.Message, Retryable: false)
+                : MobileSyncProblemHelper.FromException(ex);
             if (problem.PausesSync)
             {
                 throw new MobileSyncException(problem, ex);
@@ -92,7 +175,9 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             return null;
         }
 
-        var problem = MobileSyncProblemHelper.FromErrorCode(error.Code, error.Message);
+        var problem = IsFirstAttemptStillRunning(error)
+            ? new MobileSyncProblem(MobileSyncProblemCategory.Transport, error.Message, Retryable: true)
+            : MobileSyncProblemHelper.FromErrorCode(error.Code, error.Message);
         if (problem.PausesSync)
         {
             throw new MobileSyncException(problem, new InvalidOperationException(error.Message));
@@ -100,6 +185,14 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 
         return CreateEngineError(problem, error.Message);
     }
+
+    /// <summary>
+    /// The server answers 409 when a repeat arrives before it has finished the first attempt. That is not an edit
+    /// conflict: a later repeat gets the answer of the first attempt.
+    /// </summary>
+    private static bool IsFirstAttemptStillRunning(FeatureEditError error)
+        => error.Code == (int)HttpStatusCode.Conflict &&
+           error.Message.Contains("same Idempotency-Key is already being processed", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The engine decides from HTTP codes and knows only some of the retryable ones. It also takes any message that

@@ -252,6 +252,69 @@ LIMIT 1;
         return UpsertFeatureCoreAsync((operation.LayerKey, featureJson), operation, ct);
     }
 
+    /// <summary>
+    /// Records an upload and removes it from the queue. When the server assigned an object ID to a feature that was
+    /// added offline, the cached row and the later queued edits get that ID in the same transaction.
+    /// </summary>
+    internal async Task MarkUploadedAsync(string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct)
+    {
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            var assigned = await OfflineSyncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
+            if (assigned is not null)
+            {
+                await MoveCachedFeatureAsync(connection, assigned, ct).ConfigureAwait(false);
+            }
+
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task MoveCachedFeatureAsync(SqliteConnection connection, AssignedObjectId assigned, CancellationToken ct)
+    {
+        var (layerKey, localObjectId, serverObjectId, hasLaterEdits) = assigned;
+        if (await ReadCachedFeatureJsonAsync(connection, layerKey, localObjectId, ct).ConfigureAwait(false) is not { } localJson)
+        {
+            return;
+        }
+
+        // A downloaded row is newer than the local one unless the local one shows edits that were not sent yet.
+        var isDownloaded = await ReadCachedFeatureJsonAsync(connection, layerKey, serverObjectId, ct).ConfigureAwait(false) is not null;
+        if (hasLaterEdits || !isDownloaded)
+        {
+            var featureJson = OfflineEditFeatureKeys.ReplaceObjectIdInCachedFeature(localJson, localObjectId, serverObjectId);
+            await WriteFeatureCoreAsync(
+                connection,
+                layerKey,
+                ParseFeatureCacheRecord(featureJson, activity: null),
+                featureJson,
+                ResolveFeatureExpiresAtUtc(layerKey),
+                ct,
+                refreshBounds: false).ConfigureAwait(false);
+        }
+
+        await RemoveFeatureCoreAsync(connection, layerKey, localObjectId, ct).ConfigureAwait(false);
+        await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> ReadCachedFeatureJsonAsync(
+        SqliteConnection connection, string layerKey, long objectId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT feature_json FROM honua_features WHERE layer_key = $layer_key AND object_id = $object_id;";
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        command.Parameters.AddWithValue("$object_id", objectId);
+        return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
     /// <summary>Inserts or updates a batch of cached JSON features in a single transaction.</summary>
     public async Task UpsertFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
     {
@@ -823,7 +886,7 @@ LIMIT $limit OFFSET $offset;
             await WriteFeatureCoreAsync(connection, layerKey, feature, featureJson, expiresAtUtc, ct).ConfigureAwait(false);
             if (operation is not null)
             {
-                await _syncQueueStore.EnqueueCoreAsync(connection, operation, ct).ConfigureAwait(false);
+                await _syncQueueStore.EnqueueCoreAsync(connection, operation, feature.ObjectId, ct).ConfigureAwait(false);
             }
 
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
