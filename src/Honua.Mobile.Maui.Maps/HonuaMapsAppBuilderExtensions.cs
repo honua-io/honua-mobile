@@ -93,7 +93,8 @@ public static class HonuaMapsAppBuilderExtensions
 {
     /// <summary>
     /// Registers <see cref="HonuaMapView"/> with <see cref="HonuaMapViewHandler"/> along with default
-    /// renderer factory, local resource registry, archive store, proxy authorizer, and virtual resource router services.
+    /// renderer factory, local resource registry, archive store, proxy authorizer, virtual resource router services,
+    /// and a transient <see cref="HonuaMapController"/> that the app disposes with its page.
     /// </summary>
     /// <param name="builder">The MAUI application builder.</param>
     /// <param name="configure">Optional configuration callback.</param>
@@ -185,6 +186,8 @@ public static class HonuaMapsAppBuilderExtensions
                 sp.GetRequiredService<IHonuaLocalResourceRegistry>(),
                 sp.GetRequiredService<HonuaVirtualResourceRouterOptions>(),
                 sp.GetService<IHonuaMapProxyAuthorizer>()));
+
+        services.TryAddTransient(HonuaMapController.Create);
 
         return services;
     }

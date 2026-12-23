@@ -15,6 +15,22 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 
 ## Reactive Map Layers and Renderer Hints
 
+Feature layers need two registrations. `AddHonuaMobileSdk` adds the clients that read, edit and attach to features. `UseHonuaMaps` adds the map view and a transient `HonuaMapController`, which the page that asks for it disposes:
+
+```csharp
+using Honua.Mobile.Maui;
+using Honua.Mobile.Maui.Maps;
+using Honua.Mobile.Sdk;
+
+builder.UseHonuaMaps();
+builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
+{
+    BaseUri = new Uri("https://your-honua-server.example"),
+});
+```
+
+Without a feature query client, adding a feature layer throws an `InvalidOperationException` that names the missing call.
+
 Configure source-backed vector, raster, or feature layers and annotations on `HonuaMapController` using `HonuaNativeMapScene` and `HonuaNativeMapLayer`:
 
 ```csharp
@@ -70,6 +86,24 @@ public static async Task ConfigureInspectionSceneAsync(
 ```
 
 When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapController` computes minimal `HonuaMapLayerDiff` and `HonuaAnnotationDiff` updates and refreshes visible feature layers on debounced `CameraIdle` events.
+
+A layer that cannot be loaded raises `MapError` on the view once for each failed query, with the code `QueryFailed`. The other layers still draw. Handle the event to tell the user that the map is incomplete:
+
+```csharp
+using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Maps;
+
+public static void ShowLayerErrors(HonuaMapView mapView, Action<string> showMessage)
+{
+    mapView.MapError += (_, error) =>
+    {
+        if (error.Code == HonuaMapErrorCode.QueryFailed)
+        {
+            showMessage(error.Message);
+        }
+    };
+}
+```
 
 ## Offline 3D Scene Packages
 

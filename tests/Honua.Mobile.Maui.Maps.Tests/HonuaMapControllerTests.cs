@@ -18,7 +18,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task SetSceneAndAnnotations_EmitMinimalDiffsAndSkipNoOpUpdates()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
 
@@ -81,7 +81,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task AttachDetachReattach_ReplaysFullAuthoritativeSnapshotToNewRenderer()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var style = HonuaMapStyleSource.FromUri(new Uri("https://app.honua.local/styles/streets.json"));
         await controller.SetStyleAsync(style);
         await controller.SetCameraAsync(new HonuaCameraUpdate { Center = new HonuaMapCoordinate(21.3, -157.8), Zoom = 11 });
@@ -117,7 +117,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task AttachRenderer_ReplaysTheCurrentSceneAfterPendingSetup()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("previous", zIndex: 1)] });
         var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renderer = new FakeHonuaMapRenderer { InteractionOptionsCompletion = pending.Task };
@@ -197,7 +197,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task FirstScene_ReconcilesStagedDataBeforeANewerSceneRemovesALayer()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
         var changed = CreateLayer("changed", zIndex: 1) with { Filter = "old" };
@@ -357,7 +357,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task SetSceneAsync_OrderOnlyChangeWithSameZIndex_DispatchesNonEmptyDiff()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
 

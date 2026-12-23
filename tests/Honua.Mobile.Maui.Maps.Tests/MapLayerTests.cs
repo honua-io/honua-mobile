@@ -1,0 +1,296 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Honua.Mobile.Maui.Annotations;
+using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Display;
+using Honua.Mobile.Maui.Maps.VirtualBridge;
+using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions.Features;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Honua.Mobile.Maui.Maps.Tests;
+
+/// <summary>Layers on a map view that is set up as the guides say and talks to a server in the same process.</summary>
+public sealed class MapLayerTests
+{
+    private const string Grpc = "gRPC";
+    private const string GeoServicesRest = "GeoServices REST";
+
+    [Theory]
+    [InlineData(Grpc)]
+    [InlineData(GeoServicesRest)]
+    public async Task Layer_DrawsWithTheBasicRegistration(string transport)
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        Assert.Equal(["1", "2", "3"], (await map.ReadDrawnFeaturesAsync()).Select(feature => feature.Id));
+        Assert.Empty(map.Errors);
+    }
+
+    [Fact]
+    public async Task ProjectedLayer_DrawsInPlace()
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AnswersOnlyIn = 3857 });
+        await using var map = await MapUnderTest.ShowAsync(server, Grpc);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        AssertDrawnInPlace(await map.ReadDrawnFeaturesAsync());
+    }
+
+    [Theory]
+    [InlineData(Grpc, 400)]
+    [InlineData(Grpc, 401)]
+    [InlineData(Grpc, 500)]
+    [InlineData(GeoServicesRest, 400)]
+    [InlineData(GeoServicesRest, 401)]
+    [InlineData(GeoServicesRest, 500)]
+    public async Task FailedLayerQuery_RaisesMapErrorOnce(string transport, int status)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { QueryFailure = status });
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        AssertQueryFailed(Assert.Single(map.Errors));
+        Assert.Empty(map.Renderer.FeatureLayerDataCalls);
+
+        await map.MoveCameraAsync();
+        Assert.Equal(2, map.Errors.Count);
+    }
+
+    [Fact]
+    public async Task MissingLayer_RaisesMapErrorAndTheOtherLayerDraws()
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest);
+        var missing = CreateFeatureServerLayer() with
+        {
+            Id = "missing",
+            Source = CreateFeatureServerSource(layerId: 9),
+        };
+
+        await map.AddLayerAsync(CreateFeatureServerLayer(), missing);
+        await map.MoveCameraAsync();
+
+        var error = Assert.Single(map.Errors);
+        AssertQueryFailed(error);
+        Assert.Contains("'missing'", error.Message, StringComparison.Ordinal);
+        Assert.Equal(3, (await map.ReadDrawnFeaturesAsync()).Count);
+    }
+
+    [Fact]
+    public async Task FailedLayerQuery_IsReportedOnlyByTheControllerOfTheView()
+    {
+        var failingClient = new FakeFeatureQueryClient((_, _) => throw new InvalidOperationException("refused"));
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest);
+        using var first = new HonuaMapController(failingClient, cameraIdleDebounceDelay: TimeSpan.Zero);
+        using var second = new HonuaMapController(failingClient, cameraIdleDebounceDelay: TimeSpan.Zero);
+        var scene = new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] };
+        await first.SetSceneAsync(scene);
+        await second.SetSceneAsync(scene);
+
+        map.UseController(first);
+        map.UseController(second);
+        await first.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
+        Assert.Empty(map.Errors);
+        await second.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
+        AssertQueryFailed(Assert.Single(map.Errors));
+
+        map.Disconnect();
+        await second.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
+        Assert.Single(map.Errors);
+    }
+
+    [Fact]
+    public async Task LayerWithoutQueryClient_ThrowsAndNamesTheMissingCall()
+    {
+        using var services = new ServiceCollection().AddHonuaMapsServices().BuildServiceProvider();
+        using var controller = services.GetRequiredService<HonuaMapController>();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] }));
+
+        Assert.Contains("AddHonuaMobileSdk", error.Message, StringComparison.Ordinal);
+        Assert.Empty(controller.Scene.Layers);
+    }
+
+    [Fact]
+    public async Task RegisteredController_QueriesTheServer()
+    {
+        await using var server = await MapFeatureServer.StartAsync();
+        await using var services = MapUnderTest.CreateServices(server, GeoServicesRest, new FakeRendererFactory());
+        using var controller = services.GetRequiredService<HonuaMapController>();
+        using var other = services.GetRequiredService<HonuaMapController>();
+
+        await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateFeatureServerLayer()] });
+        await controller.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
+
+        Assert.NotSame(controller, other);
+        Assert.Equal(1, server.QueryCount);
+    }
+
+    private static void AssertQueryFailed(HonuaMapErrorEventArgs error)
+    {
+        Assert.Equal(HonuaMapErrorCode.QueryFailed, error.Code);
+        Assert.True(error.IsRecoverable);
+    }
+
+    private static void AssertDrawnInPlace(IReadOnlyList<DrawnFeature> features)
+    {
+        const double oneMetreInDegrees = 0.000009;
+        Assert.Equal(3, features.Count);
+        foreach (var feature in features)
+        {
+            var expected = MapFeatureServer.PositionOf(int.Parse(feature.Id, System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal(expected.Longitude, feature.Longitude, oneMetreInDegrees);
+            Assert.Equal(expected.Latitude, feature.Latitude, oneMetreInDegrees);
+        }
+    }
+
+    private static HonuaNativeMapLayer CreateFeatureServerLayer()
+        => new() { Id = "hydrants", Source = CreateFeatureServerSource(MapFeatureServer.LayerId) };
+
+    private static SourceDescriptor CreateFeatureServerSource(int layerId) => new()
+    {
+        Id = "hydrants",
+        Protocol = FeatureProtocolIds.GeoServicesFeatureService,
+        Locator = new SourceLocator { ServiceId = MapFeatureServer.ServiceId, LayerId = layerId },
+    };
+
+    private sealed record DrawnFeature(string Id, double Longitude, double Latitude);
+
+    private sealed class MapUnderTest : IAsyncDisposable
+    {
+        private readonly ServiceProvider _services;
+        private readonly HonuaMapView _view = new();
+        private readonly HonuaMapViewHandler _handler;
+        private readonly ConcurrentQueue<HonuaMapErrorEventArgs> _errors = new();
+        private bool _isConnected = true;
+
+        private MapUnderTest(ServiceProvider services, FakeRendererFactory rendererFactory)
+        {
+            _services = services;
+            _view.MapError += (_, error) => _errors.Enqueue(error);
+            _handler = HonuaMapViewTests.ConnectHandler(_view, services);
+            Renderer = rendererFactory.CreatedRenderers.Single();
+        }
+
+        public static FeatureBoundingBox VisibleBounds { get; } = new()
+        {
+            MinX = -158,
+            MinY = 21,
+            MaxX = -157,
+            MaxY = 22,
+            Crs = HonuaNativeMapProjection.Wgs84,
+        };
+
+        public FakeHonuaMapRenderer Renderer { get; }
+
+        public IReadOnlyCollection<HonuaMapErrorEventArgs> Errors => _errors;
+
+        private HonuaMapController Controller => _handler.ActiveController!;
+
+        public static ServiceProvider CreateServices(MapFeatureServer server, string transport, FakeRendererFactory rendererFactory)
+            => new ServiceCollection()
+                .AddHonuaMobileSdk(new HonuaMobileClientOptions
+                {
+                    BaseUri = server.BaseUri,
+                    GrpcEndpoint = server.GrpcUri,
+                    PreferGrpcForFeatureQueries = transport == Grpc,
+                    AllowInsecureTransportForDevelopment = true,
+                })
+                .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(rendererFactory))
+                .BuildServiceProvider();
+
+        public static async Task<MapUnderTest> ShowAsync(MapFeatureServer server, string transport)
+        {
+            var rendererFactory = new FakeRendererFactory();
+            var map = new MapUnderTest(CreateServices(server, transport, rendererFactory), rendererFactory);
+            await WaitUntilAsync(() => map.Renderer.UserLocationCalls.Count > 0);
+            return map;
+        }
+
+        public Task AddLayerAsync(params HonuaNativeMapLayer[] layers)
+            => Controller.SetSceneAsync(new HonuaNativeMapScene { Layers = layers });
+
+        /// <summary>Moves the camera and waits until every layer has drawn or failed.</summary>
+        public async Task MoveCameraAsync()
+        {
+            var expected = Settled + Controller.Scene.Layers.Count;
+            Renderer.EmitCameraIdle(new HonuaCameraChangedEventArgs(
+                Controller.Camera,
+                isUserGesture: true,
+                new HonuaViewportTransform
+                {
+                    Center = new HonuaMapCoordinate(21.5, -157.5),
+                    Zoom = 10,
+                    ViewportWidthDips = 400,
+                    ViewportHeightDips = 800,
+                    VisibleBounds = VisibleBounds,
+                }));
+            await WaitUntilAsync(() => Settled >= expected);
+        }
+
+        public async Task<IReadOnlyList<DrawnFeature>> ReadDrawnFeaturesAsync()
+        {
+            using var response = await _services.GetRequiredService<HonuaVirtualResourceRouter>().HandleAsync(new HonuaVirtualRequest
+            {
+                Method = "GET",
+                Uri = Renderer.FeatureLayerDataCalls[^1].VirtualDataUri!,
+            });
+            using var collection = await JsonDocument.ParseAsync(response.Content!);
+            return
+            [
+                .. collection.RootElement.GetProperty("features").EnumerateArray().Select(feature =>
+                {
+                    var position = feature.GetProperty("geometry").GetProperty("coordinates");
+                    return new DrawnFeature(feature.GetProperty("id").GetString()!, position[0].GetDouble(), position[1].GetDouble());
+                }),
+            ];
+        }
+
+        public void UseController(HonuaMapController controller)
+        {
+            _view.Controller = controller;
+            HonuaMapViewHandler.MapController(_handler, _view);
+        }
+
+        public void Disconnect()
+        {
+            if (_isConnected)
+            {
+                _isConnected = false;
+                ((Microsoft.Maui.IElementHandler)_handler).DisconnectHandler();
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Disconnect();
+            return _services.DisposeAsync();
+        }
+
+        private int Settled => Renderer.FeatureLayerDataCalls.Count + _errors.Count;
+
+        private static async Task WaitUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!condition())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "The map neither drew the layer nor raised an error.");
+                await Task.Delay(10);
+            }
+        }
+    }
+}

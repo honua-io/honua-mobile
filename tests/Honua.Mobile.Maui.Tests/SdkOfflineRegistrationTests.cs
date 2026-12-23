@@ -20,6 +20,20 @@ namespace Honua.Mobile.Maui.Tests;
 public sealed class SdkOfflineRegistrationTests
 {
     [Fact]
+    public void AddHonuaMobileSdk_RegistersOneFeatureClientForQueriesEditsAndAttachments()
+    {
+        using var provider = new ServiceCollection()
+            .AddHonuaMobileSdk(new HonuaMobileClientOptions { BaseUri = new Uri("https://example.honua.test") })
+            .BuildServiceProvider();
+
+        var client = provider.GetRequiredService<SdkFeatureClient>();
+        Assert.Same(client, provider.GetRequiredService<IHonuaFeatureQueryClient>());
+        Assert.Same(client, provider.GetRequiredService<IHonuaFeatureEditClient>());
+        Assert.Same(client, provider.GetRequiredService<IHonuaIdempotentFeatureEditClient>());
+        Assert.Same(client, provider.GetRequiredService<IHonuaFeatureAttachmentClient>());
+    }
+
+    [Fact]
     public void AddHonuaSdkGeoPackageOfflineSync_RegistersSdkBackedRunnerAndAdapters()
     {
         var databasePath = Path.Combine(Path.GetTempPath(), $"honua-sdk-offline-di-{Guid.NewGuid():N}.gpkg");

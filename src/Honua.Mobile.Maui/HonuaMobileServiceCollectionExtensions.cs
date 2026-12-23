@@ -38,7 +38,8 @@ namespace Honua.Mobile.Maui;
 public static class HonuaMobileServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="HonuaMobileClient"/> and its options as singletons.
+    /// Registers <see cref="HonuaMobileClient"/>, its options and the feature query, edit and attachment clients as
+    /// singletons. A feature client that the app registered before this call is kept.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="clientOptions">Client configuration including endpoints and authentication.</param>
@@ -62,7 +63,17 @@ public static class HonuaMobileServiceCollectionExtensions
             var transport = sp.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("HonuaMobile");
             return new HonuaMobileClient(transport, clientOptions, sp.GetService<IAuthTokenProvider>());
         });
+        services.TryAddFeatureClients();
         return services;
+    }
+
+    private static void TryAddFeatureClients(this IServiceCollection services)
+    {
+        services.TryAddSingleton<SdkFeatureClient>();
+        services.TryAddSingleton<IHonuaFeatureQueryClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
+        services.TryAddSingleton<IHonuaFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
+        services.TryAddSingleton<IHonuaIdempotentFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
+        services.TryAddSingleton<IHonuaFeatureAttachmentClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
     }
 
     /// <summary>
@@ -268,11 +279,7 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton(sp => new GeoPackageSyncStore(storeOptions, sp.GetRequiredService<IOfflineStoreKeyProvider>()));
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
-        services.AddSingleton<SdkFeatureClient>();
-        services.AddSingleton<IHonuaFeatureQueryClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
-        services.AddSingleton<IHonuaFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
-        services.AddSingleton<IHonuaIdempotentFeatureEditClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
-        services.AddSingleton<IHonuaFeatureAttachmentClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
+        services.TryAddFeatureClients();
         services.AddSingleton<SdkOfflineFeatureStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineChangeJournal>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineCheckpointStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());

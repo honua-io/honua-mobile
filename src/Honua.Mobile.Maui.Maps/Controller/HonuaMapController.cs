@@ -10,6 +10,7 @@ using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps.Bridge;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Sdk.Abstractions.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Honua.Mobile.Maui.Maps;
 
@@ -58,7 +59,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     /// <summary>
     /// Initializes a new <see cref="HonuaMapController"/>.
     /// </summary>
-    /// <param name="featureQueryClient">Optional SDK feature query client used for debounced <c>CameraIdle</c> layer refreshes.</param>
+    /// <param name="featureQueryClient">SDK feature query client that loads feature layers. A map without feature layers needs none.</param>
     /// <param name="resourceRegistry">Optional virtual resource registry used to serve dynamic feature GeoJSON via URLs.</param>
     /// <param name="timeProvider">Optional clock/timer provider (injectable for deterministic tests).</param>
     /// <param name="cameraIdleDebounceDelay">Optional debounce interval before <c>CameraIdle</c> queries run (defaults to 150ms).</param>
@@ -83,6 +84,9 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         _queryConcurrencyGate = new SemaphoreSlim(maxConcurrentFeatureQueries, maxConcurrentFeatureQueries);
         Annotations = new HonuaAnnotationLayer();
     }
+
+    internal static HonuaMapController Create(IServiceProvider? services)
+        => new(services?.GetService<IHonuaFeatureQueryClient>(), services?.GetService<IHonuaLocalResourceRegistry>());
 
     /// <summary>Authoritative annotation layer owned by this controller.</summary>
     public HonuaAnnotationLayer Annotations { get; }
@@ -198,7 +202,10 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         }
     }
 
-    /// <summary>Raised when a background <c>CameraIdle</c> feature-layer query fails.</summary>
+    /// <summary>
+    /// Raised once for each feature-layer query that fails. The map view that shows this controller raises
+    /// <c>MapError</c> for it.
+    /// </summary>
     public event EventHandler<HonuaMapErrorEventArgs>? QueryErrorOccurred;
 
     /// <summary>
@@ -352,7 +359,26 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     /// <summary>
     /// Updates the authoritative <see cref="HonuaNativeMapScene"/> and emits only minimal layer and annotation diffs.
     /// </summary>
-    public async Task SetSceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default)
+    /// <exception cref="InvalidOperationException">The scene has a feature layer and no feature query client is registered.</exception>
+    public Task SetSceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(scene);
+        if (_featureQueryClient is null
+            && scene.Layers.FirstOrDefault(static layer => layer.Kind == HonuaNativeMapLayerKind.Feature) is { } layer)
+        {
+            throw new InvalidOperationException(
+                $"Feature layer '{layer.Id}' cannot load without a feature query client. " +
+                "Call services.AddHonuaMobileSdk(options), or pass a feature query client to the map controller.");
+        }
+
+        return ApplySceneAsync(scene, ct);
+    }
+
+    /// <summary>
+    /// Shows <paramref name="scene"/> for a caller that loads the features itself and passes them to
+    /// <see cref="RenderFeaturesAsync"/>. Other callers use <see cref="SetSceneAsync"/>.
+    /// </summary>
+    public async Task ApplySceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ThrowIfDisposed();
@@ -637,10 +663,6 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     }
 
     // --- IHonuaNativeMapAdapter (legacy HonuaNativeMapDisplayController compatibility) ---
-
-    /// <inheritdoc />
-    public Task ApplySceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default)
-        => SetSceneAsync(scene, ct);
 
     /// <inheritdoc />
     public async Task SetViewAsync(HonuaNativeMapViewState view, CancellationToken ct = default)
