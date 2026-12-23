@@ -99,6 +99,37 @@ public sealed class OfflineEditContentTests
         Assert.Equal([9], server.Notes.Keys);
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task UpdateNamedOnlyByObjectId_KeepsItsPlaceInTheOrder(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.Note == "older" ? EditReply.ServerError : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueAsync(CreateUpdate("first", "older"));
+        await device.QueueAsync(CreateUpdate("second", "newer"));
+
+        await device.SyncAsync();
+
+        Assert.Equal([new ReceivedEdit(7, "older")], server.ReceivedEdits);
+
+        OfflineChangeJournalEntry CreateUpdate(string operationId, string note)
+            => device.CreateEntry(operationId, OfflineEditOperationKind.Update) with
+            {
+                Feature = new FeatureEditFeature
+                {
+                    ObjectId = 7,
+                    Attributes = new Dictionary<string, JsonElement> { ["note"] = JsonSerializer.SerializeToElement(note) },
+                },
+            };
+    }
+
     private static Dictionary<string, (OfflineEditOperationKind Kind, FeatureEditRequest Edit)> CreateEdits(OfflineSetup setup)
     {
         var isOgc = setup == OfflineSetup.SdkOverOgc;
