@@ -5,6 +5,7 @@ using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Geometry;
 using NetTopologySuite.Geometries;
+using ProjNet.CoordinateSystems.Transformations;
 
 namespace Honua.Mobile.Maui.Display;
 
@@ -21,6 +22,10 @@ public sealed class HonuaNativeMapDisplayController
     /// number of pages.
     /// </summary>
     private const int OgcPageSize = 1000;
+
+    private const int Wgs84 = 4326;
+    private const int Nad83 = 4269;
+    private const int Nzgd2000 = 4167;
 
     private const double FullCircleInDegrees = 360;
 
@@ -80,8 +85,8 @@ public sealed class HonuaNativeMapDisplayController
 
     /// <summary>
     /// Reads the pages of a query until the answer is complete or <paramref name="maxFeatures"/> are loaded. Bounds in
-    /// degrees or Web Mercator that reach past the antimeridian are read as one query for each side of it. Bounds
-    /// without a CRS are longitude and latitude in degrees.
+    /// WGS 84, NAD83, NZGD2000 or Web Mercator that reach past the antimeridian are read as one query for each side of
+    /// it. Bounds without a CRS are longitude and latitude in degrees.
     /// </summary>
     /// <param name="client">Client that queries the layer.</param>
     /// <param name="query">Query from <see cref="CreateFeatureQuery"/>.</param>
@@ -156,7 +161,8 @@ public sealed class HonuaNativeMapDisplayController
 
     /// <summary>
     /// Creates the SDK feature query for a visible native feature layer. OGC API Features sources are asked for
-    /// <see cref="HonuaNativeMapProjection.Crs84"/>; other sources get the bounds and the display CRS of the view.
+    /// <see cref="HonuaNativeMapProjection.Crs84"/>; other sources get the bounds and the display CRS of the view. The
+    /// bounds stay in their own CRS when the device cannot convert it.
     /// </summary>
     /// <param name="layer">Layer to query.</param>
     /// <param name="view">Viewport bounds and output CRS.</param>
@@ -180,16 +186,15 @@ public sealed class HonuaNativeMapDisplayController
             FilterLanguage = layer.FilterLanguage,
             Fields = layer.OutFields.ToArray(),
             IncludeGeometry = true,
-            Bbox = isOgcSource ? ToCrs84(view.Extent) : view.Extent,
+            Bbox = isOgcSource && ToLongitudeLatitude(view.Extent) is { } geographic
+                ? WrapAroundWorld(geographic with { Crs = HonuaNativeMapProjection.Crs84 }, FullCircleInDegrees)
+                : view.Extent,
             OutputCrs = isOgcSource ? HonuaNativeMapProjection.Crs84 : view.DisplayCrs,
             Limit = isOgcSource ? OgcPageSize : null,
         };
     }
 
     private static bool IsOgcSource(FeatureSource source) => !string.IsNullOrWhiteSpace(source.CollectionId);
-
-    private static FeatureBoundingBox ToCrs84(FeatureBoundingBox extent)
-        => WrapAroundWorld(ToLongitudeLatitude(extent) with { Crs = HonuaNativeMapProjection.Crs84 }, FullCircleInDegrees);
 
     /// <summary>
     /// OGC API Features defines a box that crosses the antimeridian. The other protocols do not, and a server that takes
@@ -212,7 +217,10 @@ public sealed class HonuaNativeMapDisplayController
             ];
     }
 
-    /// <summary>Length of the equator in the units of a CRS, or <see langword="null"/> when it does not cover the world.</summary>
+    /// <summary>
+    /// Length of the equator in the units of a CRS that is in use at the antimeridian, or <see langword="null"/> for
+    /// another CRS, whose bounds are sent as they are. The number of an EPSG code does not say what its unit is.
+    /// </summary>
     private static double? FindFullCircle(string? crs)
     {
         if (IsLongitudeLatitude(crs))
@@ -223,7 +231,7 @@ public sealed class HonuaNativeMapDisplayController
         return HonuaSpatialReference.TryParse(crs, out var reference)
             ? reference.Code switch
             {
-                >= 4001 and <= 4999 => FullCircleInDegrees,
+                Wgs84 or Nad83 or Nzgd2000 => FullCircleInDegrees,
                 3857 or 102100 or 900913 => FullCircleInWebMercator,
                 _ => null,
             }
@@ -249,7 +257,8 @@ public sealed class HonuaNativeMapDisplayController
     private static bool IsLongitudeLatitude(string? crs)
         => string.IsNullOrWhiteSpace(crs) || crs.Trim().EndsWith("CRS84", StringComparison.OrdinalIgnoreCase);
 
-    private static FeatureBoundingBox ToLongitudeLatitude(FeatureBoundingBox extent)
+    /// <returns>The bounds in degrees, or <see langword="null"/> when the device does not know the CRS.</returns>
+    private static FeatureBoundingBox? ToLongitudeLatitude(FeatureBoundingBox extent)
     {
         if (IsLongitudeLatitude(extent.Crs))
         {
@@ -262,6 +271,11 @@ public sealed class HonuaNativeMapDisplayController
             return extent;
         }
 
+        if (FindTransformToWgs84(crs) is not { } transform)
+        {
+            return null;
+        }
+
         var envelope = new Envelope();
         foreach (var (x, y) in new[]
         {
@@ -271,7 +285,8 @@ public sealed class HonuaNativeMapDisplayController
             (extent.MaxX, extent.MaxY),
         })
         {
-            envelope.ExpandToInclude(CoordinateTransformer.Transform(new Coordinate(x, y), crs, HonuaSpatialReference.Wgs84));
+            var (longitude, latitude) = transform.Transform(x, y);
+            envelope.ExpandToInclude(longitude, latitude);
         }
 
         return new FeatureBoundingBox
@@ -281,5 +296,17 @@ public sealed class HonuaNativeMapDisplayController
             MaxX = envelope.MaxX,
             MaxY = envelope.MaxY,
         };
+    }
+
+    private static MathTransform? FindTransformToWgs84(HonuaSpatialReference crs)
+    {
+        try
+        {
+            return CoordinateTransformer.CreateMathTransform(crs, HonuaSpatialReference.Wgs84);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
     }
 }

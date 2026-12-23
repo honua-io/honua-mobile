@@ -102,6 +102,9 @@ public sealed class HonuaNativeDisplayTests
 
     [Theory]
     [InlineData("EPSG:32604", 400_000, 900_000)]
+    [InlineData("EPSG:4647", 32_400_000, 32_600_000)]
+    [InlineData("EPSG:4547", 400_000, 600_000)]
+    [InlineData("EPSG:4087", -17_600_000, -17_500_000)]
     [InlineData("EPSG:4326", -158, -157)]
     [InlineData(null, -158, -157)]
     public async Task RefreshAsync_AsksOnceForAViewInsideTheWorldAndForALocalCoordinateSystem(string? crs, double west, double east)
@@ -147,6 +150,23 @@ public sealed class HonuaNativeDisplayTests
 
         var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view);
         Assert.Equal(view.Extent with { Crs = HonuaNativeMapProjection.Crs84 }, query.Bbox);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_KeepsTheBoundsOfAnOgcLayerInACoordinateSystemThatTheDeviceCannotConvert()
+    {
+        var adapter = new RecordingNativeMapAdapter();
+        var featureClient = new RecordingFeatureQueryClient();
+        var layer = new HonuaNativeMapLayer { Id = "parks", Source = CreateSource("parks") };
+        var view = CreateView();
+        view = view with { Extent = new FeatureBoundingBox { MinX = 600_000, MinY = 2_300_000, MaxX = 700_000, MaxY = 2_400_000, Crs = "EPSG:32604" } };
+
+        await new HonuaNativeMapDisplayController(adapter, featureClient).RefreshAsync(new HonuaNativeMapScene { Layers = [layer] }, view);
+
+        var request = Assert.Single(featureClient.Requests);
+        Assert.Equal(view.Extent, request.Bbox);
+        Assert.Equal(HonuaNativeMapProjection.Crs84, request.OutputCrs);
+        Assert.Single(adapter.FeatureRenders);
     }
 
     [Theory]

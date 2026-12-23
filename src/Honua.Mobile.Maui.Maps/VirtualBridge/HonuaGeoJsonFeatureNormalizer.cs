@@ -243,13 +243,13 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             : null;
 
     /// <summary>
-    /// An OGC identifier of a geographic EPSG coordinate system has the axis order of the registry, which is latitude
-    /// first. The short form, such as EPSG:4326, means longitude first here.
+    /// The OGC identifier of EPSG code 4326 has the axis order of the registry, which is latitude first. The short form
+    /// means longitude first here. The device cannot convert other geographic coordinate systems.
     /// </summary>
     private static bool HasLatitudeFirst(JsonElement geometry)
         => TryGetStatedCrs(geometry)?.Trim() is { } crs
             && (crs.StartsWith("http", StringComparison.OrdinalIgnoreCase) || crs.StartsWith("urn:", StringComparison.OrdinalIgnoreCase))
-            && ResolveSpatialReference(crs) is { Code: >= 4001 and <= 4999 }
+            && ResolveSpatialReference(crs) is { Code: 4326 }
             && !IsCrs84(crs);
 
     /// <summary>CRS84h is CRS84 with a height.</summary>
