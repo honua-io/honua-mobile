@@ -140,7 +140,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
     }
 
     [Fact]
-    public async Task ApplyEditsAsync_FeatureServerRequest_AcceptsSparseLiveImageEditResponse()
+    public async Task ApplyEditsAsync_FeatureServerRequest_SendsGeoServicesGeometry()
     {
         string? capturedBody = null;
         var handler = new StubHttpMessageHandler(async (request, ct) =>
@@ -154,7 +154,7 @@ public sealed class HonuaMobileSdkFeatureClientTests
                 Content = new StringContent(
                     """
                     {
-                      "addResults": [{ "objectid": 99 }]
+                      "addResults": [{ "objectId": 99, "success": true }]
                     }
                     """,
                     Encoding.UTF8,
@@ -614,21 +614,30 @@ public sealed class HonuaMobileSdkFeatureClientTests
     };
 
     [Fact]
-    public async Task NativeReplicaSurface_ImplementsIdempotentEditClientAndValidatesGrpcRequirement()
+    public async Task WithoutGrpc_SendsKeyedEditsOverRestAndRefusesNativeReplicaDownloads()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
-            throw new InvalidOperationException("REST transport should not be invoked for native gRPC checks."));
+        string? receivedKey = null;
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            receivedKey = Assert.Single(request.Headers.GetValues("Idempotency-Key"));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"deleteResults":[{"objectId":7,"success":true}]}""", Encoding.UTF8, "application/json"),
+            });
+        });
         var adapter = CreateAdapter(handler);
 
         var idempotentClient = Assert.IsAssignableFrom<IHonuaIdempotentFeatureEditClient>(adapter);
-
-        await Assert.ThrowsAsync<NotSupportedException>(() => idempotentClient.ApplyIdempotentEditsAsync(
+        var response = await idempotentClient.ApplyIdempotentEditsAsync(
             new FeatureEditRequest
             {
                 Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
+                DeleteObjectIds = [7],
             },
-            "offline-op-1"));
+            "offline-op-1");
 
+        Assert.True(response.Succeeded);
+        Assert.Equal("offline-op-1", receivedKey);
         await Assert.ThrowsAsync<NotSupportedException>(() => adapter.DownloadReplicaPageAsync(
             new Honua.Sdk.Grpc.Models.DownloadReplicaPageRequest
             {

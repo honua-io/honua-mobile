@@ -355,7 +355,7 @@
         { "name": "rollbackOnFailure", "jsonType": "boolean", "nullable": true },
         { "name": "forceWrite", "jsonType": "boolean", "nullable": true }
       ],
-      "notes": "Mirrors GeoServices applyEdits form-body keys; mobile delegates conversion to Honua.Sdk.GeoServices.FeatureServerRequestConverters.ToFeatureServerEditFormParameters."
+      "notes": "Mirrors GeoServices applyEdits form-body keys; mobile sends edits with Honua.Sdk.GeoServices.FeatureServer.HonuaFeatureServerClient.ApplyEditsAsync."
     },
     "geoservicesApplyEditsResponse": {
       "family": "feature-edit",
@@ -369,7 +369,7 @@
       "optionalFields": [
         { "name": "error", "jsonType": "object", "nullable": true, "elementType": "Honua.Sdk.Abstractions.Features.FeatureEditError" }
       ],
-      "notes": "Arrays may be empty but must be present on success; if none of the three arrays carry rows and error is absent, the response is treated as malformed (HonuaMobileClient.Features.cs:ToFeatureServerFeatureEditResponse)."
+      "notes": "Arrays may be empty but must be present on success; if none of the three arrays carry rows and error is absent, the response is treated as malformed (HonuaMobileClient.Features.cs:HasResults)."
     },
     "ogcFeaturesCollectionResponse": {
       "family": "feature-query",

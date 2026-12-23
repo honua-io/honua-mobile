@@ -161,7 +161,6 @@ internal sealed class PlatformSmokeRunner
                 PreferGrpcForFeatureQueries = true,
                 PreferGrpcForFeatureEdits = true,
                 AllowRestFallbackOnGrpcFailure = false,
-                AllowRestFallbackOnGrpcEditFailure = false,
                 Timeout = TimeSpan.FromSeconds(configuration.TimeoutSeconds),
             })
             .AddHonuaNativeGeoPackageOfflineSync(
