@@ -127,6 +127,20 @@ public sealed class MapLayerTests
         Assert.Equal(new HonuaMapLayerLoad("hydrants", 3, IsPartial: false), Assert.Single(map.Loads));
     }
 
+    [Fact]
+    public async Task OgcLayerWithARepeatingNextLink_DrawsTheLoadedPagesAndIsPartial()
+    {
+        await using var server = await MapFeatureServer.StartAsync(
+            new MapFeatureServerOptions { FeatureCount = 3000, RepeatsNextLink = true });
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync();
+
+        Assert.Empty(map.Errors);
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 2000, IsPartial: true), Assert.Single(map.Loads));
+    }
+
     [Theory]
     [InlineData(GeoServicesRest, 1000)]
     [InlineData(OgcApiFeatures, 1010)]

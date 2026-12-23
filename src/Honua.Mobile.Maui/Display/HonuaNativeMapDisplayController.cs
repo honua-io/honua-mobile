@@ -23,9 +23,13 @@ public sealed class HonuaNativeMapDisplayController
     /// </summary>
     private const int OgcPageSize = 1000;
 
-    private const int Wgs84 = 4326;
-    private const int Nad83 = 4269;
-    private const int Nzgd2000 = 4167;
+    /// <summary>
+    /// EPSG codes of geographic systems that differ from WGS 84 by a few metres at most, which does not matter for the
+    /// bounds of a view: WGS 84, NAD83, NAD83(2011), NAD83(CSRS), ETRS89, GDA94, GDA2020, NZGD2000, CGCS2000,
+    /// SIRGAS 2000, JGD2000 and JGD2011.
+    /// </summary>
+    private static readonly HashSet<int> CodesWithinMetresOfWgs84 =
+        [4326, 4269, 6318, 4617, 4258, 4283, 7844, 4167, 4490, 4674, 4612, 6668];
 
     private const double FullCircleInDegrees = 360;
 
@@ -85,8 +89,9 @@ public sealed class HonuaNativeMapDisplayController
 
     /// <summary>
     /// Reads the pages of a query until the answer is complete or <paramref name="maxFeatures"/> are loaded. Bounds in
-    /// WGS 84, NAD83, NZGD2000 or Web Mercator that reach past the antimeridian are read as one query for each side of
-    /// it. Bounds without a CRS are longitude and latitude in degrees.
+    /// Web Mercator, or in degrees of WGS 84 or of a system within metres of it such as NAD83 or NZGD2000, are read as
+    /// one query for each side of the antimeridian when they reach past it. Bounds without a CRS are longitude and
+    /// latitude in degrees.
     /// </summary>
     /// <param name="client">Client that queries the layer.</param>
     /// <param name="query">Query from <see cref="CreateFeatureQuery"/>.</param>
@@ -231,7 +236,7 @@ public sealed class HonuaNativeMapDisplayController
         return HonuaSpatialReference.TryParse(crs, out var reference)
             ? reference.Code switch
             {
-                Wgs84 or Nad83 or Nzgd2000 => FullCircleInDegrees,
+                { } code when CodesWithinMetresOfWgs84.Contains(code) => FullCircleInDegrees,
                 3857 or 102100 or 900913 => FullCircleInWebMercator,
                 _ => null,
             }
@@ -266,7 +271,7 @@ public sealed class HonuaNativeMapDisplayController
         }
 
         var crs = HonuaSpatialReference.Parse(extent.Crs!);
-        if (HonuaFeatureReprojector.AreEquivalent(crs, HonuaSpatialReference.Wgs84))
+        if (crs.Code is { } code && CodesWithinMetresOfWgs84.Contains(code))
         {
             return extent;
         }
