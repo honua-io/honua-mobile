@@ -781,6 +781,44 @@ public sealed class HonuaDeviceLocationTests
     }
 
     [Fact]
+    public async Task SdkGeofenceWorkflowController_LocationsReportedDuringDisposal_AreNotJudged()
+    {
+        for (var round = 0; round < 20; round++)
+        {
+            var sink = new LateEventSink();
+            var workflow = new GeofenceWorkflow(sink);
+            await workflow.Controller.StartAsync(CreateLShapedSiteRequest());
+            using var reporting = new CountdownEvent(8);
+            var reporters = Enumerable.Range(0, reporting.InitialCount)
+                .Select(_ => Task.Factory.StartNew(ReportUntilDisposed, TaskCreationOptions.LongRunning))
+                .ToArray();
+
+            Assert.True(reporting.Wait(TimeSpan.FromSeconds(10)));
+            await workflow.DisposeAsync();
+            await Task.WhenAll(reporters).WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The delivery that was in progress may finish.
+            Assert.InRange(sink.LateEvents, 0, 1);
+
+            void ReportUntilDisposed()
+            {
+                reporting.Signal();
+                try
+                {
+                    while (true)
+                    {
+                        workflow.Controller.ReportLocation(CreateLocation(InLeg));
+                        workflow.Controller.ReportLocation(CreateLocation(InNotch));
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task AcquireCurrentLocationAsync_WhenPermissionDenied_Throws()
     {
         var coordinator = new HonuaDeviceLocationCoordinator(
@@ -1063,6 +1101,24 @@ public sealed class HonuaDeviceLocationTests
         public ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
         {
             Events.Add(workflowEvent);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class LateEventSink : IHonuaGeofenceWorkflowEventSink
+    {
+        private int _lateEvents;
+
+        /// <summary>Number of events that were sent after disposal had begun.</summary>
+        public int LateEvents => Volatile.Read(ref _lateEvents);
+
+        public ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref _lateEvents);
+            }
+
             return ValueTask.CompletedTask;
         }
     }

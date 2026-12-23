@@ -703,7 +703,8 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
     {
         lock (_transitionGate)
         {
-            _isDeliveryActive = _pendingEvents.TryDequeue(out workflowEvent);
+            workflowEvent = null;
+            _isDeliveryActive = !_disposeToken.IsCancellationRequested && _pendingEvents.TryDequeue(out workflowEvent);
             return _isDeliveryActive;
         }
     }
