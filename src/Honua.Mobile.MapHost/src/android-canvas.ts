@@ -1,72 +1,98 @@
 import type { Map as MapLibre } from 'maplibre-gl';
 
-const MAX_ALLOCATIONS_PER_SIZE = 30;
+const MAX_ALLOCATIONS_IN_A_ROW = 30;
+const FRAMES_TO_CHECK_AFTER_ALLOCATION = 4;
 
 /**
  * Android WebView can report the correct WebGL dimensions after native layout while its drawing buffer
- * drops every draw without a WebGL error. Reallocate the buffer after the first frame at each new size, until
- * it keeps what is drawn. MapLibre's camera, effective DPI and GL state stay intact.
+ * drops every draw without a WebGL error. It can also swap in such a buffer after it presents a good frame.
+ * Allocate the buffer again at each new size, and whenever a frame of the map did not reach it. The first frames
+ * after an allocation are checked, and later only the frame on which the map comes to rest.
+ * MapLibre's camera, effective DPI and GL state stay intact.
  */
 export function arrangeAndroidCanvas(map: MapLibre) {
   const canvas = map.getCanvas();
   const gl = canvas.getContext('webgl2');
   if (!gl) return;
-  let frame = 0;
+  let animationFrame = 0;
   let width = 0;
   let height = 0;
   let allocations = 0;
-  let isSettled = false;
-  const refresh = () => {
-    frame = 0;
+  let framesToCheck = 0;
+  const isNewSize = () => canvas.width !== width || canvas.height !== height;
+  const allocate = () => {
+    animationFrame = 0;
     if (!canvas.width || !canvas.height || gl.isContextLost()) return;
-    if (canvas.width !== width || canvas.height !== height) {
-      width = canvas.width;
-      height = canvas.height;
-      allocations = 0;
-      isSettled = false;
-    }
-    if (isSettled) return;
+    if (isNewSize()) allocations = 0;
+    width = canvas.width;
+    height = canvas.height;
     canvas.width = width === 1 ? 2 : 1;
     // Reading the drawing-buffer extent forces WebView to allocate the intermediate size.
     void gl.drawingBufferWidth;
     canvas.width = width;
     allocations += 1;
-    const isUsable = keepsDrawnPixels(gl);
-    if (!isUsable && allocations < MAX_ALLOCATIONS_PER_SIZE) {
-      schedule();
-      return;
-    }
-    if (!isUsable) console.error('The WebGL drawing buffer stays blank.');
-    isSettled = true;
+    framesToCheck = FRAMES_TO_CHECK_AFTER_ALLOCATION;
     map.triggerRepaint();
   };
-  const schedule = () => { if (!frame) frame = requestAnimationFrame(refresh); };
-  map.once('render', schedule);
-  map.on('resize', schedule);
-  map.once('remove', () => cancelAnimationFrame(frame));
+  const schedule = () => { if (!animationFrame) animationFrame = requestAnimationFrame(allocate); };
+  const checkFrame = () => {
+    if (animationFrame || gl.isContextLost()) return;
+    if (isNewSize()) {
+      schedule();
+    } else if (keepsDrawnPixels(gl)) {
+      allocations = 0;
+    } else if (allocations < MAX_ALLOCATIONS_IN_A_ROW) {
+      schedule();
+    } else {
+      framesToCheck = 0;
+      console.error('The WebGL drawing buffer stays blank.');
+    }
+  };
+  map.on('render', () => {
+    if (framesToCheck > 0) framesToCheck -= 1;
+    else if (!isNewSize()) return;
+    checkFrame();
+  });
+  map.on('idle', checkFrame);
+  map.on('resize', () => { if (isNewSize()) schedule(); });
+  map.once('remove', () => cancelAnimationFrame(animationFrame));
 }
 
-/** Draws one pixel and reads it back. The next frame of the map covers it. */
+/** Tells whether the frame that was just drawn is in the drawing buffer, and leaves the frame as it was. */
 function keepsDrawnPixels(gl: WebGL2RenderingContext): boolean {
   const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const isKept = readFirstPixel(gl)[3] === 255 || keepsProbe(gl);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  return isKept;
+}
+
+function readFirstPixel(gl: WebGL2RenderingContext): Uint8Array {
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  return pixel;
+}
+
+/** A map without a background is transparent too, so draw an opaque pixel, read it back and take it away. */
+function keepsProbe(gl: WebGL2RenderingContext): boolean {
+  const original = readFirstPixel(gl);
   const hadScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
   const scissorBox = gl.getParameter(gl.SCISSOR_BOX);
   const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
   const colorMask = gl.getParameter(gl.COLOR_WRITEMASK);
-  const pixel = new Uint8Array(4);
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.enable(gl.SCISSOR_TEST);
   gl.scissor(0, 0, 1, 1);
   gl.colorMask(true, true, true, true);
   gl.clearColor(1, 1, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  const isKept = readFirstPixel(gl)[3] === 255;
+  gl.clearColor(original[0] / 255, original[1] / 255, original[2] / 255, original[3] / 255);
+  gl.clear(gl.COLOR_BUFFER_BIT);
 
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
   gl.colorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
   gl.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
   if (!hadScissorTest) gl.disable(gl.SCISSOR_TEST);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  return pixel[3] === 255;
+  return isKept;
 }

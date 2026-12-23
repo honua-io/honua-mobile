@@ -6,7 +6,7 @@ on:
       page_size:
         description: "Native replica page size (smaller than the layer, so that the download needs several pages)"
         required: false
-        default: "1000"
+        default: "500"
   workflow_call:
 
 permissions:
@@ -17,7 +17,7 @@ env:
   DOTNET_VERSION: "11.0.100"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_NOLOGO: true
-  REPLICA_PAGE_SIZE: ${{ inputs.page_size || '1000' }}
+  REPLICA_PAGE_SIZE: ${{ inputs.page_size || '500' }}
 
 jobs:
   android-native-replica-interrupt:

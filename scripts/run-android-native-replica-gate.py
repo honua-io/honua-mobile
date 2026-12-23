@@ -191,7 +191,13 @@ def run_gate(args: argparse.Namespace) -> int:
         adb.force_stop()
         adb.launch_app()
 
-        interrupt_info = proxy.wait_for_interrupt(timeout=90.0)
+        try:
+            interrupt_info = proxy.wait_for_interrupt(timeout=90.0)
+        except TimeoutError as timeout:
+            result = adb.read_result_if_present() or {}
+            result.pop("features", None)
+            raise TimeoutError(f"{timeout} The app reported {result or 'nothing'}. "
+                               f"The server's proxy logged {layer.request_log()}") from timeout
         adb.screencap(report_dir / "phase1-interrupted.png")
         adb.force_stop()
         request_logs["phase1_interrupt"] = layer.request_log()
@@ -351,7 +357,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--apk", required=True, help="Path to signed Honua.Mobile.PlatformSmoke APK")
     parser.add_argument("--report-dir", required=True, help="Directory for evidence artifacts")
     parser.add_argument("--serial", default=None, help="Optional adb device serial")
-    parser.add_argument("--page-size", type=int, default=1000, help="Replica page size, smaller than the layer")
+    parser.add_argument("--page-size", type=int, default=500, help="Replica page size, at most 500 and smaller than the layer")
     return parser.parse_args(argv)
 
 

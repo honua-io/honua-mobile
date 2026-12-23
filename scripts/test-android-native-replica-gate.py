@@ -199,7 +199,7 @@ class PlatformSmokeTests(unittest.TestCase):
         }
         self.result = {"success": True, "syncFailed": 0, "checkpoint": "cp", "pageToken": None, "stagingRowCount": 0,
                        "queriedFeatureCount": self.ROW_COUNT, "features": list(self.rows.values())}
-        self.log = request_log(smoke.QUERY_PATHS[1], *[smoke.REPLICA_PAGE_PATH] * 3)
+        self.log = request_log(smoke.QUERY_PATHS[1], *[smoke.REPLICA_PAGE_PATH] * 5)
 
     def test_accepts_an_app_that_holds_every_row_of_the_server(self) -> None:
         smoke.verify_app_result(self.result, self.rows, self.log)
@@ -212,7 +212,7 @@ class PlatformSmokeTests(unittest.TestCase):
 
     def test_refuses_a_layer_or_a_download_of_one_page(self) -> None:
         with self.assertRaisesRegex(AssertionError, "fit in one page"):
-            smoke.verify_app_result(self.result, dict(list(self.rows.items())[:1000]), self.log)
+            smoke.verify_app_result(self.result, dict(list(self.rows.items())[:500]), self.log)
         with self.assertRaisesRegex(AssertionError, r"in 1 page\(s\)"):
             smoke.verify_app_result(self.result, self.rows, request_log(smoke.QUERY_PATHS[1], smoke.REPLICA_PAGE_PATH))
 

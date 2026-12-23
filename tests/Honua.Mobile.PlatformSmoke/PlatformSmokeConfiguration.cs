@@ -61,7 +61,7 @@ internal sealed record PlatformSmokeConfiguration(
             throw new InvalidOperationException($"Unsupported platform smoke mode '{mode}'.");
         }
 
-        var pageSize = ReadOptionalInt("HONUA_MOBILE_SMOKE_PAGE_SIZE", "pageSize", fileConfig, defaultValue: 1000);
+        var pageSize = ReadOptionalInt("HONUA_MOBILE_SMOKE_PAGE_SIZE", "pageSize", fileConfig, defaultValue: 500);
         if (pageSize <= 0)
         {
             throw new InvalidOperationException("HONUA_MOBILE_SMOKE_PAGE_SIZE/pageSize must be a positive integer.");

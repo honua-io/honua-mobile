@@ -24,7 +24,7 @@ from conformance_layer import (
 )
 from platform_smoke_app import PACKAGE_ID, AdbClient, check, compare_replica_to_oracle, write_json
 
-PAGE_SIZE = 1000
+PAGE_SIZE = 500  # The most that the server allows in one replica page
 
 
 def verify_app_result(result: dict, rows: dict[int, dict], log: list[dict]) -> None:
