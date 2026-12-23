@@ -2,6 +2,9 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Offline.Abstractions;
 using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
 using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
@@ -41,9 +44,18 @@ public sealed class SdkOfflineSyncRunner : IOfflineSyncRunner
 
     private async Task<IReadOnlyList<SyncFailure>> DownloadAsync(CancellationToken ct)
     {
-        var pull = await _engine.PullAsync(_manifest, ct).ConfigureAwait(false);
-        return pull.Failures
-            .Select(failure => new SyncFailure(failure.SourceId ?? _manifest.PackageId, failure.Reason, failure.Retryable))
-            .ToArray();
+        try
+        {
+            var pull = await _engine.PullAsync(_manifest, ct).ConfigureAwait(false);
+            return pull.Failures
+                .Select(failure => new SyncFailure(failure.SourceId ?? _manifest.PackageId, failure.Reason, failure.Retryable))
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is HonuaException or HonuaMobileApiException or HonuaMobileAuthException)
+        {
+            ct.ThrowIfCancellationRequested();
+            var problem = MobileSyncProblemHelper.FromException(ex);
+            return [new SyncFailure(_manifest.PackageId, problem.Message, problem.Retryable)];
+        }
     }
 }

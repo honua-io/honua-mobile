@@ -117,8 +117,9 @@ internal sealed class OfflineSyncCycle
     private async Task DeferInterruptedEditAsync(OfflinePushLedger ledger, MobileSyncProblem problem)
     {
         // Waiting lets the next run start with another edit if this one is what makes the connection fail.
+        var delay = problem.Category == MobileSyncProblemCategory.Authentication ? TimeSpan.Zero : _retryDelay;
         var operationId = ledger.OpenClaims[0];
-        await _journal.ReleaseClaimAsync(operationId, _retryDelay, CancellationToken.None).ConfigureAwait(false);
+        await _journal.ReleaseClaimAsync(operationId, delay, CancellationToken.None).ConfigureAwait(false);
         ledger.RecordFailure(new SyncFailure(operationId, problem.Message, Retryable: true));
     }
 

@@ -94,6 +94,64 @@ public sealed class OfflineEditDeliveryTests
         Assert.Equal("newer", server.Notes[7]);
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task Expired_Token_KeepsQueue(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.Unauthorized };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("first", 1, "one");
+        await device.QueueUpdateAsync("second", 2, "two");
+
+        for (var cycle = 0; cycle < 20; cycle++)
+        {
+            await device.RunScheduledCycleAsync(CycleInterval);
+        }
+
+        Assert.Equal(2, await device.Store.CountPendingAsync());
+        Assert.Equal(20, server.ReceivedEdits.Count);
+
+        server.ReplyTo = _ => EditReply.Accept;
+        var afterSignIn = await device.SyncAsync();
+
+        Assert.Equal(2, afterSignIn.Succeeded);
+        Assert.Equal(0, await device.Store.CountPendingAsync());
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc, false)]
+    [InlineData(OfflineSetup.SdkOverGrpc, true)]
+    [InlineData(OfflineSetup.SdkOverRest, false)]
+    [InlineData(OfflineSetup.SdkOverRest, true)]
+    [InlineData(OfflineSetup.NativeReplica, false)]
+    [InlineData(OfflineSetup.NativeReplica, true)]
+    public async Task Rejected_Edit_DoesNotBlockOthers(OfflineSetup setup, bool isForbidden)
+    {
+        var rejection = isForbidden ? EditReply.Forbidden : EditReply.BadRequest;
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.ObjectId == 1 ? rejection : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("rejected", 1, "one");
+        await device.QueueUpdateAsync("second", 2, "two");
+        await device.QueueUpdateAsync("third", 3, "three");
+
+        var result = await device.SyncAsync();
+
+        Assert.Equal(2, result.Succeeded);
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal("rejected", failure.OperationId);
+        Assert.Equal([2, 3], server.Notes.Keys.Order());
+        Assert.Equal(1, server.Downloads);
+        Assert.Equal(0, (await device.SyncAsync()).Loaded);
+        Assert.Equal(3, server.ReceivedEdits.Count);
+    }
+
     /// <summary>The gRPC channel waits a few real seconds before it dials a host that refused it, so this polls.</summary>
     private static async Task RunCyclesUntilQueueIsEmptyAsync(OfflineEditDevice device)
     {

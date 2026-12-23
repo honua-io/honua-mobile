@@ -1,6 +1,8 @@
 using System.Net;
+using Grpc.Core;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Tests;
 
@@ -75,18 +77,42 @@ public sealed class MobileSyncProblemHelperTests
         Assert.False(problem.Retryable);
     }
 
-    [Theory]
-    [InlineData(HttpStatusCode.Unauthorized)] // token expired between proactive refreshes
-    [InlineData((HttpStatusCode)425)]          // Too Early
-    public void FromStatusCode_TransientAuthFailures_AreRetryable(HttpStatusCode statusCode)
+    [Fact]
+    public void FromStatusCode_TooEarly_IsRetryableWithoutPausingSync()
     {
-        // A 401 caused by a token that lapsed between the auth provider's proactive
-        // refreshes is recoverable: the queued offline edit must retry after the token
-        // refreshes, not be dropped as a FatalFailure (which would discard the field edit).
-        var problem = MobileSyncProblemHelper.FromStatusCode(statusCode, message: null);
+        var problem = MobileSyncProblemHelper.FromStatusCode((HttpStatusCode)425, message: null);
 
         Assert.Equal(MobileSyncProblemCategory.Transport, problem.Category);
         Assert.True(problem.Retryable);
+        Assert.False(problem.PausesSync);
+    }
+
+    [Fact]
+    public void FromStatusCode_Unauthorized_PausesSyncAndStaysRetryable()
+    {
+        var problem = MobileSyncProblemHelper.FromStatusCode(HttpStatusCode.Unauthorized, message: null);
+
+        Assert.Equal(MobileSyncProblemCategory.Authentication, problem.Category);
+        Assert.True(problem.Retryable);
+        Assert.True(problem.PausesSync);
+    }
+
+    [Theory]
+    [InlineData(StatusCode.Unavailable, MobileSyncProblemCategory.Unreachable, true)]
+    [InlineData(StatusCode.DeadlineExceeded, MobileSyncProblemCategory.Unreachable, true)]
+    [InlineData(StatusCode.Unauthenticated, MobileSyncProblemCategory.Authentication, true)]
+    [InlineData(StatusCode.ResourceExhausted, MobileSyncProblemCategory.Transport, true)]
+    [InlineData(StatusCode.Internal, MobileSyncProblemCategory.Transport, true)]
+    [InlineData(StatusCode.AlreadyExists, MobileSyncProblemCategory.Conflict, false)]
+    [InlineData(StatusCode.InvalidArgument, MobileSyncProblemCategory.InvalidOperation, false)]
+    [InlineData(StatusCode.PermissionDenied, MobileSyncProblemCategory.InvalidOperation, false)]
+    public void FromException_GrpcStatus_IsClassifiedLikeItsHttpCounterpart(
+        StatusCode status, MobileSyncProblemCategory category, bool retryable)
+    {
+        var problem = MobileSyncProblemHelper.FromException(new HonuaGrpcException(status, "detail"));
+
+        Assert.Equal(category, problem.Category);
+        Assert.Equal(retryable, problem.Retryable);
     }
 
     [Fact]

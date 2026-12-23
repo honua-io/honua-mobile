@@ -7,7 +7,8 @@ namespace Honua.Mobile.Offline.Sync;
 
 /// <summary>
 /// Edit client for the SDK offline sync engine. It stops the upload with a <see cref="MobileSyncException"/>
-/// when the server gives no answer, so that no queued edit is charged for an outage.
+/// when the server gives no answer or needs a new sign-in, and turns every other server failure into a response
+/// for the edit that caused it, so that one edit cannot stop the others.
 /// </summary>
 public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 {
@@ -39,14 +40,15 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         return SendAsync(() => client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken), cancellationToken);
     }
 
-    private static async Task<FeatureEditResponse> SendAsync(
+    private async Task<FeatureEditResponse> SendAsync(
         Func<Task<FeatureEditResponse>> send, CancellationToken cancellationToken)
     {
         try
         {
-            return await send().ConfigureAwait(false);
+            var response = await send().ConfigureAwait(false);
+            return response.Error is { Code: { } code } error ? ToEngineResponse(response, code, error) : response;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not MobileSyncException)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var problem = MobileSyncProblemHelper.FromException(ex);
@@ -55,7 +57,36 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
                 throw new MobileSyncException(problem, ex);
             }
 
-            throw;
+            if (problem.Category is MobileSyncProblemCategory.Unknown or MobileSyncProblemCategory.LocalStorage)
+            {
+                throw;
+            }
+
+            return new FeatureEditResponse
+            {
+                ProviderName = ProviderName,
+                Error = new FeatureEditError { Code = GetEngineCode(problem), Message = problem.Message },
+            };
         }
     }
+
+    private static FeatureEditResponse ToEngineResponse(FeatureEditResponse response, int code, FeatureEditError error)
+    {
+        var problem = MobileSyncProblemHelper.FromErrorCode(code, error.Message);
+        if (problem.PausesSync)
+        {
+            throw new MobileSyncException(problem, new InvalidOperationException(error.Message));
+        }
+
+        return response with { Error = new FeatureEditError { Code = GetEngineCode(problem), Message = error.Message } };
+    }
+
+    /// <summary>The engine decides from HTTP codes and knows only some of the retryable ones.</summary>
+    private static int GetEngineCode(MobileSyncProblem problem)
+        => problem.Category switch
+        {
+            MobileSyncProblemCategory.Conflict => 409,
+            _ when problem.Retryable => 503,
+            _ => 400,
+        };
 }
