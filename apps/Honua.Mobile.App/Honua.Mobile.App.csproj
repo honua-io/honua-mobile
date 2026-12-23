@@ -54,6 +54,8 @@
 	<!-- The simulator only lets an app use the keychain, which holds the offline store key, with this entitlement. An iOS build without a runtime identifier targets the simulator unless it publishes. -->
 	<PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios' And ($(RuntimeIdentifier.StartsWith('iossimulator')) Or ('$(RuntimeIdentifier)' == '' And '$(_IsPublishing)' != 'true'))">
 		<CodesignEntitlements>Platforms\iOS\Entitlements.Simulator.plist</CodesignEntitlements>
+		<!-- The simulator needs no signing certificate. -->
+		<CodesignRequireProvisioningProfile>false</CodesignRequireProvisioningProfile>
 	</PropertyGroup>
 
 	<ItemGroup>

@@ -84,7 +84,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         _proxyHttpClient = proxyTransport is null
             ? new HttpClient(HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
                 _options.CertificatePins,
-                _options.ServerBaseUri is null ? null : [_options.ServerBaseUri.Host]))
+                _options.ServerBaseUri is null ? null : new[] { _options.ServerBaseUri.Host }))
             : new HttpClient(proxyTransport, disposeHandler: false);
         if (proxyTransport is not null)
         {
@@ -668,7 +668,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         if (attachHonuaCredentials && _proxyAuthorizer is not null)
         {
             // Double-check origin matches ServerBaseUri right before attaching credentials.
-            if (_options.ServerBaseUri is null || !HonuaAuthHttpMessageHandler.IsCredentialOrigin(targetUri!, [_options.ServerBaseUri]))
+            if (_options.ServerBaseUri is null || !HonuaAuthHttpMessageHandler.IsCredentialOrigin(targetUri!, new[] { _options.ServerBaseUri }))
             {
                 return CreateEmptyResponse(403, "Forbidden", allowedOrigin);
             }
@@ -880,7 +880,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             return false;
         }
 
-        if (!HonuaAuthHttpMessageHandler.IsCredentialOrigin(resolved, [_options.ServerBaseUri]) || !string.IsNullOrEmpty(resolved.UserInfo))
+        if (!HonuaAuthHttpMessageHandler.IsCredentialOrigin(resolved, new[] { _options.ServerBaseUri }) || !string.IsNullOrEmpty(resolved.UserInfo))
         {
             return false;
         }
