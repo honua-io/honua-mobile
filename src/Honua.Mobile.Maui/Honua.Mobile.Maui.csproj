@@ -17,6 +17,7 @@
     <PackageReference Include="Honua.Sdk.Geometry" />
     <PackageReference Include="Honua.Sdk.Offline" />
     <PackageReference Include="Microsoft.Extensions.Http" />
+    <PackageReference Include="Microsoft.Maui.Core" />
     <PackageReference Include="Microsoft.Maui.Essentials" />
   </ItemGroup>
 

@@ -1277,11 +1277,11 @@ WHERE index_id IN (
     private static async Task EnsureNoQueuedLayerEditsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1 FROM honua_sync_queue WHERE layer_key = $layer LIMIT 1;";
+        command.CommandText = "SELECT 1 FROM honua_sync_queue WHERE layer_key = $layer AND status <> 'failed' LIMIT 1;";
         command.Parameters.AddWithValue("$layer", layerKey);
         if (await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null)
         {
-            throw new InvalidOperationException("The replica cache cannot be changed while this layer has unresolved offline edits.");
+            throw new InvalidOperationException("The replica cache cannot be changed while this layer has unsent offline edits.");
         }
     }
 

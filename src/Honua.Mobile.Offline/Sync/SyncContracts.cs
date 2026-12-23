@@ -20,7 +20,8 @@ public interface IOfflineSyncRunner
 }
 
 /// <summary>
-/// Provides the current network connectivity state.
+/// Provides the current network connectivity state. .NET MAUI apps get one from background sync registration;
+/// other hosts supply their own.
 /// </summary>
 public interface IConnectivityStateProvider
 {
@@ -28,6 +29,11 @@ public interface IConnectivityStateProvider
     /// <see langword="true"/> when the device has network connectivity.
     /// </summary>
     bool IsOnline { get; }
+
+    /// <summary>
+    /// Raised after <see cref="IsOnline"/> may have changed. Background sync runs as soon as the device is online again.
+    /// </summary>
+    event EventHandler? ConnectivityChanged;
 }
 
 /// <summary>
@@ -101,7 +107,7 @@ public interface IBackgroundPrefetchWorkItem
 public sealed class SyncRunResult
 {
     /// <summary>
-    /// Total number of operations loaded from the queue.
+    /// Number of queued operations that were sent and reached an outcome.
     /// </summary>
     public int Loaded { get; init; }
 
@@ -119,6 +125,35 @@ public sealed class SyncRunResult
     /// Details of each failed operation.
     /// </summary>
     public IReadOnlyList<SyncFailure> Failures { get; init; } = [];
+
+    /// <summary>
+    /// The problem that stopped the run before every edit was sent, or <see langword="null"/>.
+    /// All unsent edits stay queued.
+    /// </summary>
+    public MobileSyncProblem? PausedBy { get; init; }
+}
+
+/// <summary>
+/// Describes one finished sync run: either its result, or the error that ended it.
+/// </summary>
+public sealed class SyncCompletedEventArgs : EventArgs
+{
+    internal SyncCompletedEventArgs(SyncRunResult? result, Exception? error)
+    {
+        Result = result;
+        Error = error;
+    }
+
+    /// <summary>
+    /// Counts and failure reasons of the run, or <see langword="null"/> when <see cref="Error"/> ended it.
+    /// A run can upload some edits and still report failures.
+    /// </summary>
+    public SyncRunResult? Result { get; }
+
+    /// <summary>
+    /// The unexpected error that ended the run, or <see langword="null"/>.
+    /// </summary>
+    public Exception? Error { get; }
 }
 
 /// <summary>
@@ -126,7 +161,8 @@ public sealed class SyncRunResult
 /// </summary>
 /// <param name="OperationId">The ID of the failed operation.</param>
 /// <param name="Reason">A human-readable description of the failure.</param>
-public sealed record SyncFailure(string OperationId, string Reason);
+/// <param name="Retryable">Whether the operation stays queued for another automatic attempt.</param>
+public sealed record SyncFailure(string OperationId, string Reason, bool Retryable = false);
 
 /// <summary>
 /// Deserialized payload from an <see cref="OfflineEditOperation.PayloadJson"/>,

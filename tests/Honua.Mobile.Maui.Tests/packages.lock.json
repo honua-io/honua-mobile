@@ -402,6 +402,7 @@
           "Honua.Sdk.Geometry": "[7.0.0, )",
           "Honua.Sdk.Offline": "[7.0.0, )",
           "Microsoft.Extensions.Http": "[11.0.0, )",
+          "Microsoft.Maui.Core": "[11.0.10, )",
           "Microsoft.Maui.Essentials": "[11.0.10, )"
         }
       },
@@ -534,6 +535,19 @@
         "dependencies": {
           "Microsoft.Extensions.Diagnostics": "11.0.0",
           "Microsoft.Extensions.Logging": "11.0.0"
+        }
+      },
+      "Microsoft.Maui.Core": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.10, )",
+        "resolved": "11.0.10",
+        "contentHash": "ng8htrhLSADrfYdxBEx9FWAWubKTYQY1awnj4adCXH1oAKyvG/+S/+ElQI/rOEzr7tjJ2mV2WYhZBg4CFl5ezA==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration": "11.0.0",
+          "Microsoft.Extensions.DependencyInjection": "11.0.0",
+          "Microsoft.Extensions.Logging": "11.0.0",
+          "Microsoft.Maui.Essentials": "11.0.10",
+          "Microsoft.Maui.Graphics": "11.0.10"
         }
       },
       "Microsoft.Maui.Essentials": {

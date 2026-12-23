@@ -40,6 +40,7 @@ public sealed class SdkBackedOfflineFieldOperationsDemoHarnessTests : IDisposabl
 
         await using var provider = new ServiceCollection()
             .AddLogging()
+            .AddSingleton<Microsoft.Maui.Networking.IConnectivity>(new FakeConnectivity())
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://demo.honua.test"),

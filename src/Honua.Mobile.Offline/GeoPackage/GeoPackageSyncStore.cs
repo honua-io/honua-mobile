@@ -175,6 +175,14 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
         => SyncQueue.MarkFailedAsync(operationId, failureReason, retryable, ct);
 
+    /// <inheritdoc />
+    public Task MarkRetryAsync(string operationId, string failureReason, DateTimeOffset retryAfterUtc, CancellationToken ct = default)
+        => SyncQueue.MarkRetryAsync(operationId, failureReason, retryAfterUtc, ct);
+
+    /// <inheritdoc />
+    public Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
+        => SyncQueue.ReleaseClaimAsync(operationId, delay, ct);
+
     // --- Sync state & offline map/scene package catalog ---
 
     /// <inheritdoc />
