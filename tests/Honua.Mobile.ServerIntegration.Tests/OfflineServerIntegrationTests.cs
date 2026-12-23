@@ -217,6 +217,7 @@ public sealed class OfflineServerIntegrationTests : IDisposable
         => new(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, "sync-store.gpkg"),
+            AllowUnencryptedStore = true,
         });
 
     private static HonuaMobileClient CreateMobileClient(HonuaIntegrationServer server)

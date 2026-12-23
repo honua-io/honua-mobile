@@ -114,7 +114,7 @@ public static class MobileSyncProblemHelper
             return syncException.Problem;
         }
 
-        if (exception is GeoPackageStorageException || IsSqliteException(exception))
+        if (exception is GeoPackageStorageException or OfflineStoreKeyException || IsSqliteException(exception))
         {
             return new MobileSyncProblem(MobileSyncProblemCategory.LocalStorage, LocalStorageMessage, Retryable: true);
         }

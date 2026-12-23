@@ -32,7 +32,7 @@ public sealed class SdkOfflineRegistrationTests
                     BaseUri = new Uri("https://example.honua.test"),
                 })
                 .AddHonuaSdkGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateManifest())
                 .BuildServiceProvider();
 
@@ -77,7 +77,7 @@ public sealed class SdkOfflineRegistrationTests
                     BaseUri = new Uri("https://example.honua.test"),
                 })
                 .AddHonuaNativeGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateNativeGrpcManifest(),
                     accountScope: "field-user-42")
                 .BuildServiceProvider();
@@ -90,7 +90,7 @@ public sealed class SdkOfflineRegistrationTests
 
             Assert.Throws<ArgumentException>(() => new ServiceCollection()
                 .AddHonuaNativeGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateNativeGrpcManifest(),
                     accountScope: " "));
 
@@ -102,7 +102,7 @@ public sealed class SdkOfflineRegistrationTests
                     PreferGrpcForFeatureQueries = false,
                 })
                 .AddHonuaNativeGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateNativeGrpcManifest(),
                     accountScope: "field-user-42")
                 .BuildServiceProvider();
@@ -154,7 +154,7 @@ public sealed class SdkOfflineRegistrationTests
                     BaseUri = new Uri("https://example.honua.test"),
                 })
                 .AddHonuaSdkGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateManifest())
                 .BuildServiceProvider();
 
@@ -183,7 +183,7 @@ public sealed class SdkOfflineRegistrationTests
                     BaseUri = new Uri("https://example.honua.test"),
                 })
                 .AddHonuaNativeGeoPackageOfflineSync(
-                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
+                    new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true },
                     CreateNativeGrpcManifest(),
                     accountScope: "field-user-42");
 

@@ -119,7 +119,7 @@ public sealed class BackgroundSyncOrchestratorTests
                     },
                 ],
             };
-            var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true });
             var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
             await store.InitializeAsync();
 
@@ -138,7 +138,7 @@ public sealed class BackgroundSyncOrchestratorTests
             }
 
             var connectivity = new ToggleConnectivityProvider { IsOnline = false };
-            var offlineAdapter = new GeoPackageSdkOfflineStoreAdapter(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath }));
+            var offlineAdapter = new GeoPackageSdkOfflineStoreAdapter(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true }));
             var offlineRunner = CreateSdkRunner(offlineAdapter, manifest, batchSize: 100);
             await using (var offlineOrchestrator = new BackgroundSyncOrchestrator(offlineRunner, connectivity))
             {
@@ -146,7 +146,7 @@ public sealed class BackgroundSyncOrchestratorTests
                 Assert.Null(offlineResult);
             }
 
-            var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
+            var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath, AllowUnencryptedStore = true });
             await restartedStore.InitializeAsync();
             Assert.Equal(100, await restartedStore.CountPendingAsync());
 

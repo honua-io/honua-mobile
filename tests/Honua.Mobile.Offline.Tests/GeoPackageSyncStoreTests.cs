@@ -508,6 +508,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
             InProgressLeaseTimeout = TimeSpan.FromMinutes(5),
         });
         await store.InitializeAsync();
@@ -873,6 +874,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
             TimeProvider = timeProvider,
             LayerFeatureCacheTtls = new Dictionary<string, TimeSpan>
             {
@@ -904,6 +906,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
             {
                 DatabasePath = databasePath,
+                AllowUnencryptedStore = true,
             });
 
             await store.InitializeAsync();
@@ -1337,6 +1340,7 @@ DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
         return new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
         });
     }
 
@@ -1404,7 +1408,7 @@ WHERE operation_id = $operation_id;
     [Fact]
     public async Task DeleteFeaturesAsync_MoreThan500Features_DeletesInChunksAcrossTablesAndRtree()
     {
-        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
         await store.InitializeAsync();
 
         var features = new List<string>(650);
@@ -1442,6 +1446,7 @@ WHERE operation_id = $operation_id;
         await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
             DefaultFeatureCacheTtl = TimeSpan.FromMinutes(10),
             TimeProvider = time,
         });
@@ -1487,6 +1492,7 @@ WHERE operation_id = $operation_id;
         await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
             DefaultFeatureCacheTtl = TimeSpan.FromMinutes(5),
             TimeProvider = time,
         });

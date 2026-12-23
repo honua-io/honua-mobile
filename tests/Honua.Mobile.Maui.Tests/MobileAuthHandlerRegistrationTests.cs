@@ -85,7 +85,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                     Mode = MobileExceptionReportingMode.ServerUpload,
                     UploadEndpoint = new Uri("https://telemetry.honua.test/ingest"),
                 })
-                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true }))
                 .AddHonuaMapAreaDownload()
                 .AddHonuaScenePackageDownload();
 
@@ -126,7 +126,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                     BaseUri = new Uri("https://api.honua.test"),
                     ApiKey = "fallback-api-key",
                 })
-                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true }))
                 .AddHonuaMapAreaDownload()
                 .AddHonuaScenePackageDownload();
 
@@ -177,7 +177,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                 {
                     BaseUri = new Uri("https://api.honua.test"),
                 })
-                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true }))
                 .AddHonuaMapAreaDownload()
                 .AddHonuaScenePackageDownload();
 
@@ -259,7 +259,7 @@ public sealed class MobileAuthHandlerRegistrationTests
             var services = new ServiceCollection();
             services
                 .AddHonuaMobileAuth()
-                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+                .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true }))
                 .AddHonuaMapAreaDownload()
                 .AddHonuaScenePackageDownload();
 

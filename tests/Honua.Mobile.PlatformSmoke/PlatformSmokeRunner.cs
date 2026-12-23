@@ -119,6 +119,7 @@ internal sealed class PlatformSmokeRunner
         var storeOptions = new GeoPackageSyncStoreOptions
         {
             DatabasePath = databasePath,
+            AllowUnencryptedStore = true,
         };
 
         var manifest = new OfflinePackageManifest

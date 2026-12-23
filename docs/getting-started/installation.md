@@ -39,18 +39,19 @@ from nuget.org; use a source checkout until that public cut completes.
 
 `Honua.Mobile.Offline` uses `Microsoft.Data.Sqlite.Core` and leaves native SQLite
 selection to the application. Install exactly one provider in the application
-project before opening an offline store. The field collector template includes
-stock SQLite. The examples for adding Honua to a new MAUI app use
+project before opening an offline store. The field collector template and
+the examples for adding Honua to a new MAUI app use
 `SQLitePCLRaw.bundle_e_sqlcipher` **2.1.11**, the version used by the encrypted-store
 tests. Do not combine it with `Microsoft.Data.Sqlite` (the non-Core package),
 `SQLitePCLRaw.bundle_e_sqlite3`, or another native SQLite bundle. Check transitive
 package references as well when upgrading an existing app.
 
-This provider also supports unencrypted stores. Encryption additionally requires
-an app-managed key and `GeoPackageSyncStoreOptions.EncryptionKey`; installing the
-provider alone does not encrypt a database. Follow [encrypted offline
-storage](../guides/encrypted-offline-storage.md) for key handling, existing-file
-migration, and physical-device validation before adopting it in a field app.
+Offline stores are encrypted unless the app sets
+`GeoPackageSyncStoreOptions.AllowUnencryptedStore`. The dependency-injection
+registration creates the key and keeps it in the platform's secure storage. With a
+plaintext provider, opening an encrypted store fails before anything is written.
+See [encrypted offline storage](../guides/encrypted-offline-storage.md) for key
+handling and physical-device validation.
 
 ### Method 1: Project Templates (Recommended)
 

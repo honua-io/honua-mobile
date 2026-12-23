@@ -158,7 +158,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         const string packageId = "native-replica";
         const string sourceId = "inspections";
         const string layerKey = $"sdk-package:{packageId}:{sourceId}";
-        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg") };
+        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg"), AllowUnencryptedStore = true };
         var manifest = new OfflinePackageManifest
         {
             PackageId = packageId,
@@ -706,7 +706,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             const string packageId = "offline-patch";
             var note = $"replayed-{Guid.NewGuid():N}";
-            var options = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "offline-patch.gpkg") };
+            var options = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "offline-patch.gpkg"), AllowUnencryptedStore = true };
             var store = new GeoPackageSyncStore(options);
             await store.InitializeAsync();
             await store.EnqueueAsync(new OfflineEditOperation
@@ -1089,6 +1089,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         => new(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, $"sync-store-{Guid.NewGuid():N}.gpkg"),
+            AllowUnencryptedStore = true,
         });
 
     private FeatureSource FeatureSource()

@@ -79,6 +79,10 @@ owns the portable package manifest and sync engine; the mobile app still owns
 GeoPackage storage, native file placement, connectivity, permissions, and
 background scheduling.
 
+With Honua packages newer than 0.1.0, the offline store is encrypted and its key is kept in
+the platform's secure storage. With 0.1.0 the store is plaintext unless you set
+`GeoPackageSyncStoreOptions.EncryptionKey`.
+
 The checked-in manifest expects a service named `mobile_offline_demo` with the editable
 layer `68910` and the read-only context layer `68920`. Change
 `CreateOfflinePackageManifest()` in `MauiProgram.cs` to match a service on your server.
@@ -122,8 +126,8 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 | Platform | Version | Status | Notes |
 |----------|---------|---------|-------|
-| **Android** | API 24+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
-| **iOS** | 15.0+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
+| **Android** | API 24+ | ✅ Full Support | `HonuaMapView`, device location, GeoPackage offline sync |
+| **iOS** | 15.0+ | ✅ Full Support | `HonuaMapView`, device location, GeoPackage offline sync |
 | **Windows** | 10 1809+ | ✅ Supported | `HonuaMapView` (WebView2), offline GeoPackage sync (map-center fallback) |
 
 ## 🎨 Customization

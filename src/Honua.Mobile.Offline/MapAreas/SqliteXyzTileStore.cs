@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using Honua.Mobile.Offline.GeoPackage;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -44,11 +45,12 @@ public sealed class SqliteXyzTileStore : IDisposable, IAsyncDisposable
     internal int PooledConnectionCount => Volatile.Read(ref _pooledCount);
 
     /// <summary>
-    /// Opens or creates a store at an app-owned database path, creating its parent directory as needed.
+    /// Opens or creates a plaintext store at an app-owned database path, creating its parent directory as needed.
+    /// Use <see cref="OpenEncryptedAsync"/> for tiles that must not be readable from the device's file system.
     /// Configure the application's native SQLite provider before opening the store.
     /// Connections are pooled per store instance and can be used concurrently from independent workers.
     /// </summary>
-    public static Task<SqliteXyzTileStore> OpenAsync(string databasePath, CancellationToken ct = default) =>
+    public static Task<SqliteXyzTileStore> OpenUnencryptedAsync(string databasePath, CancellationToken ct = default) =>
         OpenCoreAsync(databasePath, null, ct);
 
     /// <summary>
@@ -118,6 +120,12 @@ public sealed class SqliteXyzTileStore : IDisposable, IAsyncDisposable
             Interlocked.Increment(ref store._createdConnectionCount);
             store.ReturnConnection(connection);
             return store;
+        }
+        catch (SqliteException exception) when (OfflineStoreKeyException.IsKeyMismatch(exception))
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            await store.DisposeAsync().ConfigureAwait(false);
+            throw OfflineStoreKeyException.ForMismatch(fullPath, encryptionKey is not null, exception);
         }
         catch
         {

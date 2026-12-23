@@ -189,7 +189,7 @@ public sealed class HonuaAnnotationLayerTests
     {
         var storePath = Path.Combine(Path.GetTempPath(), $"honua-scene-package-di-{Guid.NewGuid():N}.gpkg");
         using var services = new ServiceCollection()
-            .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath }))
+            .AddSingleton<IGeoPackageSyncStore>(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true }))
             .AddHonuaScenePackageDownload()
             .BuildServiceProvider();
 

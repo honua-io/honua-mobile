@@ -235,6 +235,11 @@ public static class HonuaMobileServiceCollectionExtensions
     /// Registers the SDK-owned offline sync engine with mobile GeoPackage storage adapters.
     /// Requires <see cref="AddHonuaMobileSdk"/> to be called first.
     /// </summary>
+    /// <remarks>
+    /// The store is encrypted. Unless <paramref name="storeOptions"/> carries a key, a random key is created with the
+    /// store and kept in the platform's secure storage. Set <see cref="GeoPackageSyncStoreOptions.AllowUnencryptedStore"/>
+    /// to keep the store in plaintext.
+    /// </remarks>
     /// <param name="services">The service collection.</param>
     /// <param name="storeOptions">GeoPackage store configuration.</param>
     /// <param name="manifest">SDK offline package manifest to sync.</param>
@@ -253,7 +258,9 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton(storeOptions);
         services.AddSingleton(manifest);
         services.AddSingleton(syncOptions ?? new SdkOfflineSyncEngineOptions());
-        services.AddSingleton<GeoPackageSyncStore>();
+        services.TryAddSingleton<IMauiSecureStorage, PlatformMauiSecureStorage>();
+        services.TryAddSingleton<IOfflineStoreKeyProvider, SecureStorageOfflineStoreKeyProvider>();
+        services.AddSingleton(sp => new GeoPackageSyncStore(storeOptions, sp.GetRequiredService<IOfflineStoreKeyProvider>()));
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
         services.TryAddSingleton<IConnectivityStateProvider, AlwaysOnlineConnectivityStateProvider>();
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));

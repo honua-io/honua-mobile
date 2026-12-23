@@ -13,7 +13,7 @@ The mobile packages own mobile-specific runtime concerns:
   reusable `HonuaAuthHttpMessageHandler`, `RefreshingAuthTokenProvider`, and
   `HonuaMobileClient` (gRPC-first with opt-in REST fallback and scene metadata).
 - **Composable encrypted offline storage & SDK sync adapters** (`Honua.Mobile.Offline`):
-  `OfflineSqliteConnectionFactory`, `EncryptedDocumentOutboxStore`,
+  `OfflineSqliteConnectionFactory`, `OfflineDocumentOutboxStore`,
   `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`,
   `SqliteXyzTileStore`, the `GeoPackageSyncStore` facade, and
   `GeoPackageSdkOfflineStoreAdapter` for `Honua.Sdk.Offline.OfflineSyncEngine`.

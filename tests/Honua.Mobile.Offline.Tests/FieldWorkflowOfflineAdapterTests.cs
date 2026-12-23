@@ -49,7 +49,7 @@ public sealed class FieldWorkflowOfflineAdapterTests : IDisposable
         var validation = FormValidator.Validate(form, fieldRecord);
         Assert.True(validation.IsValid);
 
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath });
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
         var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
         await adapter.EnqueueAsync(new OfflineChangeJournalEntry
         {

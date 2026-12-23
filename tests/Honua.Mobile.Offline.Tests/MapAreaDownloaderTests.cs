@@ -22,7 +22,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_WritesGeoPackageAndRegistersMapArea()
     {
         var storePath = Path.Combine(_rootDirectory, "sync-store.gpkg");
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
 
         var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
         {
@@ -76,7 +76,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_SanitizesAreaId_AndKeepsPackageUnderOutputDirectory()
     {
         var storePath = Path.Combine(_rootDirectory, "sync-store.gpkg");
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
 
         var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
         {
@@ -132,7 +132,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_HandlesAreaIdsWithConnectionStringCharacters()
     {
         var storePath = Path.Combine(_rootDirectory, "sync-store.gpkg");
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
 
         var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
         {
@@ -181,7 +181,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_WhenLayerPayloadExceedsLimit_ThrowsInvalidOperationException()
     {
         var storePath = Path.Combine(_rootDirectory, "sync-store.gpkg");
-        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
 
         var oversizedPayload = new byte[4096];
         var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
@@ -309,6 +309,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
         await using (var plaintextStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, "legacy-plain-store.gpkg"),
+            AllowUnencryptedStore = true,
         }))
         {
             packagePath = (await new MapAreaDownloader(httpClient, plaintextStore).DownloadAsync(Request("roads"))).GeoPackagePath;
@@ -362,6 +363,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
         await using (var plaintextStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, "decorated-plain-store.gpkg"),
+            AllowUnencryptedStore = true,
         }))
         {
             packagePath = (await new MapAreaDownloader(httpClient, plaintextStore).DownloadAsync(Request("roads"))).GeoPackagePath;
@@ -402,7 +404,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public void Constructor_InvalidExplicitEncryptionKey_ThrowsArgumentException(string invalidKey)
     {
         var storePath = Path.Combine(_rootDirectory, "sync-store.gpkg");
-        using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
         using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
 
         Assert.Throws<ArgumentException>(() => new MapAreaDownloader(httpClient, store, invalidKey));
@@ -412,7 +414,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_StreamsChunkedPayloadWithoutContentLength_WritesExactBlobAndCleansTempFiles()
     {
         var storePath = Path.Combine(_rootDirectory, "chunked-sync-store.gpkg");
-        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
         var outputDirectory = Path.Combine(_rootDirectory, "chunked-packages");
         var payload = new byte[220_000];
         Random.Shared.NextBytes(payload);
@@ -550,7 +552,7 @@ public sealed class MapAreaDownloaderTests : IDisposable
     public async Task DownloadAsync_WhenSecondRequiredLayerFails_RollsBackTransactionAtomically()
     {
         var storePath = Path.Combine(_rootDirectory, "rollback-sync-store.gpkg");
-        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath });
+        await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = storePath, AllowUnencryptedStore = true });
         var outputDirectory = Path.Combine(_rootDirectory, "rollback-packages");
 
         using var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>

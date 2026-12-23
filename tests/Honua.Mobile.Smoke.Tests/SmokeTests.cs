@@ -222,6 +222,7 @@ public sealed class SmokeTests : IDisposable
         return new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
         });
     }
 

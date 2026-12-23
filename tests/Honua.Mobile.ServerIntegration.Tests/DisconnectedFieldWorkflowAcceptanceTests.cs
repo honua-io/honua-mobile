@@ -327,6 +327,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         var plan = AcceptanceWorkflowPlan.Create(config);
         var evidence = DisconnectedFieldWorkflowEvidence.Started(config, plan);
@@ -396,6 +397,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         await store.InitializeAsync();
         await store.EnqueueAsync(plan.SyncableOperations[0].SyncOperation!);
@@ -433,6 +435,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
             {
                 DatabasePath = config.DatabasePath,
+                AllowUnencryptedStore = true,
             });
             var pendingAfterRestart = await restartedStore.CountPendingAsync();
 
@@ -482,6 +485,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         await store.InitializeAsync();
 
@@ -501,6 +505,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = config.DatabasePath,
+                    AllowUnencryptedStore = true,
                 }));
             var alwaysSuccess = new AlwaysSuccessFeatureClient();
             var sync = new SdkOfflineSyncEngine(
@@ -621,6 +626,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = config.DatabasePath,
+            AllowUnencryptedStore = true,
         });
         var adapter = new GeoPackageSdkOfflineStoreAdapter(store);
         var manifest = CreateManifest(config);

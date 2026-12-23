@@ -92,7 +92,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     public async Task Route1_OfflineTiles_SniffsMagicBytesGzipHandlesHeadAndReturns204OnMiss()
     {
         var dbPath = Path.Combine(_tempDir, "tiles.sqlite");
-        var tileStore = await SqliteXyzTileStore.OpenAsync(dbPath);
+        var tileStore = await SqliteXyzTileStore.OpenUnencryptedAsync(dbPath);
 
         var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01 };
         var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10 };
@@ -267,7 +267,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     public async Task Route3_OfflineStoreFeatures_NormalizesAndReprojectsProjectedFeaturesToRfc7946Wgs84()
     {
         var gpkgPath = Path.Combine(_tempDir, "sync.gpkg");
-        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath });
+        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath, AllowUnencryptedStore = true });
         await syncStore.InitializeAsync();
 
         // Store a GeoServices point in Web Mercator (EPSG:3857) for Seattle (~ -122.3321, 47.6062).
@@ -322,7 +322,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     public async Task Route4_OfflineMapAreaLayer_StreamsBlobFromDownloadedGeoPackage()
     {
         var gpkgPath = Path.Combine(_tempDir, "sync-areas.gpkg");
-        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath });
+        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath, AllowUnencryptedStore = true });
         await syncStore.InitializeAsync();
 
         var expectedPayload = Encoding.UTF8.GetBytes("{\"type\":\"FeatureCollection\",\"features\":[]}");
@@ -381,7 +381,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     public async Task Route5_OfflineSceneAssets_ServesContainedAssetsAndRejectsPathTraversalAndExpiry()
     {
         var gpkgPath = Path.Combine(_tempDir, "sync-scenes.gpkg");
-        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath });
+        var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath, AllowUnencryptedStore = true });
         await syncStore.InitializeAsync();
 
         var sceneDir = Path.Combine(_tempDir, "scene-pkg-1");
@@ -984,7 +984,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     public async Task Route5_SceneCatalogCache_AvoidsPerTileScansAndStillEnforcesExpiryImmediately()
     {
         var gpkgPath = Path.Combine(_tempDir, "sync-scenes-cached.gpkg");
-        await using var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath });
+        await using var syncStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = gpkgPath, AllowUnencryptedStore = true });
         await syncStore.InitializeAsync();
 
         var sceneDir = Path.Combine(_tempDir, "scene-cached-1");

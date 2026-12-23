@@ -91,7 +91,7 @@ internal static class WindowsMapSmoke
                 var fixture = Path.Combine(AppContext.BaseDirectory, "map-smoke-world.pmtiles");
                 var bytes = await File.ReadAllBytesAsync(fixture, ct);
                 var tileOffset = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(56)));
-                var store = await SqliteXyzTileStore.OpenAsync(Path.ChangeExtension(resultFile, ".sqlite"), ct);
+                var store = await SqliteXyzTileStore.OpenUnencryptedAsync(Path.ChangeExtension(resultFile, ".sqlite"), ct);
                 await store.WriteAsync("survey", 0, 0, 0, bytes[tileOffset..], ct);
                 var registry = services.GetRequiredService<IHonuaLocalResourceRegistry>();
                 registry.RegisterSqliteTileStore("survey", store);
