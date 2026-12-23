@@ -716,10 +716,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             });
             Assert.True(delete.Succeeded, delete.Error?.Message);
         }
-        catch (HonuaMobileApiException ex)
-        {
-            throw new Xunit.Sdk.XunitException($"Attachment request failed: {ex.Message}; response: {ex.ResponseBody}");
-        }
         finally
         {
             if (objectId is not null)

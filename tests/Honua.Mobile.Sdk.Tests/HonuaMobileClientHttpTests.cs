@@ -2,8 +2,11 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.GeoServices.FeatureServer.Models;
+using Honua.Sdk.OgcFeatures.Exceptions;
 using Honua.Sdk.OgcFeatures.Models;
 
 namespace Honua.Mobile.Sdk.Tests;
@@ -367,19 +370,19 @@ public sealed class HonuaMobileClientHttpTests
         Assert.Equal(1, links.GetArrayLength());
         Assert.Equal("self", links[0].GetProperty("rel").GetString());
 
-        var oversizedBody = new string('e', HonuaMobileClient.MaxErrorBodyChars + 1024);
+        var oversizedBody = new string('e', ServerFailure.MaxErrorBodyChars + 1024);
         var errorHandler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
         {
             Content = new StringContent(oversizedBody, Encoding.UTF8, "text/plain"),
         }));
 
         using var errorClient = CreateClient(errorHandler, maxResponseContentBufferSize: 8);
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => errorClient.GetOgcCollectionsAsync());
+        var ex = await Assert.ThrowsAsync<HonuaRequestException>(() => errorClient.GetOgcCollectionsAsync());
 
-        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+        Assert.Equal((int)HttpStatusCode.BadGateway, ex.HttpStatus);
         Assert.NotNull(ex.ResponseBody);
         Assert.EndsWith(" [truncated]", ex.ResponseBody, StringComparison.Ordinal);
-        Assert.Equal(HonuaMobileClient.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
+        Assert.Equal(ServerFailure.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
     }
 
     [Fact]
@@ -694,7 +697,7 @@ public sealed class HonuaMobileClientHttpTests
         }));
         using var client = CreateClient(handler, maxResponseContentBufferSize: 8);
 
-        var error = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.PatchOgcItemAsync(new OgcPatchItemRequest
+        var error = await Assert.ThrowsAsync<HonuaOgcFeaturesException>(() => client.PatchOgcItemAsync(new OgcPatchItemRequest
         {
             CollectionId = "buildings",
             FeatureId = "building-1",
@@ -702,7 +705,7 @@ public sealed class HonuaMobileClientHttpTests
         }));
 
         Assert.Equal(1, handler.RequestCount);
-        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        Assert.Equal(409, error.HttpStatus);
         Assert.Equal(responseBody, error.ResponseBody);
     }
 
@@ -732,7 +735,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task SendJsonAsync_NonSuccessStatusCode_ThrowsHonuaMobileApiException()
+    public async Task QueryAsync_NonSuccessStatusCode_ThrowsTheReasonOfTheServer()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
         {
@@ -743,17 +746,17 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.QueryAsync(new FeatureQueryRequest
+        var ex = await Assert.ThrowsAnyAsync<HonuaException>(() => client.QueryAsync(new FeatureQueryRequest
         {
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         }));
 
-        Assert.Equal(HttpStatusCode.InternalServerError, ex.StatusCode);
-        Assert.Contains("500", ex.Message);
+        Assert.Equal(500, ex.HttpStatus);
+        Assert.Equal(HonuaFailureKind.Unavailable, ex.FailureKind);
     }
 
     [Fact]
-    public async Task SendJsonAsync_404_ThrowsHonuaMobileApiException()
+    public async Task SendJsonAsync_404_ThrowsTheStatusOfTheServer()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
         {
@@ -764,15 +767,15 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         var client = CreateClient(handler);
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.GetOgcCollectionsAsync());
+        var ex = await Assert.ThrowsAsync<HonuaRequestException>(() => client.GetOgcCollectionsAsync());
 
-        Assert.Equal(HttpStatusCode.NotFound, ex.StatusCode);
+        Assert.Equal((int)HttpStatusCode.NotFound, ex.HttpStatus);
     }
 
     [Fact]
     public async Task SendJsonAsync_OversizedErrorBody_TruncatesAtMaxErrorBodyChars()
     {
-        var oversizedBody = new string('x', HonuaMobileClient.MaxErrorBodyChars + 20_000);
+        var oversizedBody = new string('x', ServerFailure.MaxErrorBodyChars + 20_000);
         var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
@@ -782,12 +785,12 @@ public sealed class HonuaMobileClientHttpTests
         });
 
         using var client = CreateClient(handler);
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.GetOgcCollectionsAsync());
+        var ex = await Assert.ThrowsAsync<HonuaRequestException>(() => client.GetOgcCollectionsAsync());
 
-        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+        Assert.Equal((int)HttpStatusCode.BadGateway, ex.HttpStatus);
         Assert.NotNull(ex.ResponseBody);
         Assert.EndsWith(" [truncated]", ex.ResponseBody, StringComparison.Ordinal);
-        Assert.Equal(HonuaMobileClient.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
+        Assert.Equal(ServerFailure.MaxErrorBodyChars + " [truncated]".Length, ex.ResponseBody!.Length);
     }
 
     [Fact]
@@ -862,7 +865,7 @@ public sealed class HonuaMobileClientHttpTests
             capturedAuthHeader = request.Headers.Authorization?.ToString();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("{\"addResults\":[]}", Encoding.UTF8, "application/json"),
+                Content = new StringContent("{\"addResults\":[{\"objectId\":1,\"success\":true}]}", Encoding.UTF8, "application/json"),
             });
         });
 
@@ -957,7 +960,7 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task QueryAsync_WhenFeatureServerFails_PreservesInnerException()
+    public async Task QueryAsync_WhenFeatureServerFails_KeepsTheAnswer()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
@@ -971,13 +974,14 @@ public sealed class HonuaMobileClientHttpTests
             PreferGrpcForFeatureQueries = false,
         });
 
-        var ex = await Assert.ThrowsAsync<HonuaMobileApiException>(() => client.QueryAsync(new FeatureQueryRequest
+        var ex = await Assert.ThrowsAnyAsync<HonuaException>(() => client.QueryAsync(new FeatureQueryRequest
         {
             Source = new FeatureSource { ServiceId = "assets", LayerId = 0 },
         }));
 
-        Assert.Equal(HttpStatusCode.InternalServerError, ex.StatusCode);
-        Assert.NotNull(ex.InnerException);
+        Assert.Equal(500, ex.HttpStatus);
+        Assert.Contains("boom", ex.Message);
+        Assert.Contains("boom", Assert.IsType<HonuaFeatureServerException>(ex).ResponseBody);
     }
 
     [Fact]

@@ -62,6 +62,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
 
+    /// <summary>Answers every request in place of the server.</summary>
+    public Func<HttpContext, Task>? AnswerInstead { get; set; }
+
     /// <summary>Gives the HTTP status of the answer to an OGC API Features query.</summary>
     public Func<Task<int>> ReplyToOgcQuery { get; set; } = () => Task.FromResult(StatusCodes.Status200OK);
 
@@ -85,7 +88,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             kestrel.Listen(IPAddress.Loopback, GrpcUri.Port, listen => listen.Protocols = HttpProtocols.Http2);
         });
         _app = builder.Build();
-        _app.Run(HandleAsync);
+        _app.Run(context => (AnswerInstead ?? HandleAsync)(context));
         await _app.StartAsync();
     }
 

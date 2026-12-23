@@ -20,7 +20,7 @@ public sealed partial class HonuaMobileClient
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> describing available collections.</returns>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public async Task<JsonDocument> GetOgcCollectionsAsync(CancellationToken ct = default)
     {
         // Honua.Sdk.OgcFeatures 6.4.0 ListCollectionsAsync strips top-level envelope metadata (such as
@@ -41,25 +41,23 @@ public sealed partial class HonuaMobileClient
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the matched items.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public async Task<JsonDocument> GetOgcItemsAsync(OgcItemsRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         if (TryBuildOgcItemsParams(request, out var query))
         {
-            try
-            {
-                using var deadline = CreateStreamingRequestDeadline(ct);
-                using var response = await _streamingOgcFeaturesClient
-                    .GetItemsRawAsync(request.CollectionId, query, deadline.Token)
-                    .ConfigureAwait(false);
-                return await ParseJsonResponseAsync(response, deadline.Token).ConfigureAwait(false);
-            }
-            catch (HonuaOgcFeaturesException ex)
-            {
-                throw ToMobileApiException("OGC Features", ex);
-            }
+            return await SendAsync(
+                async () =>
+                {
+                    using var deadline = CreateStreamingRequestDeadline(ct);
+                    using var response = await _streamingOgcFeaturesClient
+                        .GetItemsRawAsync(request.CollectionId, query, deadline.Token)
+                        .ConfigureAwait(false);
+                    return await ParseJsonResponseAsync(response, deadline.Token).ConfigureAwait(false);
+                },
+                ct).ConfigureAwait(false);
         }
 
         // Non-standard response format strings outside OgcFeaturesFormat fall back to raw REST transport.
@@ -79,7 +77,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the server response for the created item.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public Task<JsonDocument> CreateOgcItemAsync(OgcCreateItemRequest request, CancellationToken ct = default)
         => CreateOgcItemAsync(request, idempotencyKey: null, ct);
 
@@ -93,7 +91,7 @@ public sealed partial class HonuaMobileClient
     /// <returns>A <see cref="JsonDocument"/> containing the server response for the created item.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="HonuaIdempotencyNotSupportedException">Thrown when there is a key.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public async Task<JsonDocument> CreateOgcItemAsync(
         OgcCreateItemRequest request,
         string? idempotencyKey,
@@ -104,18 +102,16 @@ public sealed partial class HonuaMobileClient
 
         if (TryToOgcFeature(request.Feature, out var feature))
         {
-            try
-            {
-                using var deadline = CreateStreamingRequestDeadline(ct);
-                var created = await _streamingOgcFeaturesClient
-                    .CreateItemAsync(request.CollectionId, feature, deadline.Token)
-                    .ConfigureAwait(false);
-                return JsonSerializer.SerializeToDocument(created, HonuaMobileOgcJsonContext.Default.OgcFeature);
-            }
-            catch (HonuaOgcFeaturesException ex)
-            {
-                throw ToMobileApiException("OGC Features", ex);
-            }
+            return await SendAsync(
+                async () =>
+                {
+                    using var deadline = CreateStreamingRequestDeadline(ct);
+                    var created = await _streamingOgcFeaturesClient
+                        .CreateItemAsync(request.CollectionId, feature, deadline.Token)
+                        .ConfigureAwait(false);
+                    return JsonSerializer.SerializeToDocument(created, HonuaMobileOgcJsonContext.Default.OgcFeature);
+                },
+                ct).ConfigureAwait(false);
         }
 
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items";
@@ -134,7 +130,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public Task<JsonDocument> ReplaceOgcItemAsync(OgcReplaceItemRequest request, CancellationToken ct = default)
         => ReplaceOgcItemAsync(request, idempotencyKey: null, ct);
 
@@ -153,19 +149,17 @@ public sealed partial class HonuaMobileClient
 
         if (TryToOgcFeature(request.Feature, out var feature))
         {
-            try
-            {
-                using var deadline = CreateStreamingRequestDeadline(ct);
-                var replaced = await SendWithKeyAsync(
-                    idempotencyKey,
-                    () => _streamingOgcFeaturesClient.UpdateItemAsync(
-                        request.CollectionId, request.FeatureId, feature, deadline.Token)).ConfigureAwait(false);
-                return JsonSerializer.SerializeToDocument(replaced, HonuaMobileOgcJsonContext.Default.OgcFeature);
-            }
-            catch (HonuaOgcFeaturesException ex)
-            {
-                throw ToMobileApiException("OGC Features", ex);
-            }
+            return await SendAsync(
+                async () =>
+                {
+                    using var deadline = CreateStreamingRequestDeadline(ct);
+                    var replaced = await SendWithKeyAsync(
+                        idempotencyKey,
+                        () => _streamingOgcFeaturesClient.UpdateItemAsync(
+                            request.CollectionId, request.FeatureId, feature, deadline.Token)).ConfigureAwait(false);
+                    return JsonSerializer.SerializeToDocument(replaced, HonuaMobileOgcJsonContext.Default.OgcFeature);
+                },
+                ct).ConfigureAwait(false);
         }
 
         var path = $"/ogc/features/collections/{Uri.EscapeDataString(request.CollectionId)}/items/{Uri.EscapeDataString(request.FeatureId)}";
@@ -185,7 +179,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public Task<JsonDocument> PatchOgcItemAsync(OgcPatchItemRequest request, CancellationToken ct = default)
         => PatchOgcItemAsync(request, idempotencyKey: null, ct);
 
@@ -201,17 +195,15 @@ public sealed partial class HonuaMobileClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        try
-        {
-            using var deadline = CreateStreamingRequestDeadline(ct);
-            return await SendWithKeyAsync(
-                idempotencyKey,
-                () => _streamingOgcFeaturesClient.PatchItemDocumentAsync(request, deadline.Token)).ConfigureAwait(false);
-        }
-        catch (HonuaOgcFeaturesException ex)
-        {
-            throw ToMobileApiException("OGC Features", ex);
-        }
+        return await SendAsync(
+            async () =>
+            {
+                using var deadline = CreateStreamingRequestDeadline(ct);
+                return await SendWithKeyAsync(
+                    idempotencyKey,
+                    () => _streamingOgcFeaturesClient.PatchItemDocumentAsync(request, deadline.Token)).ConfigureAwait(false);
+            },
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -221,7 +213,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="JsonDocument"/> containing the server response.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="HonuaMobileApiException">Thrown when the server returns a non-success HTTP status code.</exception>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The server refused the request or gave no answer.</exception>
     public Task<JsonDocument> DeleteOgcItemAsync(OgcDeleteItemRequest request, CancellationToken ct = default)
         => DeleteOgcItemAsync(request, idempotencyKey: null, ct);
 

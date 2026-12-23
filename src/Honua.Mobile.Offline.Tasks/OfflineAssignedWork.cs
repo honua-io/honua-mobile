@@ -5,6 +5,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Field.Tasks;
 
 namespace Honua.Mobile.Offline.Tasks;
@@ -206,7 +207,7 @@ public sealed class OfflineAssignedWork
             {
                 summary = await readAssetSummary(_scope, task, ct).ConfigureAwait(false);
             }
-            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+            catch (Exception ex) when (GetRefusalStatus(ex) is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
             {
                 summary = null;
             }
@@ -242,7 +243,7 @@ public sealed class OfflineAssignedWork
             {
                 form = await readPinnedForm(_scope, task, formRef, ct).ConfigureAwait(false);
             }
-            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+            catch (Exception ex) when (GetRefusalStatus(ex) is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
             {
                 form = null;
             }
@@ -764,10 +765,10 @@ public sealed class OfflineAssignedWork
                         LastErrorHttpStatus = ex.HttpStatus
                     };
                 }
-                catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound
+                catch (Exception ex) when (GetRefusalStatus(ex) is HttpStatusCode.Forbidden or HttpStatusCode.NotFound
                     or HttpStatusCode.Conflict or HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
                 {
-                    var statusCode = (int)ex.StatusCode.Value;
+                    var statusCode = (int)GetRefusalStatus(ex)!;
                     outcome = command with
                     {
                         Status = AssignedCommandStatus.Rejected,
@@ -948,7 +949,21 @@ public sealed class OfflineAssignedWork
     private static int? ExtractHttpStatus(Exception ex) => ex switch
     {
         WorkTaskApiException api => api.HttpStatus,
-        HttpRequestException http when http.StatusCode is { } code => (int)code,
+        _ => (int?)GetRefusalStatus(ex)
+    };
+
+    /// <summary>
+    /// HTTP status of a request that a callback of the app sent. gRPC has no HTTP status, so its failure kind gives one.
+    /// </summary>
+    private static HttpStatusCode? GetRefusalStatus(Exception ex) => ex switch
+    {
+        WorkTaskApiException => null,
+        HttpRequestException http => http.StatusCode,
+        HonuaException { HttpStatus: { } status } => (HttpStatusCode)status,
+        HonuaException { FailureKind: HonuaFailureKind.Authorization } => HttpStatusCode.Forbidden,
+        HonuaException { FailureKind: HonuaFailureKind.NotFound } => HttpStatusCode.NotFound,
+        HonuaException { FailureKind: HonuaFailureKind.Conflict } => HttpStatusCode.Conflict,
+        HonuaException { FailureKind: HonuaFailureKind.Validation } => HttpStatusCode.BadRequest,
         _ => null
     };
 
@@ -958,6 +973,7 @@ public sealed class OfflineAssignedWork
         HttpRequestException { StatusCode: null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests } => true,
         HttpRequestException { StatusCode: >= HttpStatusCode.InternalServerError } => true,
         TimeoutException => true,
+        HonuaException and not WorkTaskApiException => ((HonuaException)ex).Retryable == true,
         _ => false
     };
 

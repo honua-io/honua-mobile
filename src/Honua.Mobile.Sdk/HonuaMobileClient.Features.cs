@@ -8,7 +8,6 @@ using Honua.Sdk.GeoServices.FeatureServer;
 using Honua.Sdk.GeoServices.FeatureServer.Conversion;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
-using Honua.Sdk.OgcFeatures.Exceptions;
 
 namespace Honua.Mobile.Sdk;
 
@@ -28,12 +27,12 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            return await QueryOgcFeaturesSdkAsync(request, ct).ConfigureAwait(false);
+            return await SendAsync(() => _ogcFeaturesClient.QueryAsync(request, ct), ct).ConfigureAwait(false);
         }
 
         if (HasFeatureServerSource(request.Source))
         {
-            return await QueryFeatureServerSdkAsync(request, ct).ConfigureAwait(false);
+            return await SendAsync(() => QueryFeatureServerSdkAsync(request, ct), ct).ConfigureAwait(false);
         }
 
         throw CreateMissingSourceException(nameof(request));
@@ -53,7 +52,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            await foreach (var page in QueryOgcFeaturesSdkPagesAsync(request, ct).ConfigureAwait(false))
+            await foreach (var page in SendPagesAsync(_ogcFeaturesClient.QueryPagesAsync(request, ct), ct).ConfigureAwait(false))
             {
                 yield return page;
             }
@@ -63,7 +62,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasFeatureServerSource(request.Source))
         {
-            await foreach (var page in QueryFeatureServerSdkPagesAsync(request, ct).ConfigureAwait(false))
+            await foreach (var page in SendPagesAsync(QueryFeatureServerSdkPagesAsync(request, ct), ct).ConfigureAwait(false))
             {
                 yield return page;
             }
@@ -98,6 +97,7 @@ public sealed partial class HonuaMobileClient
     /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A provider-neutral feature edit response.</returns>
+    /// <exception cref="Honua.Sdk.Abstractions.HonuaException">The whole request failed. A refused feature is a result instead.</exception>
     /// <exception cref="ArgumentException">The source has no collection and no service and layer, or the key is not usable.</exception>
     /// <exception cref="HonuaIdempotencyNotSupportedException">The edit adds OGC API Features items and has a key.</exception>
     public async Task<FeatureEditResponse> ApplyEditsAsync(
@@ -109,13 +109,13 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            return await ApplyOgcSdkEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
+            return await SendAsync(() => ApplyOgcSdkEditsAsync(request, idempotencyKey, ct), ct).ConfigureAwait(false);
         }
 
         if (HasFeatureServerSource(request.Source))
         {
             EnsureFeatureServerEditsSupported(request);
-            return await ApplyFeatureServerSdkEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
+            return await SendAsync(() => ApplyFeatureServerSdkEditsAsync(request, idempotencyKey, ct), ct).ConfigureAwait(false);
         }
 
         throw CreateMissingSourceException(nameof(request));
@@ -169,44 +169,6 @@ public sealed partial class HonuaMobileClient
         }
     }
 
-    private async Task<FeatureQueryResult> QueryOgcFeaturesSdkAsync(FeatureQueryRequest request, CancellationToken ct)
-    {
-        try
-        {
-            return await _ogcFeaturesClient.QueryAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaOgcFeaturesException ex)
-        {
-            throw ToMobileApiException("OGC Features", ex);
-        }
-    }
-
-    private async IAsyncEnumerable<FeatureQueryResult> QueryOgcFeaturesSdkPagesAsync(
-        FeatureQueryRequest request,
-        [EnumeratorCancellation] CancellationToken ct)
-    {
-        await using var enumerator = _ogcFeaturesClient.QueryPagesAsync(request, ct).GetAsyncEnumerator(ct);
-        while (true)
-        {
-            FeatureQueryResult? page;
-            try
-            {
-                if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
-                {
-                    yield break;
-                }
-
-                page = enumerator.Current;
-            }
-            catch (HonuaOgcFeaturesException ex)
-            {
-                throw ToMobileApiException("OGC Features", ex);
-            }
-
-            yield return page;
-        }
-    }
-
     private async Task<FeatureQueryResult> QueryFeatureServerSdkAsync(FeatureQueryRequest request, CancellationToken ct)
     {
         if (CanUseGrpcForQueries)
@@ -222,14 +184,7 @@ public sealed partial class HonuaMobileClient
         }
 
         EnsureFeatureQueryRestAllowed();
-        try
-        {
-            return await _featureServerClient.QueryAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer", ex);
-        }
+        return await _featureServerClient.QueryAsync(request, ct).ConfigureAwait(false);
     }
 
     private IAsyncEnumerable<FeatureQueryResult> QueryFeatureServerSdkPagesAsync(
@@ -242,31 +197,10 @@ public sealed partial class HonuaMobileClient
             token => QueryFeatureServerSdkRestPagesAsync(request, token),
             ct);
 
-    private async IAsyncEnumerable<FeatureQueryResult> QueryFeatureServerSdkRestPagesAsync(
-        FeatureQueryRequest request,
-        [EnumeratorCancellation] CancellationToken ct)
+    private IAsyncEnumerable<FeatureQueryResult> QueryFeatureServerSdkRestPagesAsync(FeatureQueryRequest request, CancellationToken ct)
     {
         EnsureFeatureQueryRestAllowed();
-        await using var restEnumerator = _featureServerClient.QueryPagesAsync(request, ct).GetAsyncEnumerator(ct);
-        while (true)
-        {
-            FeatureQueryResult? page;
-            try
-            {
-                if (!await restEnumerator.MoveNextAsync().ConfigureAwait(false))
-                {
-                    yield break;
-                }
-
-                page = restEnumerator.Current;
-            }
-            catch (HonuaFeatureServerException ex)
-            {
-                throw ToMobileApiException("FeatureServer", ex);
-            }
-
-            yield return page;
-        }
+        return _featureServerClient.QueryPagesAsync(request, ct);
     }
 
     private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(
@@ -278,15 +212,8 @@ public sealed partial class HonuaMobileClient
         }
 
         var writeCount = request.Updates.Count + request.Patches.Count + request.DeleteIds.Count + request.DeleteObjectIds.Count;
-        try
-        {
-            return await SendWithKeyAsync(
-                idempotencyKey, () => _ogcFeaturesClient.ApplyEditsAsync(request, ct), writeCount).ConfigureAwait(false);
-        }
-        catch (HonuaOgcFeaturesException ex)
-        {
-            throw ToMobileApiException("OGC Features", ex);
-        }
+        return await SendWithKeyAsync(
+            idempotencyKey, () => _ogcFeaturesClient.ApplyEditsAsync(request, ct), writeCount).ConfigureAwait(false);
     }
 
     private static void EnsureFeatureServerEditsSupported(FeatureEditRequest request)
@@ -319,27 +246,11 @@ public sealed partial class HonuaMobileClient
             Adds = [.. request.Adds.Select(WithGeoServicesGeometry)],
             Updates = [.. request.Updates.Select(WithGeoServicesGeometry)],
         };
-        try
-        {
-            var response = await SendWithKeyAsync(
-                idempotencyKey, () => _featureServerClient.ApplyEditsAsync(geoServicesRequest, ct)).ConfigureAwait(false);
-            return HasResults(response) ? response : response with
-            {
-                Error = new FeatureEditError { Message = "FeatureServer applyEdits response is malformed: missing edit result arrays." },
-            };
-        }
-        catch (HonuaFeatureServerException ex) when (ex.FailureReceipt?.TransportStatus == (int)HttpStatusCode.OK)
-        {
-            return new FeatureEditResponse
-            {
-                ProviderName = _featureServerClient.ProviderName,
-                Error = new FeatureEditError { Code = ex.GeoServicesErrorCode, Message = ex.Message },
-            };
-        }
-        catch (HonuaFeatureServerException ex)
-        {
-            throw ToMobileApiException("FeatureServer", ex);
-        }
+        var response = await SendWithKeyAsync(
+            idempotencyKey, () => _featureServerClient.ApplyEditsAsync(geoServicesRequest, ct)).ConfigureAwait(false);
+        return HasResults(response)
+            ? response
+            : throw new HonuaFeatureServerException(HttpStatusCode.OK, "FeatureServer applyEdits response is malformed: missing edit result arrays.");
     }
 
     /// <summary>Apps may use GeoJSON, but this transport takes GeoServices JSON and the shared client does not convert.</summary>

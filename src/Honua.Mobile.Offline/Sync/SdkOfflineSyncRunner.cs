@@ -52,7 +52,7 @@ public sealed class SdkOfflineSyncRunner : IOfflineSyncRunner
                 .ToArray();
         }
         catch (Exception ex) when (!ct.IsCancellationRequested
-            && ex is HonuaException or HonuaMobileApiException or HonuaMobileAuthException or OperationCanceledException)
+            && ex is HonuaException or OperationCanceledException)
         {
             var problem = MobileSyncProblemHelper.FromException(ex);
             return [new SyncFailure(_manifest.PackageId, problem.Message, problem.Retryable)];

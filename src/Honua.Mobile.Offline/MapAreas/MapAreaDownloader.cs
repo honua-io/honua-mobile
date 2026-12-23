@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
 using Microsoft.Data.Sqlite;
 
 using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
@@ -103,16 +104,14 @@ public sealed class MapAreaDownloader : IMapAreaDownloader
             foreach (var layer in request.Layers.OrderBy(layer => layer.Priority))
             {
                 var url = ApplyTemplate(layer.SourceUrl, request);
-                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
+                using var response = await ServerFailure.RunAsync(
+                    () => _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct), ct).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode && !layer.Required)
                 {
-                    if (layer.Required)
-                    {
-                        response.EnsureSuccessStatusCode();
-                    }
-
                     continue;
                 }
+
+                await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
 
                 var contentType = layer.ContentType ?? response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
                 var payloadBytes = await StreamLayerPayloadToStoreAsync(
@@ -261,7 +260,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
         bool isEncrypted,
         CancellationToken ct)
     {
-        await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var sourceStream = await ServerAnswerStream.OpenAsync(content, ct).ConfigureAwait(false);
         var buffer = ArrayPool<byte>.Shared.Rent(81920);
 
         try
@@ -344,7 +343,7 @@ VALUES ('honua_layer_payloads', 'attributes', 'honua_layer_payloads', 'Layer pay
                 bufferSize: 81920,
                 FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
 
-            await using var sourceStream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var sourceStream = await ServerAnswerStream.OpenAsync(content, ct).ConfigureAwait(false);
             return await StageAndWriteChunkedPayloadAsync(
                 sourceStream,
                 tempFile,

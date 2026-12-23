@@ -5,6 +5,7 @@ using System.Net;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -74,13 +75,13 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         {
             response = await _inner.ApplyEditsAsync(request, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (IsBeforeSending(ex))
+        catch (Exception ex) when (IsBeforeSending(ex) || IsRefusal((ex as HonuaException)?.HttpStatus))
         {
             await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
             throw;
         }
 
-        if (!response.Succeeded && IsRefusal(response.Error ?? response.AddResults.Select(result => result.Error).FirstOrDefault()))
+        if (!response.Succeeded && IsRefusal((response.Error ?? response.AddResults.Select(result => result.Error).FirstOrDefault())?.Code))
         {
             await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
         }
@@ -104,21 +105,24 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             await queryClient.QueryAsync(
                 new FeatureQueryRequest { Source = source, Limit = 1, IncludeGeometry = false }, cancellationToken).ConfigureAwait(false);
         }
-        catch (HonuaMobileApiException ex) when (!MobileSyncProblemHelper.FromException(ex).Retryable)
+        catch (HonuaException ex) when (!MobileSyncProblemHelper.FromException(ex).Retryable)
         {
             // A final answer shows that the server is working. The add gets its own.
         }
     }
 
     private static bool IsBeforeSending(Exception exception)
-        => exception is ArgumentException or NotSupportedException or HonuaMobileAuthException or HttpRequestException
+    {
+        var cause = exception is HonuaTransportException ? exception.InnerException : exception;
+        return cause is ArgumentException or NotSupportedException or HonuaMobileAuthException or HttpRequestException
         {
             HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
                 or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError,
         };
+    }
 
-    private static bool IsRefusal(FeatureEditError? error)
-        => (HttpStatusCode?)error?.Code is
+    private static bool IsRefusal(int? httpStatus)
+        => (HttpStatusCode?)httpStatus is
             >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout;
 
     private async Task<FeatureEditResponse> SendAsync(
@@ -144,9 +148,14 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         catch (Exception ex) when (ex is not MobileSyncException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var problem = ex is NotSupportedException && request.Patches.Count == 0
-                ? new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, ex.Message, Retryable: false)
-                : MobileSyncProblemHelper.FromException(ex);
+            var problem = ex switch
+            {
+                NotSupportedException when request.Patches.Count == 0 =>
+                    new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, ex.Message, Retryable: false),
+                HonuaException refused when IsFirstAttemptStillRunning(refused.HttpStatus, refused.Message) =>
+                    CreateStillRunningProblem(refused.Message),
+                _ => MobileSyncProblemHelper.FromException(ex),
+            };
             if (problem.PausesSync)
             {
                 throw new MobileSyncException(problem, ex);
@@ -175,8 +184,8 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             return null;
         }
 
-        var problem = IsFirstAttemptStillRunning(error)
-            ? new MobileSyncProblem(MobileSyncProblemCategory.Transport, error.Message, Retryable: true)
+        var problem = IsFirstAttemptStillRunning(error.Code, error.Message)
+            ? CreateStillRunningProblem(error.Message)
             : MobileSyncProblemHelper.FromErrorCode(error.Code, error.Message);
         if (problem.PausesSync)
         {
@@ -190,9 +199,12 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
     /// The server answers 409 when a repeat arrives before it has finished the first attempt. That is not an edit
     /// conflict: a later repeat gets the answer of the first attempt.
     /// </summary>
-    private static bool IsFirstAttemptStillRunning(FeatureEditError error)
-        => error.Code == (int)HttpStatusCode.Conflict &&
-           error.Message.Contains("same Idempotency-Key is already being processed", StringComparison.OrdinalIgnoreCase);
+    private static bool IsFirstAttemptStillRunning(int? code, string message)
+        => code == (int)HttpStatusCode.Conflict &&
+           message.Contains("same Idempotency-Key is already being processed", StringComparison.OrdinalIgnoreCase);
+
+    private static MobileSyncProblem CreateStillRunningProblem(string message)
+        => new(MobileSyncProblemCategory.Transport, message, Retryable: true);
 
     /// <summary>
     /// The engine decides from HTTP codes and knows only some of the retryable ones. It also takes any message that

@@ -7,6 +7,7 @@ using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Abstractions.Auth;
 using Honua.Sdk.Field.Tasks;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Tasks.Tests;
 
@@ -257,8 +258,10 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
         Assert.Single(afterRevoke.Commands);
     }
 
-    [Fact]
-    public async Task AssetRequestPhotosSurviveInterruptedUploadRestartLostReceiptAndRevocationRecovery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AssetRequestPhotosSurviveInterruptedUploadRestartLostReceiptAndRevocationRecovery(bool isRefusedOverGrpc)
     {
         var scope = AssignedWorkScope.ForFederatedAccount(new Uri("https://honua.test"), "https://idp.test", "sub-o3", "assets", "worker");
         var photo1Id = Guid.NewGuid();
@@ -338,7 +341,9 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
                 if (mode == "lost-create-receipt")
                     throw new HttpRequestException("Lost response after commit.");
                 if (mode == "revoked-403")
-                    throw new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden);
+                    throw isRefusedOverGrpc
+                        ? new HonuaGrpcException(Grpc.Core.StatusCode.PermissionDenied, "Forbidden")
+                        : new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden);
 
                 return Task.FromResult(new WorkTaskReceipt
                 {

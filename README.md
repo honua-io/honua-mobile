@@ -182,6 +182,29 @@ await foreach (var page in client.QueryPagesAsync(request))
 Transport security is enforced -- API keys and bearer tokens are never sent over plain HTTP
 unless explicitly permitted for local development.
 
+### Failed Requests
+
+Every failed query, edit, attachment request and download throws a `HonuaException` from
+`Honua.Sdk.Abstractions`, on gRPC, GeoServices REST and OGC API Features alike. `FailureKind`, `MachineCode`,
+`HttpStatus`, `Retryable` and `RetryAfter` say what happened and whether to try again; the message has the
+server's reason. `HonuaTransportException` means that no answer arrived, for example on a timeout or a refused
+connection. Only the failure of a single feature or attachment in an accepted request is a result with an `Error`.
+
+```csharp
+try
+{
+    await client.ApplyEditsAsync(edits, ct);
+}
+catch (HonuaTransportException)
+{
+    ShowOffline();
+}
+catch (HonuaException ex)
+{
+    ShowProblem(ex.Message, canRetry: ex.Retryable == true);
+}
+```
+
 ### Platform Composition Scope
 
 This repository focuses on reusable mobile GIS runtime primitives rather than vertical

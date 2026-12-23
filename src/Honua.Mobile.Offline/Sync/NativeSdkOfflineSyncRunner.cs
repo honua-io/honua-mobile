@@ -72,7 +72,7 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
                     ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested
-                && ex is HonuaException or HonuaMobileAuthException or HttpRequestException or TimeoutException
+                && ex is HonuaException or HttpRequestException or TimeoutException
                     or OperationCanceledException or InvalidOperationException or NotSupportedException)
             {
                 failures.Add(new SyncFailure(source.SourceId, ex.Message, MobileSyncProblemHelper.FromException(ex).Retryable));

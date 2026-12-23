@@ -3,15 +3,14 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using Honua.Mobile.Sdk.Auth;
 using Honua.Mobile.Sdk.Security;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Abstractions.Scenes;
 using Honua.Sdk.GeoServices.FeatureServer;
-using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
 using Honua.Sdk.OgcFeatures;
-using Honua.Sdk.OgcFeatures.Exceptions;
 using Honua.Sdk.Scenes;
 
 namespace Honua.Mobile.Sdk;
@@ -207,19 +206,29 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private static bool HasFeatureServerSource(FeatureSource source)
         => !string.IsNullOrWhiteSpace(source.ServiceId) && source.LayerId.HasValue;
 
-    private static HonuaMobileApiException ToMobileApiException(string provider, HonuaFeatureServerException ex)
-        => new(
-            ex.StatusCode,
-            $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            BoundErrorBody(ex.ResponseBody),
-            ex);
+    /// <summary>
+    /// Runs one call of the app, so that it fails with the same exceptions on every transport.
+    /// </summary>
+    private async Task<T> SendAsync<T>(Func<Task<T>> send, CancellationToken ct)
+    {
+        try
+        {
+            return await send().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Volatile.Read(ref _disposed) == 0 && ServerFailure.TryDescribe(ex, ct, out var failure))
+        {
+            throw failure;
+        }
+    }
 
-    private static HonuaMobileApiException ToMobileApiException(string provider, HonuaOgcFeaturesException ex)
-        => new(
-            ex.StatusCode,
-            $"{provider} request failed with status {(int)ex.StatusCode} {ex.Message}",
-            BoundErrorBody(ex.ResponseBody),
-            ex);
+    private async IAsyncEnumerable<T> SendPagesAsync<T>(IAsyncEnumerable<T> pages, [EnumeratorCancellation] CancellationToken ct)
+    {
+        await using var page = pages.GetAsyncEnumerator(ct);
+        while (await SendAsync(() => page.MoveNextAsync().AsTask(), ct).ConfigureAwait(false))
+        {
+            yield return page.Current;
+        }
+    }
 
     private CancellationTokenSource CreateLinkedDisposeCancellation(CancellationToken ct)
     {
@@ -257,10 +266,10 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
     private HttpClient CreateSdkHttpClient(HttpCompletionOption completionOption)
     {
-        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, completionOption))
+        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, completionOption, _requestTimeout))
         {
             BaseAddress = _baseUri,
-            Timeout = _requestTimeout,
+            Timeout = Timeout.InfiniteTimeSpan,
         };
         client.DefaultRequestHeaders.UserAgent.Add(_userAgent);
         return client;
@@ -271,15 +280,18 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         private readonly HttpClient _inner;
         private readonly HttpCompletionOption _completionOption;
         private readonly Func<HttpRequestMessage, CancellationToken, ValueTask> _authenticate;
+        private readonly TimeSpan _timeout;
 
         public AuthenticatedSdkHttpMessageHandler(
             HttpClient inner,
             Func<HttpRequestMessage, CancellationToken, ValueTask> authenticate,
-            HttpCompletionOption completionOption)
+            HttpCompletionOption completionOption,
+            TimeSpan timeout)
         {
             _inner = inner;
             _authenticate = authenticate;
             _completionOption = completionOption;
+            _timeout = timeout;
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -287,8 +299,15 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             // Forward via a stream-wrapping clone so large request bodies (e.g. attachment
             // uploads) are not buffered into a byte[] before being sent.
             using var forwarded = CloneRequestForForwarding(request);
-            await _authenticate(forwarded, cancellationToken).ConfigureAwait(false);
-            return await _inner.SendAsync(forwarded, _completionOption, cancellationToken).ConfigureAwait(false);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(_timeout);
+            return await ServerFailure.RunAsync(
+                async () =>
+                {
+                    await _authenticate(forwarded, deadline.Token).ConfigureAwait(false);
+                    return await _inner.SendAsync(forwarded, _completionOption, deadline.Token).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
         }
 
         private static HttpRequestMessage CloneRequestForForwarding(HttpRequestMessage request)

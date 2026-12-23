@@ -4,6 +4,7 @@ using System.Text.Json;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer;
+using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Microsoft.AspNetCore.WebUtilities;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -121,10 +122,6 @@ public sealed class FeatureServerEditTests
     [InlineData("""{"updateResults":[{"objectId":7,"success":true}],"deleteResults":[{"objectId":8,"success":true}]}""", "7:7:True::|8:8:True::")]
     [InlineData("""{"updateResults":[{"objectId":7,"success":false,"error":{"code":1019,"description":"locked"}}]}""", "7:7:False:1019:locked")]
     [InlineData("""{"updateResults":[{"objectId":7,"success":false,"error":{"code":1019,"message":"locked"}}]}""", "7:7:False:1019:locked")]
-    [InlineData("""{"error":{"code":400,"message":"layer is read-only"}}""", "error:400:layer is read-only")]
-    [InlineData("""{"error":{"code":1019,"message":"locked"}}""", "error:1019:locked")]
-    [InlineData("""{"error":{"message":"locked"}}""", "error::locked")]
-    [InlineData("{}", "error::FeatureServer applyEdits response is malformed: missing edit result arrays.")]
     public async Task Answer_IsReportedToTheApp(string answer, string expected)
     {
         using var client = CreateClient(HttpStatusCode.OK, answer);
@@ -133,7 +130,24 @@ public sealed class FeatureServerEditTests
 
         var results = response.AddResults.Concat(response.UpdateResults).Concat(response.DeleteResults)
             .Select(result => $"{result.Id}:{result.ObjectId}:{result.Succeeded}:{result.Error?.Code}:{result.Error?.Message}");
-        Assert.Equal(expected, response.Error is { } error ? $"error:{error.Code}:{error.Message}" : string.Join('|', results));
+        Assert.Null(response.Error);
+        Assert.Equal(expected, string.Join('|', results));
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"code":400,"message":"layer is read-only"}}""", 400, "layer is read-only")]
+    [InlineData("""{"error":{"code":1019,"message":"locked"}}""", 1019, "locked")]
+    [InlineData("""{"error":{"message":"locked"}}""", null, "locked")]
+    [InlineData("{}", null, "missing edit result arrays")]
+    public async Task RefusalOfTheWholeRequest_Throws(string answer, int? expectedCode, string expectedReason)
+    {
+        using var client = CreateClient(HttpStatusCode.OK, answer);
+
+        var error = await Assert.ThrowsAsync<HonuaFeatureServerException>(
+            () => client.ApplyEditsAsync(new FeatureEditRequest { Source = Source, DeleteObjectIds = [7] }));
+
+        Assert.Equal(expectedCode, error.GeoServicesErrorCode);
+        Assert.Contains(expectedReason, error.Message);
     }
 
     [Theory]
@@ -144,7 +158,7 @@ public sealed class FeatureServerEditTests
     {
         using var client = CreateClient(status, """{"error":{"code":STATUS,"message":"refused"}}""".Replace("STATUS", $"{(int)status}"));
 
-        var error = await Assert.ThrowsAsync<HonuaMobileApiException>(
+        var error = await Assert.ThrowsAsync<HonuaFeatureServerException>(
             () => client.ApplyEditsAsync(new FeatureEditRequest { Source = Source, DeleteObjectIds = [7] }));
 
         Assert.Equal(status, error.StatusCode);
