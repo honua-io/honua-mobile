@@ -33,7 +33,9 @@ internal sealed class OfflineSyncCycle
         Func<CancellationToken, Task<IReadOnlyList<SyncFailure>>> downloadAsync, CancellationToken ct)
     {
         await _runLock.WaitAsync(ct).ConfigureAwait(false);
+        using var activity = MobileSyncTelemetry.ActivitySource.StartActivity("mobile.sync.run");
         var startedAt = DateTimeOffset.UtcNow;
+        var resultLabel = "canceled";
         try
         {
             await SaveStateAsync(OfflineSyncPhase.Pushing, startedAt, null, ct).ConfigureAwait(false);
@@ -50,6 +52,7 @@ internal sealed class OfflineSyncCycle
                 failures.AddRange(await downloadAsync(ct).ConfigureAwait(false));
             }
 
+            MobileSyncTelemetry.RecordPendingOperations(await _journal.CountPendingAsync(ct).ConfigureAwait(false));
             var result = new SyncRunResult
             {
                 Loaded = ledger.Succeeded + ledger.Failures.Count,
@@ -58,6 +61,7 @@ internal sealed class OfflineSyncCycle
                 Failures = failures,
                 PausedBy = stoppedBy?.Problem,
             };
+            resultLabel = GetResultLabel(result);
             await SaveStateAsync(
                 failures.Count == 0 ? OfflineSyncPhase.Completed : OfflineSyncPhase.Failed,
                 startedAt,
@@ -67,14 +71,26 @@ internal sealed class OfflineSyncCycle
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            resultLabel = "failed";
             await SaveStateAsync(OfflineSyncPhase.Failed, startedAt, ex.Message, ct).ConfigureAwait(false);
             throw;
         }
         finally
         {
+            activity?.SetTag("result", resultLabel);
+            MobileSyncTelemetry.RecordRun(resultLabel);
             _runLock.Release();
         }
     }
+
+    private static string GetResultLabel(SyncRunResult result)
+        => result switch
+        {
+            { PausedBy: not null } => "paused",
+            { Failures.Count: 0 } => "succeeded",
+            { Succeeded: > 0 } => "partial",
+            _ => "failed",
+        };
 
     private async Task<UploadStop?> UploadAsync(OfflinePushLedger ledger, CancellationToken ct)
     {

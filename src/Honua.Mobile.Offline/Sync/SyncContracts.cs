@@ -134,6 +134,29 @@ public sealed class SyncRunResult
 }
 
 /// <summary>
+/// Describes one finished sync run: either its result, or the error that ended it.
+/// </summary>
+public sealed class SyncCompletedEventArgs : EventArgs
+{
+    internal SyncCompletedEventArgs(SyncRunResult? result, Exception? error)
+    {
+        Result = result;
+        Error = error;
+    }
+
+    /// <summary>
+    /// Counts and failure reasons of the run, or <see langword="null"/> when <see cref="Error"/> ended it.
+    /// A run can upload some edits and still report failures.
+    /// </summary>
+    public SyncRunResult? Result { get; }
+
+    /// <summary>
+    /// The unexpected error that ended the run, or <see langword="null"/>.
+    /// </summary>
+    public Exception? Error { get; }
+}
+
+/// <summary>
 /// Describes a single operation that failed during sync.
 /// </summary>
 /// <param name="OperationId">The ID of the failed operation.</param>

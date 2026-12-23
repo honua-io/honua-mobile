@@ -1,3 +1,8 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using Honua.Mobile.Offline.Sync;
+using Honua.Sdk.Offline.Abstractions;
+
 namespace Honua.Mobile.ServerIntegration.Tests;
 
 public sealed class OfflineEditDeliveryTests
@@ -152,6 +157,62 @@ public sealed class OfflineEditDeliveryTests
         Assert.Equal(3, server.ReceivedEdits.Count);
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task BackgroundSync_ReportsPartialFailure(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.ObjectId == 2 ? EditReply.BadRequest : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        for (var objectId = 1; objectId <= 3; objectId++)
+        {
+            await device.QueueUpdateAsync($"edit-{objectId}", objectId, "note");
+        }
+
+        var runs = new List<SyncCompletedEventArgs>();
+        device.BackgroundSync.SyncCompleted += (_, run) => runs.Add(run);
+        using var metrics = new SyncMetricsRecorder();
+
+        await device.BackgroundSync.RunOnceIfOnlineAsync();
+
+        var completed = Assert.Single(runs);
+        Assert.Null(completed.Error);
+        Assert.Equal(2, completed.Result!.Succeeded);
+        Assert.Equal(1, completed.Result.Failed);
+        var failure = Assert.Single(completed.Result.Failures);
+        Assert.Equal("edit-2", failure.OperationId);
+        Assert.False(string.IsNullOrWhiteSpace(failure.Reason));
+        Assert.Contains(("mobile_sync_runs_total", "partial"), metrics.Measurements);
+        Assert.True(device.EngineLog.Messages > 0);
+    }
+
+    [Theory]
+    [InlineData(OfflineConflictStrategy.ManualReview, "manual_review", 1)]
+    [InlineData(OfflineConflictStrategy.ServerWins, "server_wins", 1)]
+    [InlineData(OfflineConflictStrategy.ClientWins, "client_wins", 2)]
+    public async Task ResolvedConflict_IsCountedByStrategy(OfflineConflictStrategy strategy, string label, int sends)
+    {
+        var received = 0;
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = _ => Interlocked.Increment(ref received) == 1 ? EditReply.Conflict : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest, strategy);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("edit", 1, "note");
+        using var metrics = new SyncMetricsRecorder();
+
+        await device.SyncAsync();
+
+        Assert.Equal(sends, server.ReceivedEdits.Count);
+        Assert.Contains(("mobile_sync_conflicts_total", label), metrics.Measurements);
+    }
+
     /// <summary>The gRPC channel waits a few real seconds before it dials a host that refused it, so this polls.</summary>
     private static async Task RunCyclesUntilQueueIsEmptyAsync(OfflineEditDevice device)
     {
@@ -161,5 +222,28 @@ public sealed class OfflineEditDeliveryTests
             await device.RunScheduledCycleAsync(CycleInterval);
             await Task.Delay(TimeSpan.FromMilliseconds(200), deadline.Token);
         }
+    }
+
+    private sealed class SyncMetricsRecorder : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+
+        public SyncMetricsRecorder()
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == MobileSyncTelemetry.MeterName)
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<long>((instrument, _, tags, _) =>
+                Measurements.Add((instrument.Name, tags.Length == 0 ? null : tags[0].Value as string)));
+            _listener.Start();
+        }
+
+        public ConcurrentBag<(string Instrument, string? Label)> Measurements { get; } = [];
+
+        public void Dispose() => _listener.Dispose();
     }
 }

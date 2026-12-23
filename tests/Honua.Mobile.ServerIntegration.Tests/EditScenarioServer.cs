@@ -21,6 +21,7 @@ internal enum EditReply
     BadRequest,
     Unauthorized,
     Forbidden,
+    Conflict,
     ServerError,
 }
 
@@ -114,6 +115,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             case EditReply.Forbidden:
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 break;
+            case EditReply.Conflict:
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                break;
             default:
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 break;
@@ -143,6 +147,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
                 break;
             case EditReply.Forbidden:
                 WriteGrpcFailure(context, Grpc.Core.StatusCode.PermissionDenied, "edit is not permitted");
+                break;
+            case EditReply.Conflict:
+                WriteGrpcFailure(context, Grpc.Core.StatusCode.AlreadyExists, "a newer version exists");
                 break;
             default:
                 WriteGrpcFailure(context, Grpc.Core.StatusCode.Internal, "edit failed");

@@ -283,7 +283,9 @@ public static class HonuaMobileServiceCollectionExtensions
             sp.GetRequiredService<SdkOfflineChangeJournal>(),
             sp.GetRequiredService<SdkOfflineCheckpointStore>(),
             sp.GetRequiredService<SdkOfflineSyncEngineOptions>(),
-            sp.GetRequiredService<SdkOfflineStateStore>()));
+            sp.GetRequiredService<SdkOfflineStateStore>(),
+            conflictStore: null,
+            sp.GetService<ILogger<SdkOfflineSyncEngine>>()));
 
         services.AddSingleton(sp => new SdkOfflineSyncRunner(
             sp.GetRequiredService<SdkOfflineSyncEngine>(),

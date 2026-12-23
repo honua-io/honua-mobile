@@ -131,9 +131,11 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <inheritdoc />
+    /// <remarks>The sync engine calls this when the server's version wins a conflict and the queued edit is dropped.</remarks>
     public async Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
     {
         await _store.MarkSucceededAsync(operationId, ct).ConfigureAwait(false);
+        MobileSyncTelemetry.RecordConflict("server_wins");
         PushLedger?.RecordSuccess(operationId);
     }
 
@@ -191,11 +193,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <inheritdoc />
-    public Task MarkConflictAsync(OfflineConflictEnvelope conflict, CancellationToken ct = default)
+    public async Task MarkConflictAsync(OfflineConflictEnvelope conflict, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(conflict);
-        return MarkFailedAsync(conflict.OperationId, conflict.Reason ?? "conflict requires manual review", ct);
+        await MarkFailedAsync(conflict.OperationId, conflict.Reason ?? "conflict requires manual review", ct).ConfigureAwait(false);
+        MobileSyncTelemetry.RecordConflict("manual_review");
     }
+
+    internal Task<int> CountPendingAsync(CancellationToken ct) => _store.CountPendingAsync(ct);
 
     /// <inheritdoc />
     public async Task<OfflineSyncCheckpoint?> GetCheckpointAsync(string packageId, string sourceId, CancellationToken ct = default)

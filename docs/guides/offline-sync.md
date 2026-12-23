@@ -452,12 +452,35 @@ stored in queue state or returned in `SyncRunResult.Failures`. Raw provider
 exception names such as gRPC or SQLite exception types are kept as inner
 diagnostic details, not user-facing sync failure reasons.
 
+`BackgroundSyncOrchestrator.SyncCompleted` is raised once after each run, on a
+background thread. A run can upload some edits and still report failures:
+
+```csharp
+orchestrator.SyncCompleted += (_, run) =>
+{
+    if (run.Error is not null)
+    {
+        logger.LogError(run.Error, "Sync could not finish");
+        return;
+    }
+
+    foreach (var failure in run.Result!.Failures)
+    {
+        logger.LogWarning("Edit {OperationId} failed: {Reason}", failure.OperationId, failure.Reason);
+    }
+};
+```
+
+An error in a handler is logged and does not stop later runs. A failure entry for a
+download carries the source or package ID in `OperationId`. The registration methods
+also pass the app's logger to the sync engine.
+
 The mobile sync layer emits:
 
-- ActivitySource: `Honua.Mobile.Sync`
-- Counter: `mobile_sync_runs_total{result}`
-- Counter: `mobile_sync_conflicts_total{strategy}`
-- Gauge: `mobile_pending_operations`
+- ActivitySource: `Honua.Mobile.Sync`, with one `mobile.sync.run` activity for each run
+- Counter: `mobile_sync_runs_total{result}`, where `result` is `succeeded`, `partial`, `failed`, `paused` or `canceled`
+- Counter: `mobile_sync_conflicts_total{strategy}`, where `strategy` is `manual_review`, `server_wins` or `client_wins`
+- Gauge: `mobile_pending_operations`, the queued edits after the last run
 
 Apps can subscribe with standard .NET diagnostics:
 
@@ -480,8 +503,8 @@ GeoPackage storage runs through `GeoPackageSyncStore` and is configured via
 per-layer TTL policy shown above plus GeoPackage compaction; there is no
 separate `Cleanup` / `ClearOfflineData` API on `HonuaMobileClient`.
 
-Sync progress is observed through `IOfflineSyncRunner` results and the
-telemetry counters listed in
+Sync progress is observed through `IOfflineSyncRunner` results, the `SyncCompleted`
+event and the telemetry counters listed in
 [Sync Problems And Telemetry](#sync-problems-and-telemetry).
 
 For end-to-end offline test patterns see

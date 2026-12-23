@@ -29,7 +29,7 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 
     /// <inheritdoc />
     public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
-        => SendAsync(() => _inner.ApplyEditsAsync(request, cancellationToken), cancellationToken);
+        => SendAsync(request, () => _inner.ApplyEditsAsync(request, cancellationToken), cancellationToken);
 
     /// <inheritdoc />
     public Task<FeatureEditResponse> ApplyIdempotentEditsAsync(
@@ -37,15 +37,20 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
     {
         var client = _inner as IHonuaIdempotentFeatureEditClient
             ?? throw new NotSupportedException("The registered feature edit client does not support idempotent edits.");
-        return SendAsync(() => client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken), cancellationToken);
+        return SendAsync(request, () => client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken), cancellationToken);
     }
 
     private async Task<FeatureEditResponse> SendAsync(
-        Func<Task<FeatureEditResponse>> send, CancellationToken cancellationToken)
+        FeatureEditRequest request, Func<Task<FeatureEditResponse>> send, CancellationToken cancellationToken)
     {
         try
         {
             var response = await send().ConfigureAwait(false);
+            if (request.ForceWrite && response.Succeeded)
+            {
+                MobileSyncTelemetry.RecordConflict("client_wins");
+            }
+
             return response.Error is { Code: { } code } error ? ToEngineResponse(response, code, error) : response;
         }
         catch (Exception ex) when (ex is not MobileSyncException)

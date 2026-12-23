@@ -26,9 +26,11 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
     private int _disposed;
 
     /// <summary>
-    /// Raised when a sync cycle fails with an unhandled exception. The background loop continues running.
+    /// Raised once after each run, scheduled or requested, with its counts and failure reasons. Handlers are called
+    /// on a background thread. An error in a handler is logged and does not affect other handlers or later runs.
+    /// A run that is canceled, or skipped because the device is offline, raises nothing.
     /// </summary>
-    public event Action<Exception>? SyncFailed;
+    public event EventHandler<SyncCompletedEventArgs>? SyncCompleted;
 
     /// <summary>
     /// Initializes a new <see cref="BackgroundSyncOrchestrator"/>.
@@ -118,6 +120,27 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
             return null;
         }
 
+        SyncRunResult? result;
+        try
+        {
+            result = await RunExclusiveAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            RaiseSyncCompleted(new SyncCompletedEventArgs(result: null, ex));
+            throw;
+        }
+
+        if (result is not null)
+        {
+            RaiseSyncCompleted(new SyncCompletedEventArgs(result, error: null));
+        }
+
+        return result;
+    }
+
+    private async Task<SyncRunResult?> RunExclusiveAsync(CancellationToken ct)
+    {
         await _runLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -269,8 +292,34 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
                 ex,
                 "Background sync cycle failed (SyncInterval={SyncInterval}, IsOnline={IsOnline}).",
                 _options.SyncInterval,
-                _connectivity.IsOnline);
-            SyncFailed?.Invoke(ex);
+                ReadNetworkState());
+        }
+    }
+
+    private bool? ReadNetworkState()
+    {
+        try
+        {
+            return _connectivity.IsOnline;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void RaiseSyncCompleted(SyncCompletedEventArgs outcome)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SyncCompleted))
+        {
+            try
+            {
+                handler(this, outcome);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A handler of the sync completed event failed.");
+            }
         }
     }
 }

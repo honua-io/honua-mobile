@@ -94,6 +94,49 @@ public sealed class BackgroundSyncOrchestratorTests
     }
 
     [Fact]
+    public async Task SyncCompleted_ThrowingHandlerIsLoggedAndLaterRunsContinue()
+    {
+        var logger = new CapturingLogger<BackgroundSyncOrchestrator>();
+        await using var orchestrator = new BackgroundSyncOrchestrator(
+            new FakeSyncRunner(),
+            new ToggleConnectivityProvider { IsOnline = true },
+            new BackgroundSyncOrchestratorOptions { SyncInterval = TimeSpan.FromMilliseconds(10), RunImmediately = true },
+            logger);
+        var completedRuns = 0;
+        var secondRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        orchestrator.SyncCompleted += (_, _) => throw new InvalidOperationException("handler failed");
+        orchestrator.SyncCompleted += (_, _) =>
+        {
+            if (Interlocked.Increment(ref completedRuns) == 2)
+            {
+                secondRun.TrySetResult();
+            }
+        };
+
+        await orchestrator.StartAsync();
+        await secondRun.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await orchestrator.StopAsync();
+
+        Assert.True(logger.Entries.Count(entry => entry.Exception?.Message == "handler failed") >= 2);
+    }
+
+    [Fact]
+    public async Task SyncCompleted_ReportsTheErrorThatEndedARun()
+    {
+        await using var orchestrator = new BackgroundSyncOrchestrator(
+            new FlakySyncRunner(initialFailures: 1),
+            new ToggleConnectivityProvider { IsOnline = true });
+        var runs = new List<SyncCompletedEventArgs>();
+        orchestrator.SyncCompleted += (_, run) => runs.Add(run);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => orchestrator.RunOnceIfOnlineAsync());
+        var result = await orchestrator.RunOnceIfOnlineAsync();
+
+        Assert.Equal([error, null], runs.Select(run => run.Error));
+        Assert.Equal([null, result], runs.Select(run => run.Result));
+    }
+
+    [Fact]
     public async Task RunOnceIfOnlineAsync_OutageDuringHundredFeatureBatch_PreservesQueueUntilReconnect()
     {
         var databasePath = Path.Combine(Path.GetTempPath(), $"honua-mobile-outage-{Guid.NewGuid():N}.gpkg");
