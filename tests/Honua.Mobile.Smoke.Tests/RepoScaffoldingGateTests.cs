@@ -136,7 +136,7 @@ public sealed partial class RepoScaffoldingGateTests
         Assert.Contains("api-level: 33", workflow);
         Assert.Contains("reactivecircus/android-emulator-runner@v2", workflow);
 
-        Assert.Contains("MAUI iOS Build & AOT Smoke", workflow);
+        Assert.Contains("MAUI iOS Build & Simulator Smoke", workflow);
         Assert.Contains("Verify iOS 27+ simulator runtime", workflow);
         Assert.Contains("Verify iOS asset compiler", workflow);
         Assert.DoesNotContain("actool_available=false", workflow);
@@ -150,6 +150,23 @@ public sealed partial class RepoScaffoldingGateTests
 
         Assert.Contains("honua-server/.github/actions/sdk-conformance@", workflow);
         Assert.Contains("scripts/run-android-platform-smoke.py", workflow);
+    }
+
+    [Theory]
+    [InlineData("maui-android=platform")]
+    [InlineData("maui-ios=platform")]
+    [InlineData("maui-windows=platform")]
+    [InlineData("android-replica=platform")]
+    [InlineData("ios-aot=packaging")]
+    [InlineData("maps-package=packaging")]
+    [InlineData("maps-windows-package=packaging")]
+    public void RequiredGate_CoversEveryPlatformJob(string jobAndScope)
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", "ci.yml"));
+        var gate = workflow[workflow.IndexOf("  ci-gate:", StringComparison.Ordinal)..];
+
+        Assert.Contains("name: CI Gate", gate);
+        Assert.Contains(jobAndScope, gate);
     }
 
     [Theory]

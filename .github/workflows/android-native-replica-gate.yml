@@ -7,24 +7,7 @@ on:
         description: "Native replica page size (smaller than the layer, so that the download needs several pages)"
         required: false
         default: "1000"
-  pull_request:
-    branches: [main, trunk]
-    paths:
-      - .github/workflows/android-native-replica-gate.yml
-      - scripts/native_replica_h2_fault_proxy.py
-      - scripts/run-android-native-replica-gate.py
-      - scripts/conformance_layer.py
-      - scripts/platform_smoke_app.py
-      - scripts/test-android-native-replica-gate.py
-      - tests/Honua.Mobile.PlatformSmoke/**
-      - src/Honua.Mobile.Offline/Sync/NativeReplicaDownload.cs
-      - src/Honua.Mobile.Offline/Sync/NativeSdkOfflineSyncRunner.cs
-      - src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.cs
-      - src/Honua.Mobile.Sdk/HonuaMobileClient.NativeSync.cs
-
-concurrency:
-  group: android-native-replica-gate-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  workflow_call:
 
 permissions:
   contents: read
@@ -39,7 +22,6 @@ env:
 jobs:
   android-native-replica-interrupt:
     name: Android Native Replica Interrupt Gate (API 33)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

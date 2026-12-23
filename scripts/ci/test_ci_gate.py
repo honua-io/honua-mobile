@@ -21,10 +21,19 @@ def needs(result: str, core: str = "true") -> dict:
 
 class ChangedScopesTests(unittest.TestCase):
     def test_a_dependency_update_selects_every_scope(self) -> None:
-        self.assertEqual({"core": True, "platform": True}, changed_scopes(["Directory.Packages.props"]))
+        self.assertTrue(all(changed_scopes(["Directory.Packages.props"]).values()))
 
     def test_a_document_selects_no_scope(self) -> None:
-        self.assertEqual({"core": False, "platform": False}, changed_scopes(["docs/guides/security.md", "README.md"]))
+        self.assertFalse(any(changed_scopes(["docs/guides/security.md", "README.md"]).values()))
+
+    def test_every_library_source_selects_the_platform_jobs_and_leaves_packing_to_the_nightly_run(self) -> None:
+        for library in sorted((Path(__file__).resolve().parents[2] / "src").iterdir()):
+            with self.subTest(library=library.name):
+                self.assertEqual({"core": True, "platform": True, "packaging": False},
+                                 changed_scopes([f"src/{library.name}/Feature.cs"]))
+
+    def test_a_project_file_selects_packing(self) -> None:
+        self.assertTrue(changed_scopes(["src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj"])["packaging"])
 
     def test_a_scheduled_run_selects_every_scope(self) -> None:
         self.assertTrue(all(changed_scopes([], run_everything=True).values()))
