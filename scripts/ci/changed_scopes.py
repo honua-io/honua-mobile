@@ -18,8 +18,8 @@ SCOPES = {
     "core": rf"(src|apps|templates|proto|quality|scripts|tests|\.github/workflows)/|{BUILD_SETTINGS}|package(-lock)?\.json",
     "platform": (
         rf"(src/Honua\.Mobile\.(MapHost|Maui|Maui\.Maps|Offline|Sdk)|apps|templates)/|{BUILD_SETTINGS}"
-        r"|tests/(fixtures/maps|Honua\.Mobile\.(Maui\.Tests|Maui\.Maps\.Tests|PlatformSmoke|AndroidMap\.Smoke|AppleMap\.Smoke|WindowsMap\.Smoke))/"
-        r"|scripts/(ci/|validate-template|check-maps-package|check-android-packaged-sqlite|run-(android|ios|windows)-|(install|launch)-ios-)"
+        r"|tests/(fixtures/maps|Honua\.Mobile\.(Maui\.Tests|Maui\.Maps\.Tests|PlatformSmoke|ScenarioServer|ServerIntegration\.Tests|AndroidMap\.Smoke|AppleMap\.Smoke|WindowsMap\.Smoke))/"
+        r"|scripts/(ci/|validate-template|check-maps-package|check-android-packaged-sqlite|with-scenario-server|conformance_layer|platform_smoke_app|native_replica|test-android-|run-(android|ios|windows)-|(install|launch)-ios-)"
         r"|\.github/workflows/(ci|publish-dotnet-mobile)\.yml"
     ),
 }

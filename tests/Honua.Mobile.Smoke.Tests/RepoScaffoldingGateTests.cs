@@ -143,14 +143,13 @@ public sealed class RepoScaffoldingGateTests
         Assert.DoesNotContain("skipping iOS app asset and publish smoke", workflow);
         Assert.Contains("iOS (2[7-9]|[3-9][0-9])", workflow);
         Assert.Contains("--framework net11.0-ios", workflow);
-        Assert.Contains("scripts/run-ios-platform-smoke.sh --verify-startup", workflow);
+        Assert.Contains("scripts/with-scenario-server.sh scripts/run-ios-platform-smoke.sh", workflow);
         Assert.Contains("iOS trim and NativeAOT smoke", workflow);
         Assert.Contains("/p:PublishAot=true", workflow);
         Assert.Contains("/p:PublishAotUsingRuntimePack=true", workflow);
 
-        Assert.Contains("HONUA_MOBILE_SMOKE_BASE_URL", workflow);
-        Assert.Contains("HONUA_MOBILE_SMOKE_SERVICE_ID", workflow);
-        Assert.Contains("HONUA_MOBILE_SMOKE_LAYER_ID", workflow);
+        Assert.Contains("honua-server/.github/actions/sdk-conformance@", workflow);
+        Assert.Contains("scripts/run-android-platform-smoke.py", workflow);
     }
 
     [Theory]

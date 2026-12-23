@@ -19,7 +19,7 @@ internal sealed record PlatformSmokeConfiguration(
     string DatabaseFileName,
     int TimeoutSeconds)
 {
-    public const string QueryMode = "query";
+    public const string QueryAndDownloadMode = "query-and-download";
     public const string NativeReplicaMode = "native-replica";
 
     public static string DefaultResultDirectory
@@ -54,14 +54,14 @@ internal sealed record PlatformSmokeConfiguration(
             throw new InvalidOperationException("HONUA_MOBILE_SMOKE_LAYER_ID/layerId must be an integer.");
         }
 
-        var mode = ReadOptional("HONUA_MOBILE_SMOKE_MODE", "mode", fileConfig) ?? QueryMode;
-        if (!string.Equals(mode, QueryMode, StringComparison.OrdinalIgnoreCase) &&
+        var mode = ReadOptional("HONUA_MOBILE_SMOKE_MODE", "mode", fileConfig) ?? QueryAndDownloadMode;
+        if (!string.Equals(mode, QueryAndDownloadMode, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(mode, NativeReplicaMode, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Unsupported platform smoke mode '{mode}'.");
         }
 
-        var pageSize = ReadOptionalInt("HONUA_MOBILE_SMOKE_PAGE_SIZE", "pageSize", fileConfig, defaultValue: 2);
+        var pageSize = ReadOptionalInt("HONUA_MOBILE_SMOKE_PAGE_SIZE", "pageSize", fileConfig, defaultValue: 1000);
         if (pageSize <= 0)
         {
             throw new InvalidOperationException("HONUA_MOBILE_SMOKE_PAGE_SIZE/pageSize must be a positive integer.");

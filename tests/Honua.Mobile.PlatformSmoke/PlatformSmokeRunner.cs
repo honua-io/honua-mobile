@@ -31,9 +31,13 @@ internal sealed class PlatformSmokeRunner
         try
         {
             configuration = PlatformSmokeConfiguration.Load();
-            var result = string.Equals(configuration.Mode, PlatformSmokeConfiguration.NativeReplicaMode, StringComparison.OrdinalIgnoreCase)
-                ? await RunNativeReplicaSyncAsync(configuration).ConfigureAwait(false)
-                : await QueryFeatureLayerAsync(configuration).ConfigureAwait(false);
+            int? queriedFeatureCount = configuration.Mode == PlatformSmokeConfiguration.QueryAndDownloadMode
+                ? await CountQueriedFeaturesAsync(configuration).ConfigureAwait(false)
+                : null;
+            var result = await DownloadReplicaAsync(configuration).ConfigureAwait(false) with
+            {
+                QueriedFeatureCount = queriedFeatureCount,
+            };
             await WriteResultAsync(result, configuration.ResultDirectory).ConfigureAwait(false);
             return result;
         }
@@ -52,65 +56,48 @@ internal sealed class PlatformSmokeRunner
         }
     }
 
-    private static async Task<PlatformSmokeResult> QueryFeatureLayerAsync(PlatformSmokeConfiguration configuration)
+    private static async Task<int> CountQueriedFeaturesAsync(PlatformSmokeConfiguration configuration)
     {
-        using var client = new HonuaMobileClient(new HonuaMobileClientOptions
+        using var client = new HonuaMobileClient(CreateGrpcOnlyOptions(configuration));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(configuration.TimeoutSeconds));
+        var request = new FeatureQueryRequest
         {
-            BaseUri = configuration.BaseUri,
-            ApiKey = configuration.ApiKey,
-            PreferGrpcForFeatureQueries = false,
-            PreferGrpcForFeatureEdits = false,
-            Timeout = TimeSpan.FromSeconds(5),
-        });
-
-        IHonuaFeatureQueryClient featureClient = new HonuaMobileSdkFeatureClient(client);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-
-        var stopwatch = Stopwatch.StartNew();
-        FeatureQueryResult query;
-        try
-        {
-            query = await featureClient.QueryAsync(new FeatureQueryRequest
+            Source = new FeatureSource
             {
-                Source = new FeatureSource
-                {
-                    ServiceId = configuration.ServiceId,
-                    LayerId = configuration.LayerId,
-                },
-                Limit = 1,
-            }, timeout.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                ServiceId = configuration.ServiceId,
+                LayerId = configuration.LayerId,
+            },
+        };
+
+        var featureCount = 0;
+        await foreach (var page in new HonuaMobileSdkFeatureClient(client)
+            .QueryPagesAsync(request, timeout.Token).ConfigureAwait(false))
         {
-            stopwatch.Stop();
-            return PlatformSmokeResult.Failed(
-                platform: DeviceInfo.Platform.ToString(),
-                elapsedMilliseconds: stopwatch.ElapsedMilliseconds,
-                errorMessage: $"Live feature query exceeded the 1 second smoke budget: {stopwatch.Elapsed}.",
-                errorType: "SmokeBudgetExceeded",
-                mode: PlatformSmokeConfiguration.QueryMode);
+            featureCount += page.Features.Count;
         }
 
-        stopwatch.Stop();
-
-        if (stopwatch.Elapsed >= TimeSpan.FromSeconds(1))
-        {
-            return PlatformSmokeResult.Failed(
-                platform: DeviceInfo.Platform.ToString(),
-                elapsedMilliseconds: stopwatch.ElapsedMilliseconds,
-                errorMessage: $"Live feature query exceeded the 1 second smoke budget: {stopwatch.Elapsed}.",
-                errorType: "SmokeBudgetExceeded",
-                mode: PlatformSmokeConfiguration.QueryMode);
-        }
-
-        return PlatformSmokeResult.Passed(
-            platform: DeviceInfo.Platform.ToString(),
-            elapsedMilliseconds: stopwatch.ElapsedMilliseconds,
-            featureCount: query.Features.Count,
-            providerName: featureClient.ProviderName);
+        return featureCount;
     }
 
-    private static async Task<PlatformSmokeResult> RunNativeReplicaSyncAsync(PlatformSmokeConfiguration configuration)
+    private static HonuaMobileClientOptions CreateGrpcOnlyOptions(PlatformSmokeConfiguration configuration)
+    {
+        var grpcEndpoint = configuration.GrpcUri ?? configuration.BaseUri;
+        return new HonuaMobileClientOptions
+        {
+            BaseUri = configuration.BaseUri,
+            GrpcEndpoint = grpcEndpoint,
+            ApiKey = configuration.ApiKey,
+            AllowInsecureTransportForDevelopment =
+                HonuaEndpointSecurity.IsDevelopmentLoopback(configuration.BaseUri) &&
+                HonuaEndpointSecurity.IsDevelopmentLoopback(grpcEndpoint),
+            PreferGrpcForFeatureQueries = true,
+            PreferGrpcForFeatureEdits = true,
+            AllowRestFallbackOnGrpcFailure = false,
+            Timeout = TimeSpan.FromSeconds(configuration.TimeoutSeconds),
+        };
+    }
+
+    private static async Task<PlatformSmokeResult> DownloadReplicaAsync(PlatformSmokeConfiguration configuration)
     {
         var stopwatch = Stopwatch.StartNew();
         var databasePath = Path.Combine(configuration.ResultDirectory, configuration.DatabaseFileName);
@@ -146,23 +133,8 @@ internal sealed class PlatformSmokeRunner
             ],
         };
 
-        var grpcEndpoint = configuration.GrpcUri ?? configuration.BaseUri;
-        var allowLoopbackHttp =
-            HonuaEndpointSecurity.IsDevelopmentLoopback(configuration.BaseUri) &&
-            HonuaEndpointSecurity.IsDevelopmentLoopback(grpcEndpoint);
-
         await using var provider = new ServiceCollection()
-            .AddHonuaMobileSdk(new HonuaMobileClientOptions
-            {
-                BaseUri = configuration.BaseUri,
-                GrpcEndpoint = grpcEndpoint,
-                ApiKey = configuration.ApiKey,
-                AllowInsecureTransportForDevelopment = allowLoopbackHttp,
-                PreferGrpcForFeatureQueries = true,
-                PreferGrpcForFeatureEdits = true,
-                AllowRestFallbackOnGrpcFailure = false,
-                Timeout = TimeSpan.FromSeconds(configuration.TimeoutSeconds),
-            })
+            .AddHonuaMobileSdk(CreateGrpcOnlyOptions(configuration))
             .AddHonuaNativeGeoPackageOfflineSync(
                 storeOptions,
                 manifest,
@@ -182,7 +154,7 @@ internal sealed class PlatformSmokeRunner
                 elapsedMilliseconds: stopwatch.ElapsedMilliseconds,
                 errorMessage: $"Native replica sync failed ({syncResult.Failed} failures): {reason}",
                 errorType: "NativeReplicaSyncFailure",
-                mode: PlatformSmokeConfiguration.NativeReplicaMode);
+                mode: configuration.Mode);
         }
 
         var store = provider.GetRequiredService<IGeoPackageSyncStore>();
@@ -197,7 +169,8 @@ internal sealed class PlatformSmokeRunner
             layerKey,
             cts.Token).ConfigureAwait(false);
 
-        return PlatformSmokeResult.PassedNativeReplica(
+        return PlatformSmokeResult.Passed(
+            mode: configuration.Mode,
             platform: DeviceInfo.Platform.ToString(),
             elapsedMilliseconds: stopwatch.ElapsedMilliseconds,
             checkpoint: checkpoint,
@@ -216,25 +189,27 @@ internal sealed class PlatformSmokeRunner
             geometryElement.ValueKind != JsonValueKind.Undefined;
 
         string? globalId = TryGetString(root, "globalId");
-        string? siteName = null;
+        string? name = null;
         string? status = null;
-        string? priority = null;
+        double? amount = null;
 
         if (root.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Object)
         {
             globalId ??= TryGetString(attributes, "globalid") ?? TryGetString(attributes, "GLOBALID");
-            siteName = TryGetString(attributes, "site_name");
+            name = TryGetString(attributes, "name");
             status = TryGetString(attributes, "status");
-            priority = TryGetString(attributes, "priority");
+            amount = attributes.TryGetProperty("amount", out var value) && value.ValueKind == JsonValueKind.Number
+                ? value.GetDouble()
+                : null;
         }
 
         return new PlatformSmokeReplicaFeature
         {
             ObjectId = objectId,
             GlobalId = globalId,
-            SiteName = siteName,
+            Name = name,
             Status = status,
-            Priority = priority,
+            Amount = amount,
             HasGeometry = hasGeometry,
         };
     }

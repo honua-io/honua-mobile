@@ -53,7 +53,9 @@ jobs:
           bash scripts/check-no-built-in-server.sh
 
       - name: Test the rules of the gate
-        run: python3 -m unittest scripts/ci/test_ci_gate.py
+        run: |
+          python3 -m unittest scripts/ci/test_ci_gate.py
+          python3 scripts/test-android-native-replica-gate.py
 
       - name: Select the jobs that this change needs
         id: scopes
@@ -427,13 +429,25 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
+      - name: Build the platform smoke app
+        run: |
+          dotnet build tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj \
+            --configuration Debug \
+            --framework net11.0-android \
+            /p:RuntimeIdentifier=android-x64 \
+            /p:RuntimeIdentifiers=android-x64 \
+            /p:AndroidPackageFormat=apk \
+            /p:TreatWarningsAsErrors=true
+
+      - name: Start the pinned Honua Server and its database
+        id: server
+        uses: honua-io/honua-server/.github/actions/sdk-conformance@020082b257f7eec4b5d87ed24b9511d9cc719439
+
       - name: Android API 33 platform smoke
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          HONUA_MOBILE_SMOKE_BASE_URL: ${{ vars.HONUA_MOBILE_SMOKE_BASE_URL }}
-          HONUA_MOBILE_SMOKE_SERVICE_ID: ${{ vars.HONUA_MOBILE_SMOKE_SERVICE_ID }}
-          HONUA_MOBILE_SMOKE_LAYER_ID: ${{ vars.HONUA_MOBILE_SMOKE_LAYER_ID }}
-          HONUA_MOBILE_SMOKE_API_KEY: ${{ secrets.HONUA_MOBILE_SMOKE_API_KEY }}
+          HONUA_SDK_CONFORMANCE_ENVIRONMENT: ${{ steps.server.outputs.environment-path }}
+          HONUA_MAP_SMOKE_EVIDENCE_DIR: ${{ runner.temp }}/android-smoke/map
         with:
           api-level: 33
           target: google_apis
@@ -443,8 +457,17 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           script: |
             adb shell getprop ro.build.version.sdk
-            scripts/check-android-packaged-sqlite.sh apps/Honua.Mobile.App/bin/Release/net11.0-android/android-x64/publish/io.honua.mobile.app-Signed.apk && scripts/run-android-platform-smoke.sh
+            scripts/check-android-packaged-sqlite.sh apps/Honua.Mobile.App/bin/Release/net11.0-android/android-x64/publish/io.honua.mobile.app-Signed.apk
+            scripts/run-android-platform-smoke.py --apk tests/Honua.Mobile.PlatformSmoke/bin/Debug/net11.0-android/android-x64/io.honua.mobile.platformsmoke-Signed.apk --report-dir "$RUNNER_TEMP/android-smoke/platform"
             scripts/run-android-map-smoke.sh
+
+      - name: Upload the results of the app on the emulator
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-smoke
+          path: ${{ runner.temp }}/android-smoke/
+          retention-days: 14
 
   maui-ios:
     name: MAUI iOS Build & AOT Smoke
@@ -536,13 +559,7 @@ jobs:
             /p:TreatWarningsAsErrors=true
 
       - name: iOS simulator platform smoke
-        env:
-          HONUA_MOBILE_SMOKE_BASE_URL: ${{ vars.HONUA_MOBILE_SMOKE_BASE_URL }}
-          HONUA_MOBILE_SMOKE_SERVICE_ID: ${{ vars.HONUA_MOBILE_SMOKE_SERVICE_ID }}
-          HONUA_MOBILE_SMOKE_LAYER_ID: ${{ vars.HONUA_MOBILE_SMOKE_LAYER_ID }}
-          HONUA_MOBILE_SMOKE_API_KEY: ${{ secrets.HONUA_MOBILE_SMOKE_API_KEY }}
-        run: |
-          scripts/run-ios-platform-smoke.sh --verify-startup
+        run: scripts/with-scenario-server.sh scripts/run-ios-platform-smoke.sh
 
       - name: Exercise the map in WKWebView
         run: scripts/run-ios-map-smoke.sh

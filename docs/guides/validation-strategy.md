@@ -175,11 +175,10 @@ The relevant workflows under `.github/workflows/`:
     in the `Live Server Integration` workflow below.
   - `npm test` and the Chromium map host check run on the same job.
   - `maui-android`, `maui-ios`, `maui-windows` -- platform builds plus
-    Android emulator and iOS simulator platform smoke
-    (`scripts/run-android-platform-smoke.sh`,
-    `scripts/run-ios-platform-smoke.sh`); skipped when no source
-    changes. The iOS simulator also checks MAUI window activation without
-    a live endpoint. The live query runs when endpoint variables are set.
+    a gRPC query and an offline download in the installed app
+    (`scripts/run-android-platform-smoke.py` against the pinned Honua Server,
+    `scripts/run-ios-platform-smoke.sh` against a loopback server); skipped
+    when no source changes. The iOS simulator also checks MAUI window activation.
   - `grpc-validation` -- proto sanity check and an SDK build
     integration step.
   - `security` -- Trivy filesystem scan plus CodeQL on the three core

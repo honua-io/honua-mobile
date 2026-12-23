@@ -13,48 +13,37 @@ app build or simulator result does not satisfy that phone journey.
 
 ## PR Platform Smoke
 
-The PR CI MAUI Android and iOS jobs include a device-hosted live query smoke for
-honua-server #827 and #828. The smoke app lives at
-`tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj`, installs
-onto the active emulator or simulator, and queries through the existing
-`HonuaMobileSdkFeatureClient` as `IHonuaFeatureQueryClient`. It does not add a
-new server API client or duplicate SDK feature contracts.
+The Android and iOS jobs of CI install the app in
+`tests/Honua.Mobile.PlatformSmoke/Honua.Mobile.PlatformSmoke.csproj` on an
+emulator or a simulator. The app queries a layer of several pages and downloads
+it for offline use, both over native gRPC and with REST fallback turned off. It
+writes `honua-mobile-platform-smoke-result.json` in its data folder. The job
+fails when the app writes no result, or when a count differs from the server's.
 
-Required GitHub repository variables:
+- Android uses the Honua Server and PostGIS images that the SDK conformance
+  action of `honua-io/honua-server` pins. The script compares every downloaded
+  row with a separate read of the server, and reads the request log of the
+  action's proxy to prove that the app used gRPC.
+- iOS runs on macOS, which has no containers. It uses the loopback server in
+  `tests/Honua.Mobile.ScenarioServer` instead of a Honua Server.
 
-- `HONUA_MOBILE_SMOKE_BASE_URL`: public Honua server base URL.
-- `HONUA_MOBILE_SMOKE_SERVICE_ID`: public feature service ID.
-- `HONUA_MOBILE_SMOKE_LAYER_ID`: public feature layer ID.
-
-Optional GitHub Actions secret:
-
-- `HONUA_MOBILE_SMOKE_API_KEY`: API key when the selected smoke layer is not
-  anonymous.
-
-The app writes `honua-mobile-platform-smoke-result.json` in its mobile app data
-sandbox. CI fails if the app does not produce the marker, the query fails, or
-the live feature query takes one second or longer.
-
-Exact Android command, after an emulator is booted and `adb` is available:
+On Linux, with an emulator booted, `adb` on the path and the environment file of
+the conformance action:
 
 ```bash
-HONUA_MOBILE_SMOKE_BASE_URL="https://example.honua.server/" \
-HONUA_MOBILE_SMOKE_SERVICE_ID="mobile_offline_demo" \
-HONUA_MOBILE_SMOKE_LAYER_ID="68910" \
-scripts/run-android-platform-smoke.sh
+scripts/run-android-platform-smoke.py \
+  --environment <environment.json> \
+  --apk <io.honua.mobile.platformsmoke-Signed.apk> \
+  --report-dir artifacts/android-platform-smoke
 ```
 
-Exact iOS command, on macOS after the iOS MAUI workload and Xcode are selected:
+On macOS, after the iOS MAUI workload and Xcode are selected:
 
 ```bash
-HONUA_MOBILE_SMOKE_BASE_URL="https://example.honua.server/" \
-HONUA_MOBILE_SMOKE_SERVICE_ID="mobile_offline_demo" \
-HONUA_MOBILE_SMOKE_LAYER_ID="68910" \
-scripts/run-ios-platform-smoke.sh
+scripts/with-scenario-server.sh scripts/run-ios-platform-smoke.sh
 ```
 
-Set `HONUA_MOBILE_SMOKE_API_KEY` in the shell for either command if the layer
-requires it. Set `IOS_SIMULATOR_UDID` to force a specific booted simulator; when
+Set `IOS_SIMULATOR_UDID` to force a specific booted simulator; when
 unset, the iOS script uses a booted simulator or creates an available iPhone
 simulator. Set `RUNTIME_IDENTIFIER=iossimulator-arm64` on Apple Silicon runners
 when the selected .NET iOS workload and simulator require it.
@@ -62,7 +51,7 @@ when the selected .NET iOS workload and simulator require it.
 The broader live Honua server integration suite remains in
 `tests/Honua.Mobile.ServerIntegration.Tests` and is enabled with
 `HONUA_MOBILE_LIVE_SERVER_TESTS=true`. Use that Testcontainers-backed harness
-for server interaction coverage beyond the one-query emulator/simulator smoke.
+for the server interactions that the app on the emulator or simulator does not cover.
 
 ## Build traceability
 

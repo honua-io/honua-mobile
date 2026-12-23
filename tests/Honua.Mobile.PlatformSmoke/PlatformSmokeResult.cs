@@ -6,11 +6,11 @@ internal sealed record PlatformSmokeReplicaFeature
 
     public string? GlobalId { get; init; }
 
-    public string? SiteName { get; init; }
+    public string? Name { get; init; }
 
     public string? Status { get; init; }
 
-    public string? Priority { get; init; }
+    public double? Amount { get; init; }
 
     public required bool HasGeometry { get; init; }
 }
@@ -26,6 +26,8 @@ internal sealed record PlatformSmokeResult
     public required long ElapsedMilliseconds { get; init; }
 
     public string? Mode { get; init; }
+
+    public int? QueriedFeatureCount { get; init; }
 
     public int? FeatureCount { get; init; }
 
@@ -46,22 +48,7 @@ internal sealed record PlatformSmokeResult
     public string? ErrorType { get; init; }
 
     public static PlatformSmokeResult Passed(
-        string platform,
-        long elapsedMilliseconds,
-        int featureCount,
-        string providerName)
-        => new()
-        {
-            Success = true,
-            CompletedAt = DateTimeOffset.UtcNow,
-            Platform = platform,
-            ElapsedMilliseconds = elapsedMilliseconds,
-            Mode = PlatformSmokeConfiguration.QueryMode,
-            FeatureCount = featureCount,
-            ProviderName = providerName,
-        };
-
-    public static PlatformSmokeResult PassedNativeReplica(
+        string mode,
         string platform,
         long elapsedMilliseconds,
         string? checkpoint,
@@ -74,7 +61,7 @@ internal sealed record PlatformSmokeResult
             CompletedAt = DateTimeOffset.UtcNow,
             Platform = platform,
             ElapsedMilliseconds = elapsedMilliseconds,
-            Mode = PlatformSmokeConfiguration.NativeReplicaMode,
+            Mode = mode,
             FeatureCount = features.Count,
             ProviderName = "geospatial-grpc-replica",
             SyncFailed = 0,
