@@ -146,8 +146,8 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
 
     /// <inheritdoc cref="OfflineSyncQueueStore.ClaimEditsAsync"/>
     internal Task<IReadOnlyList<OfflineEditOperation>> ClaimEditsAsync(
-        int maxCount, string? layerKeyPrefix = null, CancellationToken ct = default)
-        => SyncQueue.ClaimEditsAsync(maxCount, layerKeyPrefix, ct);
+        int maxCount, string? layerKeyPrefix = null, ICollection<DamagedEdit>? damagedEdits = null, CancellationToken ct = default)
+        => SyncQueue.ClaimEditsAsync(maxCount, layerKeyPrefix, damagedEdits, ct);
 
     /// <inheritdoc />
     public Task<int> CountPendingAsync(CancellationToken ct = default)

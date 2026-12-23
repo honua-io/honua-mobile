@@ -72,8 +72,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
         }
         else
         {
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.GetPendingAsync("area-1", 10));
-            Assert.Contains("requires a document", error.Message);
+            Assert.Empty(await reopened.GetPendingAsync("area-1", 10));
+            var damaged = Assert.Single(await store.ListEditsAsync(OfflineEditState.Failed));
+            Assert.Contains("requires a document", damaged.Reason);
         }
     }
 

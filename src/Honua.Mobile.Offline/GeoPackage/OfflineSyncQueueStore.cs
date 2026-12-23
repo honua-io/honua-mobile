@@ -667,9 +667,11 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     /// <paramref name="layerKeyPrefix"/>. No other sync gets them until they have an outcome, are released or their
     /// claim is older than the lease timeout.
     /// </summary>
+    /// <remarks>A claimed row that is damaged goes to <paramref name="damagedEdits"/>. The caller must mark it as failed.</remarks>
     internal async Task<IReadOnlyList<OfflineEditOperation>> ClaimEditsAsync(
         int maxCount,
         string? layerKeyPrefix = null,
+        ICollection<DamagedEdit>? damagedEdits = null,
         CancellationToken ct = default)
     {
         if (maxCount <= 0)
@@ -730,13 +732,19 @@ WHERE operation_id IN ({idParameters});
                 await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var operation = ReadOfflineEditOperation(reader);
-                    items.Add(operation.OperationId, operation);
+                    try
+                    {
+                        items.Add(reader.GetString(0), ReadOfflineEditOperation(reader));
+                    }
+                    catch (Exception ex) when (DamagedEdit.IsDamage(ex))
+                    {
+                        damagedEdits?.Add(new DamagedEdit(reader.GetString(0), ex));
+                    }
                 }
             }
 
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
-            return claimedOperationIds.Select(operationId => items[operationId]).ToArray();
+            return claimedOperationIds.Where(items.ContainsKey).Select(operationId => items[operationId]).ToArray();
         }
         catch
         {
@@ -763,7 +771,7 @@ WHERE operation_id IN ({idParameters});
             SELECT operation_id,
                    layer_key,
                    feature_keys_json,
-                   CASE WHEN feature_keys_json IS NULL THEN payload_json END,
+                   payload_json,
                    priority,
                    next_attempt_at_utc,
                    created_at_utc,
@@ -829,7 +837,7 @@ WHERE operation_id IN ({idParameters});
             SELECT operation_type = 'delete',
                    added_object_id,
                    feature_keys_json,
-                   CASE WHEN feature_keys_json IS NULL THEN payload_json END
+                   payload_json
             FROM honua_sync_queue
             WHERE layer_key = $layer_key;
             """;
@@ -855,16 +863,23 @@ WHERE operation_id IN ({idParameters});
             addedObjectId);
     }
 
-    /// <summary>Reads the stored keys in column 2, or else the payload in column 3.</summary>
+    /// <summary>Reads the stored keys in column 2, or the payload in column 3 when those are missing or damaged.</summary>
     private static IReadOnlyCollection<string> ReadFeatureKeys(SqliteDataReader reader)
     {
-        if (reader.IsDBNull(2))
+        if (!reader.IsDBNull(2))
         {
-            return OfflineEditFeatureKeys.Read(reader.GetString(3));
+            try
+            {
+                using var keys = JsonDocument.Parse(reader.GetString(2));
+                return keys.RootElement.EnumerateArray().Select(key => key.GetString()).OfType<string>().ToArray();
+            }
+            catch (Exception ex) when (DamagedEdit.IsDamage(ex))
+            {
+                // The payload names the features too.
+            }
         }
 
-        using var keys = JsonDocument.Parse(reader.GetString(2));
-        return keys.RootElement.EnumerateArray().Select(key => key.GetString()!).ToArray();
+        return OfflineEditFeatureKeys.Read(reader.GetString(3));
     }
 
     private static string EscapeLikePattern(string value)

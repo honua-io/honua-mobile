@@ -8,6 +8,7 @@ using Honua.Mobile.Sdk.Features;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -169,6 +170,18 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     /// <summary>Writes the feature to the cache under the key that a download of this layer uses.</summary>
     public Task ShowAsync(FeatureEditFeature feature)
         => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
+
+    /// <summary>Changes a stored column of one queued edit, the way a damaged file or an older app version would.</summary>
+    public async Task DamageQueueRowAsync(string operationId, string column, string value)
+    {
+        await using var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"UPDATE honua_sync_queue SET {column} = $value WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$value", value);
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
 
     public async Task<IReadOnlyList<ReceivedEdit>> ReadCacheAsync()
         => (await Store.GetFeaturesAsync(LayerKey)).Select(json =>

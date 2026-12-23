@@ -219,6 +219,52 @@ public sealed class OfflineEditReviewTests
         Assert.Equal([2L], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc, "payload_json", "not json")]
+    [InlineData(OfflineSetup.SdkOverRest, "payload_json", "not json")]
+    [InlineData(OfflineSetup.SdkOverOgc, "payload_json", "not json")]
+    [InlineData(OfflineSetup.NativeReplica, "payload_json", "not json")]
+    [InlineData(OfflineSetup.SdkOverRest, "payload_json", "[]")]
+    [InlineData(OfflineSetup.SdkOverRest, "payload_json", """{"edit":{"operationKind":"unknown"}}""")]
+    [InlineData(OfflineSetup.SdkOverRest, "operation_type", "unknown")]
+    [InlineData(OfflineSetup.SdkOverRest, "created_at_utc", "yesterday")]
+    public async Task CorruptQueueRow_IsIsolated(OfflineSetup setup, string column, string value)
+    {
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, setup);
+        await server.StartAsync();
+        for (var objectId = 1; objectId <= 5; objectId++)
+        {
+            await device.QueueUpdateAsync($"edit-{objectId}", objectId, "note");
+        }
+
+        await device.DamageQueueRowAsync("edit-3", column, value);
+
+        var result = await device.SyncAsync();
+
+        Assert.Equal(4, result.Succeeded);
+        Assert.Equal([1, 2, 4, 5], server.Notes.Keys.Order());
+        Assert.Equal("edit-3", Assert.Single(result.Failures).OperationId);
+        var failed = Assert.Single(await device.Store.ListEditsAsync());
+        Assert.Equal(("edit-3", OfflineEditState.Failed), (failed.OperationId, failed.State));
+        Assert.Contains("damaged", failed.Reason, StringComparison.Ordinal);
+        Assert.True(await device.Store.DiscardEditAsync("edit-3"));
+        Assert.Empty(await device.Store.ListEditsAsync());
+    }
+
+    [Fact]
+    public async Task DamagedFeatureKeys_DoNotStopTheQueue()
+    {
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
+        await server.StartAsync();
+        await device.QueueUpdateAsync("first", 1, "one");
+        await device.QueueUpdateAsync("second", 2, "two");
+        await device.DamageQueueRowAsync("first", "feature_keys_json", "not json");
+
+        Assert.Equal(2, (await device.SyncAsync()).Succeeded);
+    }
+
     /// <summary>
     /// The pinned sync engine takes every rejection that mentions a conflict for a version conflict, so the client hides
     /// the server's reason from it. The next engine package makes that unnecessary (#586). When this test fails, the

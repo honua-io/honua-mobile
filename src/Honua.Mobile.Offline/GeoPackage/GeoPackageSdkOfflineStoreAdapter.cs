@@ -130,33 +130,69 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var queue = _queue ?? throw new InvalidOperationException(
             $"Queued edits can only be sent from a {nameof(GeoPackageSyncStore)}. Pass the one that the store decorates.");
-        var pending = await queue.ClaimEditsAsync(maxCount, GetPackageKeyPrefix(packageId), ct).ConfigureAwait(false);
-        try
+        while (true)
         {
-            if (pending.Any(operation =>
-                !CanReplay(DeserializePayload(operation.PayloadJson).Protocol)))
+            var damagedEdits = new List<DamagedEdit>();
+            var claimed = await queue.ClaimEditsAsync(maxCount, GetPackageKeyPrefix(packageId), damagedEdits, ct).ConfigureAwait(false);
+            var openClaims = claimed.Select(operation => operation.OperationId)
+                .Concat(damagedEdits.Select(damaged => damaged.OperationId))
+                .ToHashSet(StringComparer.Ordinal);
+            try
             {
-                throw new InvalidOperationException("The queue contains edits from a different sync transport. Verify their server outcomes before changing transports.");
-            }
+                var entries = ReadEntries(packageId, claimed, damagedEdits);
+                foreach (var damaged in damagedEdits)
+                {
+                    await MarkFailedAsync(damaged.OperationId, damaged.Reason, ct).ConfigureAwait(false);
+                    openClaims.Remove(damaged.OperationId);
+                }
 
-            var entries = pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
-            foreach (var entry in entries.Where(entry => entry is { OperationKind: OfflineEditOperationKind.Add, Feature: not null }))
+                if (entries.Count == 0 && damagedEdits.Count > 0)
+                {
+                    continue;
+                }
+
+                foreach (var entry in entries.Where(entry => entry is { OperationKind: OfflineEditOperationKind.Add, Feature: not null }))
+                {
+                    _claimedAdds.AddOrUpdate(entry.Feature!, entry.OperationId);
+                }
+
+                PushLedger?.RecordClaims(entries.Select(entry => entry.OperationId));
+                return entries;
+            }
+            catch
             {
-                _claimedAdds.AddOrUpdate(entry.Feature!, entry.OperationId);
-            }
+                foreach (var operationId in openClaims)
+                {
+                    await _store.ReleaseClaimAsync(operationId, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
+                }
 
-            PushLedger?.RecordClaims(entries.Select(entry => entry.OperationId));
-            return entries;
+                throw;
+            }
         }
-        catch
+    }
+
+    /// <summary>Reads the claimed edits and adds each one that cannot be read to <paramref name="damagedEdits"/>.</summary>
+    private List<OfflineChangeJournalEntry> ReadEntries(
+        string packageId, IReadOnlyList<OfflineEditOperation> claimed, List<DamagedEdit> damagedEdits)
+    {
+        var entries = new List<OfflineChangeJournalEntry>(claimed.Count);
+        var isFromOtherTransport = false;
+        foreach (var operation in claimed)
         {
-            foreach (var operation in pending)
+            try
             {
-                await _store.ReleaseClaimAsync(operation.OperationId, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
+                isFromOtherTransport |= !CanReplay(DeserializePayload(operation.PayloadJson).Protocol);
+                entries.Add(ToSdkEntry(packageId, operation));
             }
-
-            throw;
+            catch (Exception ex) when (DamagedEdit.IsDamage(ex))
+            {
+                damagedEdits.Add(new DamagedEdit(operation.OperationId, ex));
+            }
         }
+
+        return isFromOtherTransport
+            ? throw new InvalidOperationException("The queue contains edits from a different sync transport. Verify their server outcomes before changing transports.")
+            : entries;
     }
 
     /// <inheritdoc />

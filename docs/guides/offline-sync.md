@@ -400,6 +400,7 @@ operations. What happens to the other edits depends on the answer from the serve
 | Sign-in needed (401) | The run stops and every edit stays pending. Sync resumes with the first run after the user signs in. `SyncRunResult.PausedBy` has the category `Authentication`. |
 | Temporary failure (408, 425, 429, 5xx) | That edit waits, with a longer and slightly random wait after each failure, up to about 15 minutes. Other edits continue. |
 | Rejection (for example 400 or 403) | That edit is marked `failed` with its reason. Edits to other features continue and the download runs. |
+| Not sent: the queued row is damaged | That edit is marked `failed` with its reason. Every other edit continues. |
 | Conflict (409 or 412) with `ManualReview` | That edit is marked as in conflict with its reason. Edits to other features continue and the download runs. |
 
 Only a rejection counts as an attempt, so an outage never uses up an edit's attempts
