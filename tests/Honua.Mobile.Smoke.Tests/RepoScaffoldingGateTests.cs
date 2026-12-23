@@ -13,6 +13,25 @@ public sealed class RepoScaffoldingGateTests
     ];
 
     [Fact]
+    public void Repository_OffersNoSourceRewriteTool()
+    {
+        var root = FindRepositoryRoot();
+        string[] maintainedFolders = ["apps", "docs", "examples", "quality", "scripts", "src", "templates", "tests", "tools", ".claude", ".github"];
+        string[] textExtensions = [".csproj", ".json", ".md", ".props", ".sh", ".sln", ".targets", ".yml"];
+        string[] generatedFolders = ["bin", "obj", "node_modules", "worktrees"];
+
+        var mentions = Directory.EnumerateFiles(root)
+            .Concat(maintainedFolders.Select(folder => Path.Combine(root, folder)).Where(Directory.Exists)
+                .SelectMany(folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)))
+            .Where(file => textExtensions.Contains(Path.GetExtension(file)))
+            .Select(file => Path.GetRelativePath(root, file))
+            .Where(file => !file.Split(Path.DirectorySeparatorChar).Intersect(generatedFolders).Any())
+            .Where(file => Regex.IsMatch(File.ReadAllText(Path.Combine(root, file)), @"honua[.-]migrate|codemod", RegexOptions.IgnoreCase));
+
+        Assert.Empty(mentions);
+    }
+
+    [Fact]
     public void DotNetPublishWorkflow_IsSignedTagOnlyAndPublicRestoreGated()
     {
         var root = FindRepositoryRoot();

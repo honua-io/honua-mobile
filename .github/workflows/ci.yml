@@ -177,7 +177,6 @@ jobs:
           dotnet restore src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj
           dotnet restore src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj
           dotnet restore src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj
-          dotnet restore tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj
           npm ci --prefix src/Honua.Mobile.MapHost
 
       - name: Build Core Libraries (warnings as errors)
@@ -199,10 +198,6 @@ jobs:
           dotnet build src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj \
             --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
-          # Migration tooling (honua-migrate maui codemod) — platform-neutral,
-          # no MAUI workload required.
-          dotnet build tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj \
-            --no-restore --configuration Release /p:TreatWarningsAsErrors=true
 
           npm run typecheck --prefix src/Honua.Mobile.MapHost
           npm run build --prefix src/Honua.Mobile.MapHost
@@ -219,10 +214,6 @@ jobs:
           dotnet format src/Honua.Mobile.Maui/Honua.Mobile.Maui.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
           dotnet format src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj \
-            --no-restore --verify-no-changes --verbosity diagnostic
-          dotnet format tools/Honua.Migrate.Maui/Honua.Migrate.Maui.csproj \
-            --no-restore --verify-no-changes --verbosity diagnostic
-          dotnet format tools/Honua.Migrate.Maui.Cli/Honua.Migrate.Maui.Cli.csproj \
             --no-restore --verify-no-changes --verbosity diagnostic
 
   test:
@@ -269,7 +260,6 @@ jobs:
           dotnet restore tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj
           dotnet restore tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
-          dotnet restore tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj
           npm ci --prefix src/Honua.Mobile.MapHost
 
       - name: Create Test Results Directory
@@ -288,8 +278,6 @@ jobs:
           dotnet build tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj \
             --no-restore --configuration Release
           dotnet build tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj \
-            --no-restore --configuration Release
-          dotnet build tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj \
             --no-restore --configuration Release
 
       - name: Run SDK Tests
@@ -342,15 +330,6 @@ jobs:
           dotnet test tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj \
             --no-build --no-restore --configuration Release \
             --logger "trx;LogFileName=maui-maps-tests.trx" \
-            --logger "console;verbosity=minimal" \
-            --results-directory ./TestResults \
-            --collect:"XPlat Code Coverage"
-
-      - name: Run Migration Codemod Tests
-        run: |
-          dotnet test tests/Honua.Migrate.Maui.Tests/Honua.Migrate.Maui.Tests.csproj \
-            --no-build --no-restore --configuration Release \
-            --logger "trx;LogFileName=migrate-maui-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
             --collect:"XPlat Code Coverage"

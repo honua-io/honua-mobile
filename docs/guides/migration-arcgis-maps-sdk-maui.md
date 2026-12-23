@@ -20,29 +20,15 @@ the companion [Migration Guide](migration-guide.md).
 
 ---
 
-## Is there a `honua-migrate maui` codemod?
+## Why the app is reimplemented page by page
 
-**No — and there is not going to be one.** App migration off the ArcGIS Maps SDK
-for .NET is a **guided reimplement path plus adapters**, not an automated
-codemod. This mirrors the decision recorded for the desktop/server .NET SDK in
-[honua-sdk-dotnet#182](https://github.com/honua-io/honua-sdk-dotnet/issues/182).
+An app built on the ArcGIS Maps SDK for .NET cannot be converted by renaming types:
 
-### Why a codemod is not feasible for compiled .NET
-
-The JavaScript and Python `honua-migrate` converters work because their inputs
-are **source you ship and we can parse**: ES modules / TypeScript and `arcgis` /
-`arcpy` Python. A codemod rewrites import paths and call sites and emits a
-diff with `TODO(honua-migrate)` review markers.
-
-A MAUI app built on the ArcGIS Maps SDK for .NET is different in kind:
-
-1. **The Esri surface is a compiled binary dependency**, not source you own. The
-   `Esri.ArcGISRuntime.*` types your code calls live in NuGet assemblies. A
-   source-to-source codemod can rewrite *your* `using` lines and constructor
-   calls, but it cannot reimplement the runtime behind them — `MapView`
-   rendering, the `ServiceFeatureTable` sync model, `GeodatabaseSyncTask`, the
-   ArcGIS Runtime licensing handshake, and the renderer/symbol pipeline have no
-   1:1 type-for-type Honua equivalent to retarget to.
+1. **The Esri surface is a compiled binary dependency.** The
+   `Esri.ArcGISRuntime.*` types your code calls live in NuGet assemblies.
+   `MapView` rendering, the `ServiceFeatureTable` sync model,
+   `GeodatabaseSyncTask`, and the renderer/symbol pipeline have no 1:1
+   type-for-type Honua equivalent.
 2. **The map control is a native renderer, not a thin client.** `Esri.ArcGISRuntime.Maui.MapView`
    owns its own rendering surface and interaction model. Honua's display path is
    a different architecture (a MapLibre WebView host behind the native display
@@ -52,14 +38,10 @@ A MAUI app built on the ArcGIS Maps SDK for .NET is different in kind:
 3. **Behavioral semantics differ.** Esri's offline model (`GeodatabaseSyncTask` /
    replica geodatabases) and Honua's GeoPackage + queue-based sync engine
    (ClientWins / ServerWins / ManualReview, delta/replica) are not drop-in
-   equivalents. A mechanical rewrite would produce code that compiles against a
-   stub and silently changes sync behavior — worse than no tool.
+   equivalents.
 
-A codemod that only rewrites `using` lines and leaves every call site marked
-`TODO(honua-migrate)` would offer no real automation over this guide, while
-implying a completeness it cannot deliver. So the honest, supported path is a
-**guided reimplement**: this guide maps each Esri idiom to its Honua equivalent,
-and you reimplement page-by-page with the old app running side by side.
+This guide maps each Esri idiom to its Honua equivalent, and you reimplement
+page-by-page with the old app running side by side.
 
 ### What *is* automatable
 
@@ -295,4 +277,3 @@ Before retiring the Esri app:
 - [Offline Sync](offline-sync.md) — GeoPackage storage and sync engine configuration.
 - [Disconnected Field Workflow Harness](disconnected-field-workflow-harness.md) — the parity acceptance runbook.
 - [Mobile Contract Harmonization](mobile-contract-harmonization.md) — ownership boundary between `honua-mobile` and `honua-sdk-dotnet`.
-- [honua-sdk-dotnet#182](https://github.com/honua-io/honua-sdk-dotnet/issues/182) — the desktop/server .NET precedent for guided reimplement over codemod.

@@ -8,7 +8,7 @@ In-depth guides for building with the Honua Mobile SDK.
 | [Camera Integration](camera-integration.md) | Photo and video capture, AI face blurring, and media management |
 | [Disconnected Field Workflow Harness](disconnected-field-workflow-harness.md) | Acceptance runbook for online download, offline edits, reconnect sync, verification, and evidence artifacts |
 | [Migration Guide](migration-guide.md) | Migrating from other field collection platforms to Honua |
-| [Migrating from the ArcGIS Maps SDK for .NET (MAUI)](migration-arcgis-maps-sdk-maui.md) | Guided reimplement path + adapters from the ArcGIS Maps SDK for .NET (MAUI/Xamarin) to Honua MAUI, with the codemod feasibility decision (#280) |
+| [Migrating from the ArcGIS Maps SDK for .NET (MAUI)](migration-arcgis-maps-sdk-maui.md) | Guided reimplement path + adapters from the ArcGIS Maps SDK for .NET (MAUI/Xamarin) to Honua MAUI |
 | [Mobile DevOps Release Handoff](mobile-devops-release-handoff.md) | Issue #82 release-owner packet for workflow inventory, approvals, evidence, protected environments, and #85/#87 store prerequisite gates |
 | [Field Runtime Scope](field-runtime-scope.md) | Removed AR anchoring, plugin host and mobile routing APIs, and what to use instead |
 | [Mobile 3D and AR Dependency Matrix](mobile-3d-ar-dependency-matrix.md) | Server, SDK, platform, offline, and edition dependencies for scene and AR work |

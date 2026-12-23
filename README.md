@@ -241,8 +241,7 @@ var terrainUrl = scene.TerrainUrl;
 
 Moving a MAUI/Xamarin field app off the ArcGIS Maps SDK? See the
 [migration guide](docs/guides/migration-arcgis-maps-sdk-maui.md) (API-idiom
-mapping table, phased reimplement plan, transition bridge) and the
-`honua-migrate-maui` codemod CLI under [tools/](tools/). For
+mapping table, phased reimplement plan, transition bridge). For
 platform-agnostic field-platform migrations (Fulcrum, Survey123, KoBo) see the
 [Migration Guide](docs/guides/migration-guide.md).
 
@@ -278,8 +277,6 @@ src/
   Honua.Mobile.MapHost/       MapLibre WebView host page for the map control (tests/ inside)
 apps/
   Honua.Mobile.App/           Reference MAUI application
-tools/
-  Honua.Migrate.Maui*/        ArcGIS Maps SDK -> Honua migration codemod + CLI
 templates/                    honua-fieldcollector project template
 examples/                     Runnable samples
 tests/                        Sdk / Offline / Maui / ServerIntegration /
