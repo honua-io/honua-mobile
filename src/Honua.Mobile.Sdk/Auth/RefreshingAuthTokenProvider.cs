@@ -52,7 +52,7 @@ public sealed class RefreshingAuthTokenProviderOptions
 /// <summary>
 /// Token provider that stores tokens locally and can refresh bearer tokens through a mockable HTTP endpoint.
 /// </summary>
-public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
+public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposable
 {
     private readonly IAuthTokenStore _store;
     private readonly HttpClient _http;
@@ -76,7 +76,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
     public RefreshingAuthTokenProvider(
         IAuthTokenStore store,
         RefreshingAuthTokenProviderOptions? options = null)
-        : this(store, HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(pins: []), options)
+        : this(store, HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(pins: []), options, ownsTransport: true)
     {
     }
 
@@ -87,19 +87,33 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider
     /// <param name="store">Secure token store.</param>
     /// <param name="transport">
     /// HTTP transport for refresh requests. Its own redirect following is turned off, so a refresh token is
-    /// only ever sent to the configured endpoint.
+    /// only ever sent to the configured endpoint. The caller keeps ownership.
     /// </param>
     /// <param name="options">Provider options.</param>
     public RefreshingAuthTokenProvider(
         IAuthTokenStore store,
         HttpMessageHandler transport,
         RefreshingAuthTokenProviderOptions? options = null)
+        : this(store, transport, options, ownsTransport: false)
+    {
+    }
+
+    private RefreshingAuthTokenProvider(
+        IAuthTokenStore store,
+        HttpMessageHandler transport,
+        RefreshingAuthTokenProviderOptions? options,
+        bool ownsTransport)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentNullException.ThrowIfNull(transport);
-        _http = new HttpClient(new HonuaCredentialSafeRedirectHandler(transport), disposeHandler: false);
+        _http = new HttpClient(new HonuaCredentialSafeRedirectHandler(transport), disposeHandler: ownsTransport);
         _options = options ?? new RefreshingAuthTokenProviderOptions();
     }
+
+    /// <summary>
+    /// Releases the HTTP transport when this provider created it.
+    /// </summary>
+    public void Dispose() => _http.Dispose();
 
     /// <inheritdoc />
     public async ValueTask<HonuaAuthToken?> GetTokenAsync(CancellationToken ct = default)

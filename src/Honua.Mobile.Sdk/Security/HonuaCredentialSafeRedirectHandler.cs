@@ -14,6 +14,8 @@ namespace Honua.Mobile.Sdk.Security;
 /// <remarks>
 /// <c>GET</c> and <c>HEAD</c> requests are repeated at the new address. Other methods are not: a 303 is followed
 /// with a <c>GET</c> that has no body, and any other redirect response is returned to the caller.
+/// The transport's cookie container is turned off, because it would send a cookie to another port or host of the
+/// same domain. To send a cookie, set the <c>Cookie</c> header on the request.
 /// </remarks>
 public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
 {
@@ -29,27 +31,27 @@ public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
 
     /// <summary>
     /// Initializes a new <see cref="HonuaCredentialSafeRedirectHandler"/> and turns off the transport's own
-    /// redirect following.
+    /// redirect following and cookie container.
     /// </summary>
     /// <param name="innerHandler">
     /// The transport to send through. A custom transport that is neither an <see cref="HttpClientHandler"/> nor a
-    /// <see cref="SocketsHttpHandler"/> must not follow redirects itself.
+    /// <see cref="SocketsHttpHandler"/> must not follow redirects or keep cookies itself.
     /// </param>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the transport follows redirects and has already sent a request, so the setting can no longer change.
+    /// Thrown when the transport follows redirects or keeps cookies and has already sent a request, so the settings can no longer change.
     /// </exception>
     public HonuaCredentialSafeRedirectHandler(HttpMessageHandler innerHandler)
         : base(innerHandler ?? throw new ArgumentNullException(nameof(innerHandler)))
-        => DisableAutomaticRedirects(innerHandler);
+        => DisableAutomaticRedirectsAndCookies(innerHandler);
 
     /// <summary>
-    /// Turns off redirect following on the primary handler at the end of <paramref name="handler"/>'s pipeline.
+    /// Turns off redirect following and the cookie container on the primary handler at the end of <paramref name="handler"/>'s pipeline.
     /// </summary>
     /// <param name="handler">The pipeline to change.</param>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the primary handler follows redirects and has already sent a request, so the setting can no longer change.
+    /// Thrown when the primary handler follows redirects or keeps cookies and has already sent a request, so the settings can no longer change.
     /// </exception>
-    public static void DisableAutomaticRedirects(HttpMessageHandler handler)
+    public static void DisableAutomaticRedirectsAndCookies(HttpMessageHandler handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
 
@@ -63,19 +65,21 @@ public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
         {
             switch (primary)
             {
-                case HttpClientHandler { AllowAutoRedirect: true } clientHandler:
+                case HttpClientHandler clientHandler when clientHandler.AllowAutoRedirect || clientHandler.UseCookies:
                     clientHandler.AllowAutoRedirect = false;
+                    clientHandler.UseCookies = false;
                     break;
-                case SocketsHttpHandler { AllowAutoRedirect: true } socketsHandler:
+                case SocketsHttpHandler socketsHandler when socketsHandler.AllowAutoRedirect || socketsHandler.UseCookies:
                     socketsHandler.AllowAutoRedirect = false;
+                    socketsHandler.UseCookies = false;
                     break;
             }
         }
         catch (InvalidOperationException ex)
         {
             throw new InvalidOperationException(
-                "The HTTP handler follows redirects and is already in use. " +
-                "Set AllowAutoRedirect = false before its first request, or give Honua a handler of its own.",
+                "The HTTP handler follows redirects or keeps cookies and is already in use. " +
+                "Set AllowAutoRedirect = false and UseCookies = false before its first request, or give Honua a handler of its own.",
                 ex);
         }
     }

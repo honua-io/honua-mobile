@@ -11,6 +11,27 @@ namespace Honua.Mobile.Sdk.Tests;
 public sealed class AuthTokenProviderTests
 {
     [Fact]
+    public async Task Dispose_StopsRefreshAndLeavesTheCallersTransportOpen()
+    {
+        var store = new InMemoryAuthTokenStore();
+        await store.WriteAsync(new HonuaAuthToken(
+            HonuaAuthScheme.Bearer, "access", "refresh", DateTimeOffset.UtcNow.AddMinutes(-5)));
+        using var transport = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var provider = new RefreshingAuthTokenProvider(store, transport, new RefreshingAuthTokenProviderOptions
+        {
+            RefreshEndpoint = new Uri("https://api.honua.test/token/refresh"),
+        });
+
+        provider.Dispose();
+
+        var error = await Record.ExceptionAsync(() => provider.GetTokenAsync().AsTask());
+        Assert.IsType<ObjectDisposedException>(error?.GetBaseException());
+        using var caller = new HttpClient(transport, disposeHandler: false);
+        using var response = await caller.GetAsync(new Uri("https://api.honua.test/"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task QueryFeaturesAsync_WithAuthTokenProviderApiKey_SendsApiKeyHeader()
     {
         string? capturedApiKey = null;

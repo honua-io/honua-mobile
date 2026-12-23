@@ -88,7 +88,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             : new HttpClient(proxyTransport, disposeHandler: false);
         if (proxyTransport is not null)
         {
-            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirects(proxyTransport);
+            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirectsAndCookies(proxyTransport);
         }
     }
 

@@ -23,10 +23,11 @@ public sealed class CredentialOriginContractTests
     private const string ApiKey = "contract-api-key";
     private const string AccessToken = "contract-access-token";
     private const string RefreshToken = "contract-refresh-token";
+    private const string SessionCookie = "contract-session-cookie";
     private const string RedirectPath = "/redirected";
     private const string CertificatePin = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
-    private static readonly string[] Secrets = [ApiKey, AccessToken, RefreshToken];
+    private static readonly string[] Secrets = [ApiKey, AccessToken, RefreshToken, SessionCookie];
 
     private static readonly Dictionary<string, Func<Uri, Task>> FeatureReadClients = new()
     {
@@ -131,6 +132,7 @@ public sealed class CredentialOriginContractTests
         await using var server = await RecordingOriginServer.StartAsync(protocols, context =>
         {
             context.Response.StatusCode = redirectStatus;
+            context.Response.Headers.SetCookie = $"session={SessionCookie}; Path=/";
             context.Response.Headers.Location = new Uri(otherOrigin.BaseUri, RedirectPath).AbsoluteUri;
             return Task.CompletedTask;
         });

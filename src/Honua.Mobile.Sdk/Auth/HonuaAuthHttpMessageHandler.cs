@@ -96,7 +96,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
 
     private readonly HonuaAuthHttpMessageHandlerOptions _options;
     private readonly IReadOnlyList<Uri> _credentialOrigins;
-    private readonly Lazy<bool> _transportRedirectsDisabled;
+    private readonly Lazy<bool> _transportPrepared;
     private int _hasObservedBearerSession;
 
     /// <summary>
@@ -109,9 +109,9 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _credentialOrigins = ResolveCredentialOrigins(options);
-        _transportRedirectsDisabled = new Lazy<bool>(() =>
+        _transportPrepared = new Lazy<bool>(() =>
         {
-            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirects(this);
+            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirectsAndCookies(this);
             return true;
         });
     }
@@ -144,7 +144,7 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        _ = _transportRedirectsDisabled.Value;
+        _ = _transportPrepared.Value;
         return HonuaCredentialSafeRedirectHandler.FollowRedirectsAsync(request, SendHopAsync, cancellationToken);
     }
 

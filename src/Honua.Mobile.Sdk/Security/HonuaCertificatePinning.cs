@@ -156,7 +156,7 @@ public static class HonuaCertificatePinning
 
     /// <summary>
     /// Creates an <see cref="HttpClientHandler"/> with SPKI certificate pinning attached when
-    /// <paramref name="pins"/> is non-empty, or default platform validation when empty. Automatic redirects are
+    /// <paramref name="pins"/> is non-empty, or default platform validation when empty. Automatic redirects and cookies are
     /// off: wrap the handler in <see cref="HonuaCredentialSafeRedirectHandler"/> to follow them.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
@@ -167,7 +167,7 @@ public static class HonuaCertificatePinning
         ArgumentNullException.ThrowIfNull(pins);
 
         var callback = CreateValidationCallback(pins);
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         if (callback is not null)
         {
             handler.ServerCertificateCustomValidationCallback = callback;
@@ -179,7 +179,7 @@ public static class HonuaCertificatePinning
     /// <summary>
     /// Creates a <see cref="SocketsHttpHandler"/> configured with a bounded
     /// <see cref="SocketsHttpHandler.PooledConnectionLifetime"/> and SPKI certificate pinning when
-    /// <paramref name="pins"/> is non-empty. Automatic redirects are off: wrap the handler in
+    /// <paramref name="pins"/> is non-empty. Automatic redirects and cookies are off: wrap the handler in
     /// <see cref="HonuaCredentialSafeRedirectHandler"/> to follow them.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
@@ -202,6 +202,7 @@ public static class HonuaCertificatePinning
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            UseCookies = false,
             PooledConnectionLifetime = pooledConnectionLifetime ?? DefaultPooledConnectionLifetime,
         };
 

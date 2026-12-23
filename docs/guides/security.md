@@ -35,7 +35,8 @@ Storage and refresh failures raise `HonuaMobileAuthException`. In tests, use
 
 The client and the shipped handlers send credentials only to the server you configure in
 `HonuaMobileClientOptions.BaseUri` and `GrpcEndpoint`. A redirect to another server is
-followed without them.
+followed without them. The transports keep no cookies; set the `Cookie` header on a request
+that needs one.
 
 - `HonuaMobileClient` applies this to every request it sends.
 - `HonuaAuthHttpMessageHandler` applies it to another `HttpClient`. `AddHonuaMobileSdk`
