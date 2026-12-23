@@ -34,7 +34,6 @@ public sealed partial class NativeReplicaFeatureStore : IDisposable, IAsyncDispo
 {
     private const int DefaultSrsId = 4326;
     private const int MaxFeatureTableAttributeColumns = 256;
-    private const int DeleteBatchChunkSize = 500;
     private static readonly HonuaCoordinateTransformer CoordinateTransformer = new();
     private const string DefaultCrsIdentifier = "EPSG:4326";
     private const string Wgs84Definition = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
@@ -320,7 +319,7 @@ LIMIT 1;
                 connection, layerKey, ParseFeatures([featureJson], activity: null), downloadId: null, ct).ConfigureAwait(false);
         }
 
-        await RemoveFeatureCoreAsync(connection, layerKey, localObjectId, ct).ConfigureAwait(false);
+        await RemoveFeaturesBatchAsync(connection, layerKey, [localObjectId], ct).ConfigureAwait(false);
         await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
     }
 
@@ -364,31 +363,8 @@ LIMIT 1;
     }
 
     /// <summary>Deletes a single cached feature and its R-tree index entry.</summary>
-    public async Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
-
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
-        try
-        {
-            await RemoveFeatureCoreAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
-            await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
-            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
-        }
-        catch (SqliteException ex)
-        {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
-            throw GeoPackageStorageProblems.DeleteFailed(ex);
-        }
-        catch
-        {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
-            throw;
-        }
-    }
+    public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default)
+        => DeleteFeaturesAsync(layerKey, [objectId], ct);
 
     /// <summary>Deletes a batch of cached features and their R-tree index entries in a single transaction.</summary>
     public async Task DeleteFeaturesAsync(string layerKey, IReadOnlyList<long> objectIds, CancellationToken ct = default)
@@ -401,26 +377,18 @@ LIMIT 1;
             return;
         }
 
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
-            await RemoveFeaturesBatchAsync(connection, layerKey, objectIds, ct).ConfigureAwait(false);
-
-            await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
-            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+            await RunInWriteTransactionAsync(
+                async connection =>
+                {
+                    await RemoveFeaturesBatchAsync(connection, layerKey, objectIds, ct).ConfigureAwait(false);
+                    await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
         }
         catch (SqliteException ex)
         {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
             throw GeoPackageStorageProblems.DeleteFailed(ex);
-        }
-        catch
-        {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
-            throw;
         }
     }
 
@@ -619,38 +587,31 @@ LIMIT $limit OFFSET $offset;
     {
         var nowUtc = _connectionFactory.Options.TimeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
 
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        var evicted = 0;
         try
         {
-            var evicted = 0;
-            var expiredRows = await ReadExpiredFeatureKeysAsync(connection, nowUtc, ct).ConfigureAwait(false);
-            foreach (var layer in expiredRows.GroupBy(row => row.LayerKey, row => row.ObjectId, StringComparer.Ordinal))
-            {
-                var edits = await QueuedFeatureEdits.ReadAsync(connection, layer.Key, ct).ConfigureAwait(false);
-                var editedObjectIds = await ReadKeptObjectIdsAsync(connection, layer.Key, edits, ct).ConfigureAwait(false);
-                var objectIds = layer.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray();
-                await RemoveFeaturesBatchAsync(connection, layer.Key, objectIds, ct).ConfigureAwait(false);
-                await RefreshOgcFeatureLayerBoundsAsync(connection, layer.Key, GetOgcFeatureTableName(layer.Key), ct).ConfigureAwait(false);
-                evicted += objectIds.Length;
-            }
-
-            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
-            MobileStorageTelemetry.RecordEvictions(evicted);
-            return evicted;
+            await RunInWriteTransactionAsync(
+                async connection =>
+                {
+                    var expiredRows = await ReadExpiredFeatureKeysAsync(connection, nowUtc, ct).ConfigureAwait(false);
+                    foreach (var layer in expiredRows.GroupBy(row => row.LayerKey, row => row.ObjectId, StringComparer.Ordinal))
+                    {
+                        var edits = await QueuedFeatureEdits.ReadAsync(connection, layer.Key, ct).ConfigureAwait(false);
+                        var editedObjectIds = await ReadKeptObjectIdsAsync(connection, layer.Key, edits, ct).ConfigureAwait(false);
+                        var objectIds = layer.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray();
+                        await RemoveFeaturesBatchAsync(connection, layer.Key, objectIds, ct).ConfigureAwait(false);
+                        await RefreshOgcFeatureLayerBoundsAsync(connection, layer.Key, GetOgcFeatureTableName(layer.Key), ct).ConfigureAwait(false);
+                        evicted += objectIds.Length;
+                    }
+                }, ct).ConfigureAwait(false);
         }
         catch (SqliteException ex)
         {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
             throw GeoPackageStorageProblems.EvictionFailed(ex);
         }
-        catch
-        {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
-            throw;
-        }
+
+        MobileStorageTelemetry.RecordEvictions(evicted);
+        return evicted;
     }
 
     internal async Task<NativeReplicaCursor> GetNativeReplicaCursorAsync(string scope, CancellationToken ct)
@@ -997,81 +958,17 @@ ORDER BY f.object_id ASC;
         }
 
         var featureTableName = GetOgcFeatureTableName(layerKey);
-        var hasOgcTable = await SqliteTableExistsAsync(connection, featureTableName, ct).ConfigureAwait(false);
-
-        for (var offset = 0; offset < objectIds.Count; offset += DeleteBatchChunkSize)
-        {
-            var chunkCount = Math.Min(DeleteBatchChunkSize, objectIds.Count - offset);
-
-            await using (var rtreeCmd = connection.CreateCommand())
-            {
-                rtreeCmd.Parameters.AddWithValue("$layer_key", layerKey);
-                var inClause = AddLongIdParameters(rtreeCmd, "$id_", objectIds, offset, chunkCount);
-                rtreeCmd.CommandText = $@"
-DELETE FROM rtree_honua_features
-WHERE index_id IN (
-    SELECT index_id
-    FROM honua_feature_index_keys
-    WHERE layer_key = $layer_key
-      AND object_id IN ({inClause})
-);";
-                await rtreeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            await using (var keyCmd = connection.CreateCommand())
-            {
-                keyCmd.Parameters.AddWithValue("$layer_key", layerKey);
-                var inClause = AddLongIdParameters(keyCmd, "$id_", objectIds, offset, chunkCount);
-                keyCmd.CommandText = $"DELETE FROM honua_feature_index_keys WHERE layer_key = $layer_key AND object_id IN ({inClause});";
-                await keyCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            await using (var featureCmd = connection.CreateCommand())
-            {
-                featureCmd.Parameters.AddWithValue("$layer_key", layerKey);
-                var inClause = AddLongIdParameters(featureCmd, "$id_", objectIds, offset, chunkCount);
-                featureCmd.CommandText = $"DELETE FROM honua_features WHERE layer_key = $layer_key AND object_id IN ({inClause});";
-                await featureCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            if (hasOgcTable)
-            {
-                await using var ogcCmd = connection.CreateCommand();
-                var inClause = AddLongIdParameters(ogcCmd, "$id_", objectIds, offset, chunkCount);
-                ogcCmd.CommandText = $"DELETE FROM \"{featureTableName}\" WHERE \"fid\" IN ({inClause});";
-                await ogcCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private static async Task RemoveFeatureCoreAsync(
-        SqliteConnection connection,
-        string layerKey,
-        long objectId,
-        CancellationToken ct)
-    {
-        var indexId = await GetFeatureIndexIdAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
-        if (indexId.HasValue)
-        {
-            await DeleteFeatureIndexAsync(connection, indexId.Value, ct).ConfigureAwait(false);
-        }
-
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText = "DELETE FROM honua_features WHERE layer_key = $layer_key AND object_id = $object_id;";
-            command.Parameters.AddWithValue("$layer_key", layerKey);
-            command.Parameters.AddWithValue("$object_id", objectId);
-            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        var featureTableName = GetOgcFeatureTableName(layerKey);
-        if (await SqliteTableExistsAsync(connection, featureTableName, ct).ConfigureAwait(false))
-        {
-            await using var ogcDelete = connection.CreateCommand();
-            ogcDelete.CommandText = $"DELETE FROM \"{featureTableName}\" WHERE \"fid\" = $object_id;";
-            ogcDelete.Parameters.AddWithValue("$object_id", objectId);
-            await ogcDelete.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
+        var deleteFromOgcTable = await SqliteTableExistsAsync(connection, featureTableName, ct).ConfigureAwait(false)
+            ? $"DELETE FROM \"{featureTableName}\" WHERE \"fid\" IN (SELECT value FROM json_each($object_ids));"
+            : null;
+        await ExecuteReplicaCommandAsync(connection, $"""
+            DELETE FROM rtree_honua_features WHERE index_id IN (
+                SELECT index_id FROM honua_feature_index_keys
+                WHERE layer_key = $layer AND object_id IN (SELECT value FROM json_each($object_ids)));
+            DELETE FROM honua_feature_index_keys WHERE layer_key = $layer AND object_id IN (SELECT value FROM json_each($object_ids));
+            DELETE FROM honua_features WHERE layer_key = $layer AND object_id IN (SELECT value FROM json_each($object_ids));
+            {deleteFromOgcTable}
+            """, ct, ("$layer", layerKey), ("$object_ids", ToJsonArray(objectIds))).ConfigureAwait(false);
     }
 
     private static async Task<NativeReplicaCursor> ReadNativeReplicaCursorAsync(SqliteConnection connection, string scope, CancellationToken ct)
@@ -1781,81 +1678,6 @@ ORDER BY object_id ASC;
         }
 
         return trimmed.ToUpperInvariant();
-    }
-
-    private static async Task<long> EnsureFeatureIndexIdAsync(
-        SqliteConnection connection,
-        string layerKey,
-        long objectId,
-        CancellationToken ct)
-    {
-        await using (var insertCommand = connection.CreateCommand())
-        {
-            insertCommand.CommandText = @"
-INSERT INTO honua_feature_index_keys (layer_key, object_id)
-VALUES ($layer_key, $object_id)
-ON CONFLICT(layer_key, object_id) DO NOTHING;
-";
-            insertCommand.Parameters.AddWithValue("$layer_key", layerKey);
-            insertCommand.Parameters.AddWithValue("$object_id", objectId);
-            await insertCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        return await GetFeatureIndexIdAsync(connection, layerKey, objectId, ct).ConfigureAwait(false)
-            ?? throw GeoPackageStorageProblems.WriteFailed(new InvalidOperationException("GeoPackage feature index key was not created."));
-    }
-
-    private static async Task<long?> GetFeatureIndexIdAsync(
-        SqliteConnection connection,
-        string layerKey,
-        long objectId,
-        CancellationToken ct)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT index_id
-FROM honua_feature_index_keys
-WHERE layer_key = $layer_key
-  AND object_id = $object_id
-LIMIT 1;
-";
-        command.Parameters.AddWithValue("$layer_key", layerKey);
-        command.Parameters.AddWithValue("$object_id", objectId);
-        var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
-    }
-
-    private static async Task DeleteFeatureIndexAsync(SqliteConnection connection, long indexId, CancellationToken ct)
-    {
-        await using (var rtreeCommand = connection.CreateCommand())
-        {
-            rtreeCommand.CommandText = "DELETE FROM rtree_honua_features WHERE index_id = $index_id;";
-            rtreeCommand.Parameters.AddWithValue("$index_id", indexId);
-            await rtreeCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        await using var keyCommand = connection.CreateCommand();
-        keyCommand.CommandText = "DELETE FROM honua_feature_index_keys WHERE index_id = $index_id;";
-        keyCommand.Parameters.AddWithValue("$index_id", indexId);
-        await keyCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-    }
-
-    private static string AddLongIdParameters(
-        SqliteCommand command,
-        string prefix,
-        IReadOnlyList<long> ids,
-        int offset,
-        int count)
-    {
-        var parameterNames = new string[count];
-        for (var i = 0; i < count; i++)
-        {
-            var parameterName = $"{prefix}{i}";
-            command.Parameters.AddWithValue(parameterName, ids[offset + i]);
-            parameterNames[i] = parameterName;
-        }
-
-        return string.Join(", ", parameterNames);
     }
 
     private static async Task BackfillMissingOgcFeatureTablesAsync(SqliteConnection connection, CancellationToken ct)

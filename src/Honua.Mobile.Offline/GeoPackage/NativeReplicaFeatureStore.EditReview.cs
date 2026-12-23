@@ -85,7 +85,7 @@ public sealed partial class NativeReplicaFeatureStore
             }
             else if (serverFeature is not null || objectId == addedObjectId)
             {
-                await RemoveFeatureCoreAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
+                await RemoveFeaturesBatchAsync(connection, layerKey, [objectId], ct).ConfigureAwait(false);
             }
             else
             {
