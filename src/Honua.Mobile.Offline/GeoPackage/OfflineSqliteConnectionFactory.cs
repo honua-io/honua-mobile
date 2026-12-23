@@ -456,6 +456,9 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
             ? value.Value.ToString("O", CultureInfo.InvariantCulture)
             : DBNull.Value;
 
+    internal static object ToDbValue(long? value)
+        => value.HasValue ? value.Value : DBNull.Value;
+
     internal static object ToDbValue(double? value)
         => value.HasValue ? value.Value : DBNull.Value;
 

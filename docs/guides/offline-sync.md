@@ -571,26 +571,40 @@ a crash window between saving and queuing.
 
 The caller supplies a stable operation ID, the cache feature's object ID, and the
 upload payload appropriate for the target collection. These payloads can differ
-when the server assigns the final object ID. This method does not upload or
-reconcile server IDs. Custom stores that do not implement atomic writes throw
+when the server assigns the final object ID. For an add, give the cached feature a
+local object ID, for example a negative number, and see
+[Edit a feature before its add is uploaded](#edit-a-feature-before-its-add-is-uploaded).
+Custom stores that do not implement atomic writes throw
 `NotSupportedException` rather than silently using two transactions.
 
+
+### Edit a feature before its add is uploaded
+
+A feature that was added offline has a local object ID until the server assigns one.
+Use the same local ID, which cannot be zero, for the cached feature, the queued add and
+every later edit of that feature. Later edits wait until the add is uploaded.
+
+When the server confirms the add, one transaction records the acknowledgement, gives the
+cached feature the ID from the server and puts that ID in the later queued edits. The
+feature therefore appears once after the next download, and all its edits reach it. Read
+the feature from the cache again after a sync before you queue another edit of it.
+
+This works when the server returns a numeric ID. A layer with text IDs keeps the local
+cached feature, and the app removes it with `DeleteFeatureAsync`. An add that was written
+with `UpsertFeatureAndEnqueueAsync` is matched to its cached feature even when the upload
+payload has no ID.
 
 ### Recover the server identity after an upload
 
 The mobile `OfflineSyncEngine` commits `OfflineUploadAcknowledgement` and removes
-its queued operation in one transaction. Operations synced through the
-`Honua.Sdk.Offline` journal adapter (`GeoPackageSdkOfflineStoreAdapter`) are
-removed without an acknowledgement, so `GetUploadAcknowledgementAsync` returns
-`null` for them. Read `GetUploadAcknowledgementAsync(operationId)`
+its queued operation in one transaction. Read `GetUploadAcknowledgementAsync(operationId)`
 after a restart to recover server IDs before updating an app record's sync state.
 A failed acknowledgement write keeps the queued operation available for retry.
 Acknowledgements survive repeated sync and initialization; operation IDs cannot
 be reused after acknowledgement. Use a new operation ID for each later edit.
 
 FeatureServer edit-result IDs and OGC create/update IDs are retained when the
-server supplies them. An empty ID list means no identifier was supplied; it does
-not establish a local-to-server identity mapping. Server-wins conflict resolution
+server supplies them. An empty ID list means no identifier was supplied. Server-wins conflict resolution
 discards the local edit without recording an upload acknowledgement. Applications
 still own their record mapping, attachment completion and history. Retained results
 currently have no automatic expiry. Blank server IDs are ignored. If an operation

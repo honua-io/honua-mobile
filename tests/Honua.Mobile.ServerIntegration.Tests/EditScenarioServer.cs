@@ -264,10 +264,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     private Task HandleReplicaDownloadAsync(HttpContext context)
     {
         Interlocked.Increment(ref _downloads);
-        return WriteGrpcMessageAsync(context, new DownloadReplicaPageResponse
-        {
-            Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture),
-        });
+        var page = new DownloadReplicaPageResponse { Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture) };
+        page.Upserts.Add(Notes.Select(ToGrpcFeature));
+        return WriteGrpcMessageAsync(context, page);
     }
 
     private Task HandleGrpcQueryAsync(HttpContext context, IMessage response)

@@ -2,147 +2,233 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace Honua.Mobile.Offline.GeoPackage;
 
-/// <summary>Finds which features a queued edit changes, so that edits to one feature can be sent in order.</summary>
-internal static class OfflineEditFeatureKeys
+/// <summary>
+/// Finds which features a queued edit changes, so that edits to one feature can be sent in order, and gives a
+/// feature that was added offline the object identifier that the server assigned.
+/// </summary>
+internal sealed class OfflineEditFeatureKeys
 {
+    private readonly Func<string, string?> _getReplacement;
+    private readonly bool _isCachedFeature;
+
+    private OfflineEditFeatureKeys(Func<string, string?> getReplacement, bool isCachedFeature = false)
+    {
+        _getReplacement = getReplacement;
+        _isCachedFeature = isCachedFeature;
+    }
+
     /// <summary>Reads the feature identifiers in a queued payload. The result is empty when it names no feature.</summary>
     public static IReadOnlyCollection<string> Read(string payloadJson)
     {
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        ReadJsonText(payloadJson, root => ReadPayload(root, keys));
+        var reader = new OfflineEditFeatureKeys(key =>
+        {
+            keys.Add(key);
+            return null;
+        });
+        Rewrite(payloadJson, reader.WritePayload);
         return keys;
     }
 
-    private static void ReadPayload(JsonElement payload, HashSet<string> keys)
-    {
-        if (payload.ValueKind != JsonValueKind.Object)
-        {
-            return;
-        }
+    /// <summary>Reads the first numeric feature identifier in a queued payload.</summary>
+    public static long? ReadObjectId(string payloadJson)
+        => Read(payloadJson)
+            .Select(key => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
+            .FirstOrDefault(objectId => objectId.HasValue);
 
-        ReadFeatures(payload, keys);
-        foreach (var property in payload.EnumerateObject())
+    /// <summary>Returns the queued payload with every use of one object identifier replaced by another.</summary>
+    public static string ReplaceObjectId(string payloadJson, long objectId, long replacement)
+    {
+        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement));
+        return Rewrite(payloadJson, writer.WritePayload);
+    }
+
+    /// <summary>Returns the cached feature with every use of one object identifier replaced by another.</summary>
+    public static string ReplaceObjectIdInCachedFeature(string featureJson, long objectId, long replacement)
+    {
+        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement), isCachedFeature: true);
+        return Rewrite(featureJson, writer.WriteFeatures);
+    }
+
+    private static Func<string, string?> CreateReplacement(long objectId, long replacement)
+        => key => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var keyObjectId) && keyObjectId == objectId
+            ? replacement.ToString(CultureInfo.InvariantCulture)
+            : null;
+
+    private void WritePayload(Utf8JsonWriter writer, JsonElement payload)
+        => WriteObject(writer, payload, (name, value) =>
         {
-            switch (property.Name.ToLowerInvariant())
+            switch (name)
             {
                 case "featureid" or "patchobjectid":
-                    AddKey(property.Value, keys);
+                    WriteId(writer, value);
                     break;
-                case "deleteobjectids" when property.Value.ValueKind == JsonValueKind.Array:
-                    AddKeys(property.Value, keys);
+                case "deleteobjectids":
+                    WriteIds(writer, value);
                     break;
-                case "deletescsv" when property.Value.ValueKind == JsonValueKind.String:
-                    foreach (var id in property.Value.GetString()!.Split(',', StringSplitOptions.TrimEntries))
-                    {
-                        AddKey(id, keys);
-                    }
-
+                case "deletescsv" when value.ValueKind == JsonValueKind.String:
+                    writer.WriteStringValue(string.Join(',', value.GetString()!
+                        .Split(',', StringSplitOptions.TrimEntries)
+                        .Select(id => GetReplacement(id) ?? id)));
                     break;
                 case "edit":
-                    ReadEdit(property.Value, keys);
+                    WriteEdit(writer, value);
                     break;
                 case "feature":
-                    ReadFeatures(property.Value, keys);
+                    WriteFeatures(writer, value);
                     break;
-                case "addsjson" or "updatesjson" when property.Value.ValueKind == JsonValueKind.String:
-                    ReadJsonText(property.Value.GetString()!, features => ReadFeatures(features, keys));
+                case "addsjson" or "updatesjson" when value.ValueKind == JsonValueKind.String:
+                    writer.WriteStringValue(Rewrite(value.GetString()!, WriteFeatures));
+                    break;
+                default:
+                    WriteFeatureMember(writer, name, value);
                     break;
             }
-        }
-    }
+        });
 
-    private static void ReadEdit(JsonElement edit, HashSet<string> keys)
-    {
-        foreach (var property in edit.EnumerateObject())
+    private void WriteEdit(Utf8JsonWriter writer, JsonElement edit)
+        => WriteObject(writer, edit, (name, value) =>
         {
-            switch (property.Name)
+            switch (name)
             {
                 case "feature" or "patch":
-                    ReadFeatures(property.Value, keys);
+                    WriteFeatures(writer, value);
                     break;
-                case "deleteIds" or "deleteObjectIds":
-                    AddKeys(property.Value, keys);
+                case "deleteids" or "deleteobjectids":
+                    WriteIds(writer, value);
+                    break;
+                default:
+                    value.WriteTo(writer);
                     break;
             }
-        }
-    }
+        });
 
-    private static void ReadFeatures(JsonElement element, HashSet<string> keys)
+    private void WriteFeatures(Utf8JsonWriter writer, JsonElement element)
     {
-        if (element.ValueKind == JsonValueKind.Array)
+        if (element.ValueKind != JsonValueKind.Array)
         {
-            foreach (var feature in element.EnumerateArray())
-            {
-                ReadFeatures(feature, keys);
-            }
-
+            WriteObject(writer, element, (name, value) => WriteFeatureMember(writer, name, value));
             return;
         }
 
-        if (element.ValueKind != JsonValueKind.Object)
+        writer.WriteStartArray();
+        foreach (var feature in element.EnumerateArray())
         {
-            return;
+            WriteFeatures(writer, feature);
         }
 
-        foreach (var property in element.EnumerateObject())
-        {
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "id" or "objectid" or "globalid":
-                    AddKey(property.Value, keys);
-                    break;
-                case "attributes" or "properties" when property.Value.ValueKind == JsonValueKind.Object:
-                    foreach (var attribute in property.Value.EnumerateObject()
-                        .Where(attribute => attribute.Name.ToLowerInvariant() is "objectid" or "globalid"))
-                    {
-                        AddKey(attribute.Value, keys);
-                    }
+        writer.WriteEndArray();
+    }
 
-                    break;
-            }
+    private void WriteFeatureMember(Utf8JsonWriter writer, string name, JsonElement value)
+    {
+        if (name is "attributes" or "properties")
+        {
+            WriteObject(writer, value, (attributeName, attribute) => WriteAttribute(writer, attributeName, attribute));
+        }
+        else if (name == "id")
+        {
+            WriteId(writer, value);
+        }
+        else
+        {
+            WriteAttribute(writer, name, value);
         }
     }
 
-    private static void AddKeys(JsonElement ids, HashSet<string> keys)
+    private void WriteAttribute(Utf8JsonWriter writer, string name, JsonElement value)
     {
+        if (name is "objectid" or "globalid" || (name == "fid" && _isCachedFeature))
+        {
+            WriteId(writer, value);
+        }
+        else
+        {
+            value.WriteTo(writer);
+        }
+    }
+
+    private void WriteIds(Utf8JsonWriter writer, JsonElement ids)
+    {
+        if (ids.ValueKind != JsonValueKind.Array)
+        {
+            ids.WriteTo(writer);
+            return;
+        }
+
+        writer.WriteStartArray();
         foreach (var id in ids.EnumerateArray())
         {
-            AddKey(id, keys);
+            WriteId(writer, id);
         }
+
+        writer.WriteEndArray();
     }
 
-    private static void AddKey(JsonElement value, HashSet<string> keys)
+    private void WriteId(Utf8JsonWriter writer, JsonElement id)
     {
-        if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+        var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString()) : null;
+        if (replacement is null)
         {
-            AddKey(value.ToString(), keys);
+            id.WriteTo(writer);
+        }
+        else if (id.ValueKind == JsonValueKind.Number)
+        {
+            writer.WriteRawValue(replacement);
+        }
+        else
+        {
+            writer.WriteStringValue(replacement);
         }
     }
 
-    private static void AddKey(string value, HashSet<string> keys)
+    private string? GetReplacement(string id)
     {
-        var key = value.Trim().Trim('{', '}');
-        var isUnassignedId = long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) && objectId <= 0;
-        if (key.Length > 0 && !isUnassignedId)
-        {
-            keys.Add(key);
-        }
+        var key = id.Trim().Trim('{', '}');
+        var isUnassignedId = long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) && objectId == 0;
+        return key.Length == 0 || isUnassignedId ? null : _getReplacement(key);
     }
 
-    private static void ReadJsonText(string json, Action<JsonElement> read)
+    private static void WriteObject(Utf8JsonWriter writer, JsonElement element, Action<string, JsonElement> writeMember)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            element.WriteTo(writer);
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (var property in element.EnumerateObject())
+        {
+            writer.WritePropertyName(property.Name);
+            writeMember(property.Name.ToLowerInvariant(), property.Value);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    /// <summary>A text that is not JSON names no feature and stays as it is. The sync engine reports it when it is sent.</summary>
+    private static string Rewrite(string json, Action<Utf8JsonWriter, JsonElement> write)
     {
         try
         {
             using var document = JsonDocument.Parse(json);
-            read(document.RootElement);
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                write(writer, document.RootElement);
+            }
+
+            return Encoding.UTF8.GetString(stream.ToArray());
         }
         catch (JsonException)
         {
-            // A payload that is not JSON names no feature. The sync engine reports it when it is sent.
+            return json;
         }
     }
 }

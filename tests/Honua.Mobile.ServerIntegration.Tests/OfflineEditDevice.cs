@@ -27,6 +27,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 {
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
+    private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"honua-offline-edits-{Guid.NewGuid():N}.gpkg");
     private readonly FeatureSource _source;
     private readonly ServiceProvider _services;
@@ -109,6 +110,18 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 ["note"] = JsonSerializer.SerializeToElement(note),
             },
         };
+
+    /// <summary>Writes the feature to the cache under the key that a download of this layer uses.</summary>
+    public Task ShowAsync(FeatureEditFeature feature)
+        => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
+
+    public async Task<IReadOnlyList<ReceivedEdit>> ReadCacheAsync()
+        => (await Store.GetFeaturesAsync(LayerKey)).Select(json =>
+        {
+            using var feature = JsonDocument.Parse(json);
+            var attributes = feature.RootElement.GetProperty("attributes");
+            return new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
+        }).ToArray();
 
     public Task<SyncRunResult> SyncAsync() => _services.GetRequiredService<IOfflineSyncRunner>().SyncAsync();
 

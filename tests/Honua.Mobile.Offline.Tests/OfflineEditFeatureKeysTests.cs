@@ -16,8 +16,20 @@ public sealed class OfflineEditFeatureKeysTests
     [InlineData("""{"edit":{"feature":{"id":"site-7","objectId":7,"attributes":{"objectid":7}}}}""", "7,site-7")]
     [InlineData("""{"edit":{"patch":{"id":"site-7","objectId":7,"patch":{"id":9}}}}""", "7,site-7")]
     [InlineData("""{"edit":{"deleteIds":["site-7","site-8"],"deleteObjectIds":[7,8]}}""", "7,8,site-7,site-8")]
+    [InlineData("""{"feature":{"attributes":{"objectid":-1,"name":"new"}}}""", "-1")]
     [InlineData("{}", "")]
     [InlineData("not json", "")]
     public void Read_FindsEveryFeatureTheEditChanges(string payloadJson, string expectedKeys)
         => Assert.Equal(expectedKeys, string.Join(',', OfflineEditFeatureKeys.Read(payloadJson).Order(StringComparer.Ordinal)));
+
+    [Theory]
+    [InlineData("""{"edit":{"feature":{"id":"-1","objectId":-1,"attributes":{"objectid":-1,"size":-1}}}}""",
+        """{"edit":{"feature":{"id":"41","objectId":41,"attributes":{"objectid":41,"size":-1}}}}""")]
+    [InlineData("""{"edit":{"patch":{"id":"-1","patch":{"id":-1}}}}""", """{"edit":{"patch":{"id":"41","patch":{"id":-1}}}}""")]
+    [InlineData("""{"edit":{"deleteIds":["-1","7"],"deleteObjectIds":[-1,7]}}""", """{"edit":{"deleteIds":["41","7"],"deleteObjectIds":[41,7]}}""")]
+    [InlineData("""{"featureId":"-1","deletesCsv":"-1,7"}""", """{"featureId":"41","deletesCsv":"41,7"}""")]
+    [InlineData("""{"updatesJson":"[{\"attributes\":{\"OBJECTID\":-1}}]"}""", """{"updatesJson":"[{\u0022attributes\u0022:{\u0022OBJECTID\u0022:41}}]"}""")]
+    [InlineData("not json", "not json")]
+    public void ReplaceObjectId_ChangesOnlyTheIdentifiersOfTheFeature(string payloadJson, string expected)
+        => Assert.Equal(expected, OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, -1, 41));
 }

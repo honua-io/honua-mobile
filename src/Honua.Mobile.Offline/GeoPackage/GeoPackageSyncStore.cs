@@ -145,9 +145,12 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     public Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
         => SyncQueue.MarkSucceededAsync(operationId, ct);
 
-    /// <summary>Records server feature IDs for an uploaded operation and removes it from the queue atomically.</summary>
+    /// <summary>
+    /// Records server feature IDs for an uploaded operation and removes it from the queue atomically. A feature that
+    /// was added offline takes the object ID that the server assigned, in the cache and in its later queued edits.
+    /// </summary>
     public Task MarkUploadedAsync(string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct = default)
-        => SyncQueue.MarkUploadedAsync(operationId, serverFeatureIds, ct);
+        => Features.MarkUploadedAsync(operationId, serverFeatureIds, ct);
 
     /// <summary>Reads a persisted upload acknowledgement, or null if none exists.</summary>
     public Task<OfflineUploadAcknowledgement?> GetUploadAcknowledgementAsync(string operationId, CancellationToken ct = default)
