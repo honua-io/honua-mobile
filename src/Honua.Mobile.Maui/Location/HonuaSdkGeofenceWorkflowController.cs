@@ -1,11 +1,13 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Diagnostics.CodeAnalysis;
 using Honua.Mobile.Maui.Annotations;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetTopologySuite.Geometries;
 using SdkGeofenceDefinition = Honua.Sdk.Geometry.HonuaGeofenceDefinition;
+using SdkGeofenceEvaluation = Honua.Sdk.Geometry.HonuaGeofenceEvaluation;
 using SdkGeofenceStatus = Honua.Sdk.Geometry.HonuaGeofenceStatus;
 using SdkGeofenceTransition = Honua.Sdk.Geometry.HonuaGeofenceTransition;
 
@@ -29,6 +31,12 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
     public TimeSpan MinimumBackgroundInterval { get; init; } = TimeSpan.FromMinutes(5);
 
     public double MinimumNativeRadiusMeters { get; init; } = 25;
+
+    /// <summary>
+    /// Time between position checks while the device is inside the wake-up circle of a geofence. The operating system
+    /// reports only the circle, so these checks find when the device crosses the real shape.
+    /// </summary>
+    public TimeSpan PositionCheckInterval { get; init; } = TimeSpan.FromSeconds(15);
 
     public string Purpose { get; init; } = "Honua geofence workflow";
 
@@ -58,6 +66,13 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
             throw new ArgumentOutOfRangeException(
                 nameof(MinimumNativeRadiusMeters),
                 "Minimum native radius must be finite and positive.");
+        }
+
+        if (PositionCheckInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(PositionCheckInterval),
+                "Position check interval must be positive.");
         }
 
         BackgroundUpdates?.Validate();
@@ -93,6 +108,15 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
                     nameof(Definitions),
                     $"SDK geofence '{definition.GeofenceId}' has a negative proximity distance.");
             }
+
+            if (definition.Geometry.Dimension != Dimension.Surface &&
+                definition.BufferDistance == 0 &&
+                definition.ProximityDistance is null or 0d)
+            {
+                throw new ArgumentException(
+                    $"SDK geofence '{definition.GeofenceId}' has no area. Set a buffer distance or a proximity distance.",
+                    nameof(Definitions));
+            }
         }
     }
 }
@@ -122,7 +146,7 @@ public sealed record HonuaSdkGeofenceMonitoringPlan
 }
 
 /// <summary>
-/// Mobile workflow event emitted after a native geofence transition maps back to an SDK geofence definition.
+/// Mobile workflow event emitted when a position crosses the real shape or proximity distance of an SDK geofence.
 /// </summary>
 public sealed record HonuaGeofenceWorkflowEvent
 {
@@ -130,7 +154,10 @@ public sealed record HonuaGeofenceWorkflowEvent
 
     public required string RegionId { get; init; }
 
-    public required HonuaGeofenceTransitionKind NativeTransition { get; init; }
+    /// <summary>
+    /// Native transition that woke the app, or <see langword="null"/> when a later position check found the crossing.
+    /// </summary>
+    public HonuaGeofenceTransitionKind? NativeTransition { get; init; }
 
     public required SdkGeofenceTransition SdkTransition { get; init; }
 
@@ -156,9 +183,6 @@ public interface IHonuaGeofenceWorkflowEventSink
 /// </summary>
 public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisposable
 {
-    private const double MetersPerDegreeLatitude = 111_320d;
-    private const int MaxPendingTransitions = 256;
-
     private readonly HonuaDeviceLocationCoordinator _locations;
     private readonly HonuaBackgroundLocationLifecycleController _lifecycle;
     private readonly IReadOnlyList<IHonuaGeofenceWorkflowEventSink> _eventSinks;
@@ -167,11 +191,10 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _disposeToken;
     private readonly Lock _transitionGate = new();
-    private readonly Queue<HonuaGeofenceTransition> _pendingTransitions = new();
-    private IReadOnlyDictionary<string, HonuaSdkGeofenceRegionBinding> _regionBindings =
-        new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
-    private bool _isTransitionPumpActive;
-    private Task _transitionPumpTask = Task.CompletedTask;
+    private readonly Queue<HonuaGeofenceWorkflowEvent> _pendingEvents = new();
+    private MonitoredRegions? _monitored;
+    private bool _isDeliveryActive;
+    private Task _deliveryTask = Task.CompletedTask;
     private int _disposed;
 
     public HonuaSdkGeofenceWorkflowController(
@@ -214,14 +237,14 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            _regionBindings = plan.RegionBindings;
+            SetMonitoredRegions(new MonitoredRegions(plan, request));
             try
             {
                 await _lifecycle.StartAsync(lifecycleRequest, ct).ConfigureAwait(false);
             }
             catch
             {
-                _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+                SetMonitoredRegions(null);
                 throw;
             }
         }
@@ -239,7 +262,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         try
         {
             await _lifecycle.StopAsync(reason, ct).ConfigureAwait(false);
-            _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+            SetMonitoredRegions(null);
         }
         finally
         {
@@ -255,8 +278,33 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         if (lifecycleEvent is HonuaLocationLifecycleEvent.Suspended or HonuaLocationLifecycleEvent.Shutdown)
         {
-            _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+            SetMonitoredRegions(null);
         }
+        else
+        {
+            ApplyRuntimeStateToFollowing();
+        }
+    }
+
+    /// <summary>
+    /// Checks a position from the app's own location updates against every monitored geofence.
+    /// </summary>
+    /// <param name="location">Current position of the device.</param>
+    public void ReportLocation(HonuaDeviceLocation location)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentNullException.ThrowIfNull(location);
+        location.Validate();
+
+        lock (_transitionGate)
+        {
+            foreach (var evaluator in _monitored?.Evaluators.Values ?? [])
+            {
+                Judge(evaluator, location, _pendingEvents.Enqueue);
+            }
+        }
+
+        DeliverPendingEvents();
     }
 
     public static HonuaSdkGeofenceMonitoringPlan CreateMonitoringPlan(HonuaSdkGeofenceWorkflowRequest request)
@@ -305,6 +353,9 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         };
     }
 
+    /// <summary>
+    /// Checks a native transition against the real shape and sends the resulting event, if any, to every sink.
+    /// </summary>
     public async ValueTask PublishTransitionAsync(
         HonuaGeofenceTransition transition,
         CancellationToken ct = default)
@@ -312,19 +363,15 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         ArgumentNullException.ThrowIfNull(transition);
         transition.Validate();
 
-        if (!_regionBindings.TryGetValue(transition.RegionId, out var binding))
+        HonuaGeofenceWorkflowEvent? workflowEvent = null;
+        if (!TryJudgeTransition(transition, judged => workflowEvent = judged))
         {
-            _logger.LogDebug("Ignoring native geofence transition for unknown region {RegionId}.", transition.RegionId);
-            return;
+            await LocateAndJudgeAsync(transition, judged => workflowEvent = judged, ct).ConfigureAwait(false);
         }
 
-        var workflowEvent = CreateWorkflowEvent(binding, transition);
-
-        WorkflowEventEmitted?.Invoke(this, workflowEvent);
-
-        foreach (var sink in _eventSinks)
+        if (workflowEvent is not null)
         {
-            await sink.EnqueueAsync(workflowEvent, ct).ConfigureAwait(false);
+            await SendToSinksAsync(workflowEvent, ct).ConfigureAwait(false);
         }
     }
 
@@ -335,33 +382,10 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             return;
         }
 
-        _locations.GeofenceTransitioned -= OnGeofenceTransitioned;
-        _disposeCts.Cancel();
-
-        int clearedCount;
-        Task inFlightTransitions;
-        lock (_transitionGate)
-        {
-            clearedCount = _pendingTransitions.Count;
-            _pendingTransitions.Clear();
-            inFlightTransitions = _transitionPumpTask;
-        }
-
-        if (clearedCount > 0)
-        {
-            _logger.LogDebug("Cleared {ClearedCount} queued geofence transitions during disposal.", clearedCount);
-        }
-
+        var inFlightDelivery = CancelDelivery();
         await StopAsync(HonuaBackgroundLocationStopReason.Shutdown).ConfigureAwait(false);
 
-        try
-        {
-            await inFlightTransitions.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
+        await inFlightDelivery.ConfigureAwait(false);
         _disposeCts.Dispose();
     }
 
@@ -372,30 +396,15 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             return;
         }
 
-        _locations.GeofenceTransitioned -= OnGeofenceTransitioned;
-        _disposeCts.Cancel();
+        var inFlightDelivery = CancelDelivery();
 
-        int clearedCount;
-        Task inFlightTransitions;
-        lock (_transitionGate)
-        {
-            clearedCount = _pendingTransitions.Count;
-            _pendingTransitions.Clear();
-            inFlightTransitions = _transitionPumpTask;
-        }
-
-        if (clearedCount > 0)
-        {
-            _logger.LogDebug("Cleared {ClearedCount} queued geofence transitions during disposal.", clearedCount);
-        }
-
-        if (inFlightTransitions.IsCompleted)
+        if (inFlightDelivery.IsCompleted)
         {
             _disposeCts.Dispose();
         }
         else
         {
-            _ = inFlightTransitions.ContinueWith(
+            _ = inFlightDelivery.ContinueWith(
                 static (_, state) => ((CancellationTokenSource)state!).Dispose(),
                 _disposeCts,
                 CancellationToken.None,
@@ -411,14 +420,14 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
                 stopTask = _lifecycle.StopAsync(HonuaBackgroundLocationStopReason.Shutdown, CancellationToken.None);
                 if (stopTask.IsCompletedSuccessfully)
                 {
-                    _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+                    SetMonitoredRegions(null);
                     _gate.Release();
                     return;
                 }
             }
             catch (Exception ex)
             {
-                _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+                SetMonitoredRegions(null);
                 _gate.Release();
                 _logger.LogError(ex, "Failed to stop geofence workflow controller during disposal.");
                 return;
@@ -431,193 +440,268 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         _ = Task.Run(ObserveStopOnDisposeAsync);
     }
 
+    private Task CancelDelivery()
+    {
+        _locations.GeofenceTransitioned -= OnGeofenceTransitioned;
+        _disposeCts.Cancel();
+
+        lock (_transitionGate)
+        {
+            _monitored?.PauseFollowing();
+            if (_pendingEvents.Count > 0)
+            {
+                _logger.LogWarning("Discarded {EventCount} undelivered geofence events during disposal.", _pendingEvents.Count);
+                _pendingEvents.Clear();
+            }
+
+            return _deliveryTask;
+        }
+    }
+
     private void OnGeofenceTransitioned(object? sender, HonuaGeofenceTransition transition)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _disposeToken.IsCancellationRequested)
+        if (!TryJudgeTransition(transition, _pendingEvents.Enqueue))
+        {
+            _ = LocateAndDeliverAsync(transition);
+        }
+
+        DeliverPendingEvents();
+    }
+
+    private async Task LocateAndDeliverAsync(HonuaGeofenceTransition transition)
+    {
+        try
+        {
+            await LocateAndJudgeAsync(transition, _pendingEvents.Enqueue, _disposeToken).ConfigureAwait(false);
+            DeliverPendingEvents();
+        }
+        catch (OperationCanceledException) when (_disposeToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Judges a native transition from its location, or from the fact that the device left the wake-up circle.
+    /// </summary>
+    /// <returns><see langword="false"/> when a location is needed first.</returns>
+    private bool TryJudgeTransition(HonuaGeofenceTransition transition, Action<HonuaGeofenceWorkflowEvent> accept)
+    {
+        lock (_transitionGate)
+        {
+            if (_disposeToken.IsCancellationRequested)
+            {
+                return true;
+            }
+
+            if (_monitored is null || !_monitored.Evaluators.TryGetValue(transition.RegionId, out var evaluator))
+            {
+                _logger.LogDebug("Ignoring native geofence transition for unknown region {RegionId}.", transition.RegionId);
+                return true;
+            }
+
+            var hasLeftWakeRegion = transition.Kind == HonuaGeofenceTransitionKind.Exit;
+            if (transition.Location is null && !hasLeftWakeRegion)
+            {
+                FollowPositions(_monitored, transition.RegionId);
+                return false;
+            }
+
+            var status = Judge(evaluator, transition.Location, accept, transition);
+            if (hasLeftWakeRegion && status == SdkGeofenceStatus.Outside)
+            {
+                _monitored.StopFollowing(transition.RegionId);
+            }
+            else
+            {
+                FollowPositions(_monitored, transition.RegionId);
+            }
+
+            return true;
+        }
+    }
+
+    private async Task LocateAndJudgeAsync(
+        HonuaGeofenceTransition transition, Action<HonuaGeofenceWorkflowEvent> accept, CancellationToken ct)
+    {
+        var monitored = _monitored;
+        if (monitored is null || await TryLocateAsync(monitored, ct).ConfigureAwait(false) is not { } location)
         {
             return;
         }
 
         lock (_transitionGate)
         {
-            if (Volatile.Read(ref _disposed) != 0 || _disposeToken.IsCancellationRequested)
+            if (ReferenceEquals(_monitored, monitored) && monitored.NearbyRegionIds.Contains(transition.RegionId))
             {
-                return;
+                Judge(monitored.Evaluators[transition.RegionId], location, accept, transition);
             }
+        }
+    }
 
-            if (_isTransitionPumpActive)
-            {
-                if (_pendingTransitions.Count >= MaxPendingTransitions)
-                {
-                    var dropped = _pendingTransitions.Dequeue();
-                    _logger.LogWarning(
-                        "Geofence transition queue reached {MaxPendingTransitions}; dropping oldest pending transition for region {RegionId}.",
-                        MaxPendingTransitions,
-                        dropped.RegionId);
-                }
-
-                _pendingTransitions.Enqueue(transition);
-                return;
-            }
-
-            _isTransitionPumpActive = true;
+    private SdkGeofenceStatus Judge(
+        GeofenceRegionEvaluator evaluator,
+        HonuaDeviceLocation? location,
+        Action<HonuaGeofenceWorkflowEvent> accept,
+        HonuaGeofenceTransition? nativeTransition = null)
+    {
+        var evaluation = location is null
+            ? evaluator.EvaluateBeyondWakeRegion()
+            : evaluator.Evaluate(location.Coordinate);
+        var isDwellingInside = nativeTransition?.Kind == HonuaGeofenceTransitionKind.Dwell &&
+            evaluation.Status == SdkGeofenceStatus.Inside;
+        if (evaluation.Transition != SdkGeofenceTransition.None || isDwellingInside)
+        {
+            accept(CreateWorkflowEvent(evaluator.Binding, evaluation, location, nativeTransition));
         }
 
-        Task? pendingSinkTask = null;
-        HonuaGeofenceWorkflowEvent? pendingEvent = null;
-        var nextSinkIndex = 0;
+        return evaluation.Status;
+    }
 
+    private void FollowPositions(MonitoredRegions monitored, string regionId)
+    {
+        monitored.NearbyRegionIds.Add(regionId);
+        ResumeFollowing(monitored);
+    }
+
+    private void ResumeFollowing(MonitoredRegions monitored)
+    {
+        if (monitored.FollowCancellation is null && monitored.NearbyRegionIds.Count > 0)
+        {
+            monitored.FollowCancellation = new CancellationTokenSource();
+            var ct = monitored.FollowCancellation.Token;
+            _ = Task.Run(() => CheckPositionsAsync(monitored, ct), CancellationToken.None);
+        }
+    }
+
+    private void ApplyRuntimeStateToFollowing()
+    {
+        lock (_transitionGate)
+        {
+            if (_monitored is null || _disposeToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (_lifecycle.State == HonuaBackgroundLocationRuntimeState.Running)
+            {
+                ResumeFollowing(_monitored);
+            }
+            else
+            {
+                _monitored.PauseFollowing();
+            }
+        }
+    }
+
+    private async Task CheckPositionsAsync(MonitoredRegions monitored, CancellationToken ct)
+    {
         try
         {
-            if (TryPublishTransitionSynchronously(
-                    transition,
-                    out pendingSinkTask,
-                    out pendingEvent,
-                    out nextSinkIndex))
+            while (true)
             {
+                await Task.Delay(monitored.PositionCheckInterval, ct).ConfigureAwait(false);
+                if (await TryLocateAsync(monitored, ct).ConfigureAwait(false) is not { } location)
+                {
+                    continue;
+                }
+
                 lock (_transitionGate)
                 {
-                    if (_pendingTransitions.Count == 0)
+                    ct.ThrowIfCancellationRequested();
+                    foreach (var regionId in monitored.NearbyRegionIds.ToArray())
                     {
-                        _isTransitionPumpActive = false;
-                        return;
+                        var evaluator = monitored.Evaluators[regionId];
+                        Judge(evaluator, location, _pendingEvents.Enqueue);
+                        if (evaluator.IsFarBeyondWakeRegion(location.Coordinate))
+                        {
+                            monitored.StopFollowing(regionId);
+                        }
                     }
                 }
+
+                DeliverPendingEvents();
             }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Failed to publish geofence workflow transition for region {RegionId}.", transition?.RegionId);
-            lock (_transitionGate)
-            {
-                if (_pendingTransitions.Count == 0)
-                {
-                    _isTransitionPumpActive = false;
-                    return;
-                }
-            }
-        }
-
-        var regionId = transition?.RegionId ?? string.Empty;
-        lock (_transitionGate)
-        {
-            if (Volatile.Read(ref _disposed) != 0 || _disposeToken.IsCancellationRequested)
-            {
-                _pendingTransitions.Clear();
-                _isTransitionPumpActive = false;
-                return;
-            }
-
-            _transitionPumpTask = Task.Run(() =>
-                PumpPendingTransitionsAsync(regionId, pendingSinkTask, pendingEvent, nextSinkIndex));
         }
     }
 
-    private bool TryPublishTransitionSynchronously(
-        HonuaGeofenceTransition transition,
-        out Task? pendingSinkTask,
-        out HonuaGeofenceWorkflowEvent? workflowEvent,
-        out int nextSinkIndex)
+    private async Task<HonuaDeviceLocation?> TryLocateAsync(MonitoredRegions monitored, CancellationToken ct)
     {
-        pendingSinkTask = null;
-        workflowEvent = null;
-        nextSinkIndex = 0;
-
-        ArgumentNullException.ThrowIfNull(transition);
-        transition.Validate();
-
-        if (!_regionBindings.TryGetValue(transition.RegionId, out var binding))
+        try
         {
-            _logger.LogDebug("Ignoring native geofence transition for unknown region {RegionId}.", transition.RegionId);
-            return true;
+            return await _locations.TryAcquireCurrentLocationAsync(monitored.LocationRequest, ct).ConfigureAwait(false);
         }
-
-        var createdEvent = CreateWorkflowEvent(binding, transition);
-        workflowEvent = createdEvent;
-        WorkflowEventEmitted?.Invoke(this, createdEvent);
-
-        var ct = _disposeToken;
-        for (var i = 0; i < _eventSinks.Count; i++)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            var sinkTask = _eventSinks[i].EnqueueAsync(createdEvent, ct);
-            if (sinkTask.IsCompletedSuccessfully)
-            {
-                continue;
-            }
-
-            pendingSinkTask = sinkTask.AsTask();
-            nextSinkIndex = i + 1;
-            return false;
-        }
-
-        return true;
-    }
-
-    private async Task PumpPendingTransitionsAsync(
-        string initialRegionId,
-        Task? initialSinkTask,
-        HonuaGeofenceWorkflowEvent? initialEvent,
-        int nextSinkIndex)
-    {
-        var ct = _disposeToken;
-        if (initialSinkTask is not null && initialEvent is not null)
-        {
-            try
-            {
-                await initialSinkTask.ConfigureAwait(false);
-                for (var i = nextSinkIndex; i < _eventSinks.Count; i++)
-                {
-                    await _eventSinks[i].EnqueueAsync(initialEvent, ct).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                CompleteTransitionPump();
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to publish geofence workflow transition for region {RegionId}.", initialRegionId);
-            }
-        }
-
-        while (true)
-        {
-            HonuaGeofenceTransition? nextTransition;
-            lock (_transitionGate)
-            {
-                if (_pendingTransitions.Count == 0 || ct.IsCancellationRequested)
-                {
-                    _pendingTransitions.Clear();
-                    _isTransitionPumpActive = false;
-                    return;
-                }
-
-                nextTransition = _pendingTransitions.Dequeue();
-            }
-
-            try
-            {
-                await PublishTransitionAsync(nextTransition, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                CompleteTransitionPump();
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to publish geofence workflow transition for region {RegionId}.", nextTransition?.RegionId);
-            }
+            _logger.LogWarning(ex, "No position is available for the geofence check.");
+            return null;
         }
     }
 
-    private void CompleteTransitionPump()
+    private void SetMonitoredRegions(MonitoredRegions? monitored)
     {
         lock (_transitionGate)
         {
-            _pendingTransitions.Clear();
-            _isTransitionPumpActive = false;
+            _monitored?.PauseFollowing();
+            _monitored = monitored;
+        }
+    }
+
+    private void DeliverPendingEvents()
+    {
+        var delivery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_transitionGate)
+        {
+            if (_isDeliveryActive || _pendingEvents.Count == 0)
+            {
+                return;
+            }
+
+            _isDeliveryActive = true;
+            _deliveryTask = delivery.Task;
+        }
+
+        _ = DeliverPendingEventsAsync(delivery);
+    }
+
+    private async Task DeliverPendingEventsAsync(TaskCompletionSource delivery)
+    {
+        while (TryTakePendingEvent(out var workflowEvent))
+        {
+            try
+            {
+                await SendToSinksAsync(workflowEvent, _disposeToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_disposeToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to publish geofence event for region {RegionId}.", workflowEvent.RegionId);
+            }
+        }
+
+        delivery.SetResult();
+    }
+
+    private bool TryTakePendingEvent([NotNullWhen(true)] out HonuaGeofenceWorkflowEvent? workflowEvent)
+    {
+        lock (_transitionGate)
+        {
+            _isDeliveryActive = _pendingEvents.TryDequeue(out workflowEvent);
+            return _isDeliveryActive;
+        }
+    }
+
+    private async ValueTask SendToSinksAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct)
+    {
+        WorkflowEventEmitted?.Invoke(this, workflowEvent);
+
+        foreach (var sink in _eventSinks)
+        {
+            await sink.EnqueueAsync(workflowEvent, ct).ConfigureAwait(false);
         }
     }
 
@@ -633,7 +717,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
         finally
         {
-            _regionBindings = new Dictionary<string, HonuaSdkGeofenceRegionBinding>(StringComparer.Ordinal);
+            SetMonitoredRegions(null);
             _gate.Release();
         }
     }
@@ -652,17 +736,19 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
     private static HonuaGeofenceWorkflowEvent CreateWorkflowEvent(
         HonuaSdkGeofenceRegionBinding binding,
-        HonuaGeofenceTransition transition)
+        SdkGeofenceEvaluation evaluation,
+        HonuaDeviceLocation? location,
+        HonuaGeofenceTransition? nativeTransition)
         => new()
         {
             GeofenceId = binding.GeofenceId,
-            RegionId = transition.RegionId,
-            NativeTransition = transition.Kind,
-            SdkTransition = ToSdkTransition(transition.Kind),
-            SdkStatus = ToSdkStatus(transition.Kind),
-            Location = transition.Location,
-            OccurredAt = transition.OccurredAt,
-            Metadata = BuildEventMetadata(binding, transition),
+            RegionId = binding.RegionId,
+            NativeTransition = nativeTransition?.Kind,
+            SdkTransition = evaluation.Transition,
+            SdkStatus = evaluation.Status,
+            Location = location,
+            OccurredAt = nativeTransition?.OccurredAt ?? location?.CapturedAt ?? DateTimeOffset.UtcNow,
+            Metadata = BuildEventMetadata(binding, evaluation, location, nativeTransition?.Kind),
         };
 
     private static HonuaBackgroundLocationOptions? CreateBackgroundOptions(HonuaSdkGeofenceWorkflowRequest request)
@@ -701,28 +787,11 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         HonuaMapCoordinate center,
         double minimumNativeRadiusMeters)
     {
-        var envelope = definition.Geometry.EnvelopeInternal;
-        var envelopeRadius = Math.Max(
-            EstimateDistanceMeters(center, envelope.MinY, envelope.MinX),
-            Math.Max(
-                EstimateDistanceMeters(center, envelope.MinY, envelope.MaxX),
-                Math.Max(
-                    EstimateDistanceMeters(center, envelope.MaxY, envelope.MinX),
-                    EstimateDistanceMeters(center, envelope.MaxY, envelope.MaxX))));
-        var sdkPadding = Math.Max(
-            NormalizeNonNegative(definition.BufferDistance),
-            NormalizeNonNegative(definition.ProximityDistance));
+        var activeRadius = GeofenceRegionEvaluator.GetRadiusMeters(definition.Geometry, center) +
+            NormalizeNonNegative(definition.BufferDistance) +
+            NormalizeNonNegative(definition.ProximityDistance);
 
-        return Math.Max(minimumNativeRadiusMeters, envelopeRadius + sdkPadding);
-    }
-
-    private static double EstimateDistanceMeters(HonuaMapCoordinate center, double latitude, double longitude)
-    {
-        var latitudeMeters = (latitude - center.Latitude) * MetersPerDegreeLatitude;
-        var longitudeMeters = (longitude - center.Longitude) *
-            MetersPerDegreeLatitude *
-            Math.Cos(center.Latitude * Math.PI / 180);
-        return Math.Sqrt(latitudeMeters * latitudeMeters + longitudeMeters * longitudeMeters);
+        return Math.Max(minimumNativeRadiusMeters, activeRadius);
     }
 
     private static double NormalizeNonNegative(double? value)
@@ -749,25 +818,19 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
     private static IReadOnlyDictionary<string, object?> BuildEventMetadata(
         HonuaSdkGeofenceRegionBinding binding,
-        HonuaGeofenceTransition transition)
+        SdkGeofenceEvaluation evaluation,
+        HonuaDeviceLocation? location,
+        HonuaGeofenceTransitionKind? nativeTransition)
     {
         var metadata = new Dictionary<string, object?>(binding.Metadata, StringComparer.OrdinalIgnoreCase)
         {
-            ["honua.native.transition"] = transition.Kind.ToString(),
-            ["honua.sdk.transition"] = ToSdkTransition(transition.Kind).ToString(),
-            ["honua.sdk.status"] = ToSdkStatus(transition.Kind).ToString(),
+            ["honua.sdk.transition"] = evaluation.Transition.ToString(),
+            ["honua.sdk.status"] = evaluation.Status.ToString(),
         };
 
-        if (transition.Location?.Provider is { Length: > 0 } provider)
-        {
-            metadata["honua.location.provider"] = provider;
-        }
-
-        if (transition.Location?.AccuracyMeters is { } accuracy)
-        {
-            metadata["honua.location.accuracy_m"] = accuracy;
-        }
-
+        AddMetadata(metadata, "honua.native.transition", nativeTransition?.ToString());
+        AddMetadata(metadata, "honua.location.provider", location?.Provider);
+        AddMetadata(metadata, "honua.location.accuracy_m", location?.AccuracyMeters);
         return metadata;
     }
 
@@ -799,26 +862,41 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         metadata[key] = value;
     }
 
-    private static SdkGeofenceTransition ToSdkTransition(HonuaGeofenceTransitionKind kind)
+    /// <summary>Geofences of one start request, and the regions whose wake-up circle the device is in.</summary>
+    private sealed class MonitoredRegions(HonuaSdkGeofenceMonitoringPlan plan, HonuaSdkGeofenceWorkflowRequest request)
     {
-        return kind switch
-        {
-            HonuaGeofenceTransitionKind.Enter => SdkGeofenceTransition.Entered,
-            HonuaGeofenceTransitionKind.Exit => SdkGeofenceTransition.Exited,
-            HonuaGeofenceTransitionKind.Proximity => SdkGeofenceTransition.Approached,
-            HonuaGeofenceTransitionKind.Dwell => SdkGeofenceTransition.None,
-            _ => SdkGeofenceTransition.None,
-        };
-    }
+        public IReadOnlyDictionary<string, GeofenceRegionEvaluator> Evaluators { get; } = plan.NativeRequest.Regions.ToDictionary(
+            region => region.Id,
+            region => new GeofenceRegionEvaluator(plan.RegionBindings[region.Id], region),
+            StringComparer.Ordinal);
 
-    private static SdkGeofenceStatus ToSdkStatus(HonuaGeofenceTransitionKind kind)
-    {
-        return kind switch
+        public HashSet<string> NearbyRegionIds { get; } = new(StringComparer.Ordinal);
+
+        public TimeSpan PositionCheckInterval { get; } = request.PositionCheckInterval;
+
+        public HonuaDeviceLocationRequest LocationRequest { get; } = new()
         {
-            HonuaGeofenceTransitionKind.Enter or HonuaGeofenceTransitionKind.Dwell => SdkGeofenceStatus.Inside,
-            HonuaGeofenceTransitionKind.Proximity => SdkGeofenceStatus.Proximity,
-            HonuaGeofenceTransitionKind.Exit => SdkGeofenceStatus.Outside,
-            _ => SdkGeofenceStatus.Outside,
+            RequiredAccess = request.RequiredAccess,
+            Accuracy = HonuaLocationAccuracy.High,
+            MaxCacheAge = request.PositionCheckInterval,
+            AllowReducedAccuracy = false,
         };
+
+        public CancellationTokenSource? FollowCancellation { get; set; }
+
+        public void StopFollowing(string regionId)
+        {
+            NearbyRegionIds.Remove(regionId);
+            if (NearbyRegionIds.Count == 0)
+            {
+                PauseFollowing();
+            }
+        }
+
+        public void PauseFollowing()
+        {
+            _ = FollowCancellation?.CancelAsync();
+            FollowCancellation = null;
+        }
     }
 }

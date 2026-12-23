@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Honua.Mobile.Maui;
 using Honua.Mobile.Maui.Annotations;
 using Honua.Mobile.Maui.Location;
@@ -452,6 +453,136 @@ public sealed class HonuaDeviceLocationTests
     }
 
     [Fact]
+    public async Task LShapedFence_FiresOnRealBoundary()
+    {
+        await using var workflow = new GeofenceWorkflow();
+        await workflow.Controller.StartAsync(CreateLShapedSiteRequest());
+
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Enter, OutsideWakeCircleEdge));
+        workflow.Controller.ReportLocation(CreateLocation(InNotch));
+        workflow.Controller.ReportLocation(CreateLocation(new HonuaMapCoordinate(21.309, -157.851)));
+        Assert.Empty(workflow.Sink.Events);
+
+        workflow.Controller.ReportLocation(CreateLocation(InLeg));
+        workflow.Controller.ReportLocation(CreateLocation(InLeg));
+        workflow.Controller.ReportLocation(CreateLocation(InNotch));
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Exit, location: null));
+
+        Assert.Equal(
+            [(SdkGeofenceTransition.Entered, SdkGeofenceStatus.Inside, InLeg), (SdkGeofenceTransition.Exited, SdkGeofenceStatus.Outside, InNotch)],
+            workflow.Sink.Events.Select(workflowEvent =>
+                (workflowEvent.SdkTransition, workflowEvent.SdkStatus, workflowEvent.Location!.Coordinate)));
+    }
+
+    [Fact]
+    public async Task LShapedFence_WakeUpWithoutBackgroundUpdates_ChecksPositionsUntilTheDeviceEnters()
+    {
+        await using var workflow = new GeofenceWorkflow { Position = InNotch };
+        await workflow.Controller.StartAsync(CreateLShapedSiteRequest() with { PositionCheckInterval = TimeSpan.FromMilliseconds(10) });
+
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Enter, location: null));
+        await workflow.WaitForChecksAsync(3);
+        Assert.Empty(workflow.Sink.Events);
+
+        workflow.Position = InLeg;
+        var entered = await workflow.NextEventAsync();
+        Assert.Equal(SdkGeofenceTransition.Entered, entered.SdkTransition);
+        Assert.Null(entered.NativeTransition);
+
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Exit, location: null));
+        Assert.Equal(SdkGeofenceTransition.Exited, (await workflow.NextEventAsync()).SdkTransition);
+        await workflow.AssertChecksStopAsync();
+    }
+
+    [Fact]
+    public async Task LShapedFence_BatterySaver_PausesPositionChecks()
+    {
+        await using var workflow = new GeofenceWorkflow { Position = InNotch };
+        await workflow.Controller.StartAsync(CreateLShapedSiteRequest() with { PositionCheckInterval = TimeSpan.FromMilliseconds(10) });
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Enter, OutsideWakeCircleEdge));
+        await workflow.WaitForChecksAsync(1);
+
+        await workflow.Controller.HandleLifecycleEventAsync(HonuaLocationLifecycleEvent.BatterySaverEnabled);
+        await workflow.AssertChecksStopAsync();
+
+        workflow.Position = InLeg;
+        await workflow.Controller.HandleLifecycleEventAsync(HonuaLocationLifecycleEvent.BatterySaverDisabled);
+        Assert.Equal(SdkGeofenceTransition.Entered, (await workflow.NextEventAsync()).SdkTransition);
+    }
+
+    [Fact]
+    public async Task LShapedFence_Dwell_IsReportedOnlyInsideTheRealShape()
+    {
+        await using var workflow = new GeofenceWorkflow();
+        await workflow.Controller.StartAsync(CreateLShapedSiteRequest());
+
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Dwell, InNotch));
+        Assert.Empty(workflow.Sink.Events);
+
+        workflow.Controller.ReportLocation(CreateLocation(InLeg));
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Dwell, InLeg));
+        Assert.Equal([null, HonuaGeofenceTransitionKind.Dwell], workflow.Sink.Events.Select(workflowEvent => workflowEvent.NativeTransition));
+    }
+
+    [Fact]
+    public async Task BufferAndProximityDistances_AreMetersOutsideTheShape()
+    {
+        await using var workflow = new GeofenceWorkflow();
+        var request = CreateLShapedSiteRequest();
+        var site = request.Definitions[0];
+        await workflow.Controller.StartAsync(request with
+        {
+            Definitions = [new SdkGeofenceDefinition { GeofenceId = site.GeofenceId, Geometry = site.Geometry, BufferDistance = 50, ProximityDistance = 100 }],
+        });
+
+        foreach (var metersSouth in new[] { 200, 140, 60, 40, 60, 200 })
+        {
+            workflow.Controller.ReportLocation(CreateLocation(new HonuaMapCoordinate(21.300 - (metersSouth / 111_320d), -157.855)));
+        }
+
+        Assert.Equal(
+            [SdkGeofenceTransition.Approached, SdkGeofenceTransition.Entered, SdkGeofenceTransition.Exited, SdkGeofenceTransition.Departed],
+            workflow.Sink.Events.Select(workflowEvent => workflowEvent.SdkTransition));
+        var wakeRadius = Assert.Single(workflow.Monitor.Requests).Regions[0].RadiusMeters;
+        Assert.InRange(wakeRadius, 150 + 760, 150 + 765);
+    }
+
+    [Fact]
+    public async Task SlowSink_ReceivesEveryOneOfAThousandEvents()
+    {
+        var sink = new BlockingWorkflowEventSink();
+        await using var workflow = new GeofenceWorkflow(sink);
+        await workflow.Controller.StartAsync(CreateLShapedSiteRequest());
+
+        for (var crossing = 0; crossing < 1000; crossing++)
+        {
+            workflow.Monitor.Emit(crossing % 2 == 0
+                ? CreateNativeTransition(HonuaGeofenceTransitionKind.Enter, InLeg)
+                : CreateNativeTransition(HonuaGeofenceTransitionKind.Exit, OutsideWakeCircleEdge));
+        }
+
+        sink.Release();
+        for (var crossing = 0; crossing < 1000; crossing++)
+        {
+            Assert.Equal(
+                crossing % 2 == 0 ? SdkGeofenceTransition.Entered : SdkGeofenceTransition.Exited,
+                (await workflow.NextEventAsync()).SdkTransition);
+        }
+    }
+
+    [Fact]
+    public async Task FenceWithoutArea_NeedsADistance()
+    {
+        await using var workflow = new GeofenceWorkflow();
+        var point = CreateSdkGeofenceDefinition().Geometry;
+
+        await Assert.ThrowsAsync<ArgumentException>(() => workflow.Controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions = [new SdkGeofenceDefinition { GeofenceId = "job-site", Geometry = point }],
+        }).AsTask());
+    }
+
+    [Fact]
     public async Task SdkGeofenceWorkflowController_DefaultsToOsGeofencesWithoutBackgroundPolling()
     {
         var backgroundProvider = new RecordingBackgroundLocationProvider();
@@ -683,6 +814,101 @@ public sealed class HonuaDeviceLocationTests
                 ["field_workflow"] = "inspection-arrival",
             },
         };
+    }
+
+    private static readonly HonuaMapCoordinate InNotch = new(21.307, -157.853);
+    private static readonly HonuaMapCoordinate InLeg = new(21.301, -157.853);
+    private static readonly HonuaMapCoordinate OutsideWakeCircleEdge = new(21.305, -157.8475);
+
+    /// <summary>About 1.1 km by 1 km, with the north-east quarter cut out.</summary>
+    private static HonuaSdkGeofenceWorkflowRequest CreateLShapedSiteRequest()
+        => new()
+        {
+            Definitions =
+            [
+                new SdkGeofenceDefinition
+                {
+                    GeofenceId = "job-site",
+                    Geometry = new GeometryFactory(new PrecisionModel(), 4326).CreatePolygon(
+                    [
+                        new Coordinate(-157.860, 21.300),
+                        new Coordinate(-157.850, 21.300),
+                        new Coordinate(-157.850, 21.303),
+                        new Coordinate(-157.857, 21.303),
+                        new Coordinate(-157.857, 21.310),
+                        new Coordinate(-157.860, 21.310),
+                        new Coordinate(-157.860, 21.300),
+                    ]),
+                },
+            ],
+            PositionCheckInterval = TimeSpan.FromHours(1),
+        };
+
+    private static HonuaDeviceLocation CreateLocation(HonuaMapCoordinate coordinate)
+        => new() { Coordinate = coordinate, AccuracyMeters = 5 };
+
+    private static HonuaGeofenceTransition CreateNativeTransition(HonuaGeofenceTransitionKind kind, HonuaMapCoordinate? location)
+        => new() { RegionId = "job-site", Kind = kind, Location = location is { } coordinate ? CreateLocation(coordinate) : null };
+
+    private sealed class GeofenceWorkflow : IHonuaDeviceLocationProvider, IAsyncDisposable
+    {
+        private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+        private readonly Channel<HonuaGeofenceWorkflowEvent> _events = Channel.CreateUnbounded<HonuaGeofenceWorkflowEvent>();
+        private int _checks;
+
+        public GeofenceWorkflow(IHonuaGeofenceWorkflowEventSink? firstSink = null)
+        {
+            var coordinator = new HonuaDeviceLocationCoordinator(
+                new RecordingPermissionService { CheckStatus = HonuaLocationPermissionStatus.Background },
+                this,
+                geofenceMonitor: Monitor);
+            Controller = new HonuaSdkGeofenceWorkflowController(
+                coordinator,
+                new HonuaBackgroundLocationLifecycleController(coordinator),
+                firstSink is null ? [Sink, new ChannelSink(_events.Writer)] : [firstSink, new ChannelSink(_events.Writer)]);
+        }
+
+        public RecordingGeofenceMonitor Monitor { get; } = new();
+
+        public RecordingWorkflowEventSink Sink { get; } = new();
+
+        public HonuaSdkGeofenceWorkflowController Controller { get; }
+
+        public HonuaMapCoordinate Position { get; set; }
+
+        public ValueTask<HonuaDeviceLocation?> GetCurrentLocationAsync(HonuaDeviceLocationRequest request, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _checks);
+            return ValueTask.FromResult<HonuaDeviceLocation?>(CreateLocation(Position));
+        }
+
+        public async Task<HonuaGeofenceWorkflowEvent> NextEventAsync()
+            => await _events.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
+
+        public async Task WaitForChecksAsync(int count)
+        {
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (Volatile.Read(ref _checks) < count)
+            {
+                await Task.Delay(5, deadline.Token);
+            }
+        }
+
+        public async Task AssertChecksStopAsync()
+        {
+            await Task.Delay(100);
+            var checks = Volatile.Read(ref _checks);
+            await Task.Delay(200);
+            Assert.Equal(checks, Volatile.Read(ref _checks));
+        }
+
+        public ValueTask DisposeAsync() => Controller.DisposeAsync();
+
+        private sealed class ChannelSink(ChannelWriter<HonuaGeofenceWorkflowEvent> writer) : IHonuaGeofenceWorkflowEventSink
+        {
+            public ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default)
+                => writer.WriteAsync(workflowEvent, ct);
+        }
     }
 
     private sealed class RecordingPermissionService : IHonuaDeviceLocationPermissionService

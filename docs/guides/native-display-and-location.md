@@ -195,9 +195,18 @@ mobile adapter only performs native runtime work:
   the app sets a stricter `MinimumBackgroundInterval`.
 - Defer active background sessions when battery saver is enabled and restart
   when the lifecycle controller receives `BatterySaverDisabled`.
-- Publish native transitions as `HonuaGeofenceWorkflowEvent` values so field UI,
-  local persistence, and sync queues can register sinks without owning platform
-  geofence APIs.
+- Check every position with the SDK geofence evaluator against the real shape, its
+  `BufferDistance` and its `ProximityDistance`, both in meters. The OS region only
+  wakes the app. A geofence without area, such as a point, needs one of the distances.
+- While the device is inside the OS region, check its position every
+  `PositionCheckInterval` (15 seconds by default) to find when it crosses the real
+  shape. If the app already receives location updates, pass them to
+  `ReportLocation` as well.
+- Publish each crossing as a `HonuaGeofenceWorkflowEvent` so field UI, local
+  persistence, and sync queues can register sinks without owning platform
+  geofence APIs. Events wait for a slow sink and arrive in order; none is dropped
+  while the controller runs. `NativeTransition` is empty when a later position
+  check found the crossing.
 
 ```csharp
 using Honua.Mobile.Maui.Location;
@@ -210,7 +219,7 @@ await workflow.StartAsync(
     new HonuaSdkGeofenceWorkflowRequest
     {
         Definitions = sdkGeofenceDefinitions,
-        BackgroundUpdates = null, // OS geofence wakeups only; no GPS polling.
+        BackgroundUpdates = null, // OS geofence wakeups; positions are checked only near a site.
         MinimumNativeRadiusMeters = 25,
         Metadata = new Dictionary<string, object?>
         {
@@ -224,9 +233,8 @@ Android platform notes:
 
 - Request foreground location before background location, and surface the
   Android 10+ background permission handoff clearly in the app UX.
-- Use native geofencing APIs or a fused-location monitor inside the app adapter;
-  keep exact geofence evaluation in the SDK evaluator when the app has a fresh
-  position sample.
+- Use native geofencing APIs or a fused-location monitor inside the app adapter,
+  and include the position in `HonuaGeofenceTransition.Location` when the OS gives one.
 - Prefer OS geofence wakeups for enter/exit/proximity starts. Enable background
   updates only for workflows that need continuous progress and keep the minimum
   interval/distance bounded.
@@ -392,8 +400,8 @@ in the consumed `Honua.Sdk.*` packages.
   restart them when battery saver is disabled. Set it to `false` only for
   workflows with an explicit product requirement to keep native monitoring
   active through power-saver mode.
-- Use OS geofencing APIs for enter, exit, and dwell detection. This package does
-  not implement geometry predicates or distance checks.
+- Use OS geofencing APIs to wake the app. `HonuaSdkGeofenceWorkflowController`
+  decides enter, exit, and proximity with the SDK geofence evaluator.
 - Dispose the background session when the workflow no longer needs updates.
 - Map `HonuaDeviceLocation` into SDK field, routing, or future geometry
   contracts at the adapter edge when those SDK contracts are available.
