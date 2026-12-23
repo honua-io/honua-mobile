@@ -75,7 +75,7 @@ internal static class ServerFailure
             return;
         }
 
-        var body = await ReadBoundedBodyAsync(response.Content, ct).ConfigureAwait(false);
+        var body = await RunAsync(() => ReadBoundedBodyAsync(response.Content, ct), ct).ConfigureAwait(false);
         var reason = HonuaProblemDetailsParser.ResolveMessage(body, ReadErrorMessage(body) ?? response.ReasonPhrase ?? "no reason given", out _);
         throw new HonuaRequestException(
             $"The server answered {(int)response.StatusCode}: {reason}",

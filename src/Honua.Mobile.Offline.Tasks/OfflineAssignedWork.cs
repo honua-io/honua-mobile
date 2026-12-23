@@ -949,15 +949,18 @@ public sealed class OfflineAssignedWork
     private static int? ExtractHttpStatus(Exception ex) => ex switch
     {
         WorkTaskApiException api => api.HttpStatus,
-        _ => (int?)GetRefusalStatus(ex)
+        HttpRequestException http => (int?)http.StatusCode,
+        HonuaException honua => honua.HttpStatus,
+        _ => null
     };
 
     /// <summary>
-    /// HTTP status of a request that a callback of the app sent. gRPC has no HTTP status, so its failure kind gives one.
+    /// HTTP status of the final refusal of a request that a callback of the app sent, or <see langword="null"/> when the
+    /// request can succeed later. gRPC has no HTTP status, so its failure kind gives one.
     /// </summary>
     private static HttpStatusCode? GetRefusalStatus(Exception ex) => ex switch
     {
-        WorkTaskApiException => null,
+        WorkTaskApiException or HonuaException { Retryable: true } or HonuaException { FailureKind: HonuaFailureKind.Authentication } => null,
         HttpRequestException http => http.StatusCode,
         HonuaException { HttpStatus: { } status } => (HttpStatusCode)status,
         HonuaException { FailureKind: HonuaFailureKind.Authorization } => HttpStatusCode.Forbidden,

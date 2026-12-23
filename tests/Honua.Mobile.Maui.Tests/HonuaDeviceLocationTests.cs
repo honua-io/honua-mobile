@@ -504,6 +504,8 @@ public sealed class HonuaDeviceLocationTests
 
         await workflow.Controller.HandleLifecycleEventAsync(HonuaLocationLifecycleEvent.BatterySaverEnabled);
         await workflow.AssertChecksStopAsync();
+        workflow.Monitor.Emit(CreateNativeTransition(HonuaGeofenceTransitionKind.Enter, OutsideWakeCircleEdge));
+        await workflow.AssertChecksStopAsync();
 
         workflow.Position = InLeg;
         await workflow.Controller.HandleLifecycleEventAsync(HonuaLocationLifecycleEvent.BatterySaverDisabled);
@@ -568,6 +570,20 @@ public sealed class HonuaDeviceLocationTests
                 crossing % 2 == 0 ? SdkGeofenceTransition.Entered : SdkGeofenceTransition.Exited,
                 (await workflow.NextEventAsync()).SdkTransition);
         }
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task Distance_MustBeAFiniteNumber(double distance)
+    {
+        await using var workflow = new GeofenceWorkflow();
+        var geometry = CreateSdkGeofenceDefinition().Geometry;
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => workflow.Controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions = [new SdkGeofenceDefinition { GeofenceId = "job-site", Geometry = geometry, BufferDistance = distance }],
+        }).AsTask());
     }
 
     [Fact]

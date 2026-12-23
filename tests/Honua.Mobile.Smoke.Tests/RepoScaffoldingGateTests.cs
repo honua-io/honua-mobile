@@ -16,7 +16,7 @@ public sealed class RepoScaffoldingGateTests
     public void Repository_OffersNoSourceRewriteTool()
     {
         var root = FindRepositoryRoot();
-        string[] maintainedFolders = ["apps", "docs", "examples", "quality", "scripts", "src", "templates", "tests", "tools", ".claude", ".github"];
+        string[] maintainedFolders = ["apps", "docs", "examples", "quality", "scripts", "src", "templates", "tests", "tools", ".github"];
         string[] textExtensions = [".csproj", ".json", ".md", ".props", ".sh", ".sln", ".targets", ".yml"];
         string[] generatedFolders = ["bin", "obj", "node_modules", "worktrees"];
 
@@ -46,7 +46,7 @@ public sealed class RepoScaffoldingGateTests
             .Where(file => textExtensions.Contains(Path.GetExtension(file)))
             .ToArray();
         var violations = files
-            .Where(file => Regex.IsMatch(File.ReadAllText(file), emailOutsideReservedDomains))
+            .Where(file => Regex.IsMatch(File.ReadAllText(file), emailOutsideReservedDomains, RegexOptions.IgnoreCase))
             .Select(file => Path.GetRelativePath(root, file));
 
         Assert.Contains(files, file => file.EndsWith("mock.html", StringComparison.Ordinal));

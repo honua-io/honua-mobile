@@ -95,6 +95,13 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
                     nameof(Definitions));
             }
 
+            if (!double.IsFinite(definition.BufferDistance) || !double.IsFinite(definition.ProximityDistance ?? 0))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(Definitions),
+                    $"SDK geofence '{definition.GeofenceId}' has a distance that is not a finite number.");
+            }
+
             if (definition.BufferDistance is < 0)
             {
                 throw new ArgumentOutOfRangeException(
@@ -241,6 +248,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             try
             {
                 await _lifecycle.StartAsync(lifecycleRequest, ct).ConfigureAwait(false);
+                ApplyRuntimeStateToFollowing();
             }
             catch
             {
@@ -531,7 +539,9 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         lock (_transitionGate)
         {
-            if (ReferenceEquals(_monitored, monitored) && monitored.NearbyRegionIds.Contains(transition.RegionId))
+            if (!_disposeToken.IsCancellationRequested &&
+                ReferenceEquals(_monitored, monitored) &&
+                monitored.NearbyRegionIds.Contains(transition.RegionId))
             {
                 Judge(monitored.Evaluators[transition.RegionId], location, accept, transition);
             }
@@ -565,7 +575,9 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
     private void ResumeFollowing(MonitoredRegions monitored)
     {
-        if (monitored.FollowCancellation is null && monitored.NearbyRegionIds.Count > 0)
+        if (_lifecycle.State == HonuaBackgroundLocationRuntimeState.Running &&
+            monitored.FollowCancellation is null &&
+            monitored.NearbyRegionIds.Count > 0)
         {
             monitored.FollowCancellation = new CancellationTokenSource();
             var ct = monitored.FollowCancellation.Token;

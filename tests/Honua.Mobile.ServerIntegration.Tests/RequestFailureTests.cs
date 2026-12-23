@@ -147,6 +147,51 @@ public sealed class RequestFailureTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync(server, transport, request, TimeSpan.FromSeconds(30), app.Token));
     }
 
+    [Theory]
+    [InlineData("GeoServices REST", "query")]
+    [InlineData("OGC API Features", "list collections")]
+    [InlineData("HTTP", "map area")]
+    [InlineData("HTTP", "scene package")]
+    public async Task ConnectionLostDuringTheRefusal_ThrowsATransportFailure(string transport, string request)
+    {
+        await using var server = new EditScenarioServer
+        {
+            AnswerInstead = async context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                context.Response.ContentLength = 100;
+                await context.Response.WriteAsync("{");
+                await context.Response.Body.FlushAsync();
+                context.Abort();
+            },
+        };
+        await server.StartAsync();
+
+        await Assert.ThrowsAsync<HonuaTransportException>(() => SendAsync(server, transport, request, TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public async Task ClientDisposedDuringASceneRequest_IsNotATimeout()
+    {
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new EditScenarioServer
+        {
+            AnswerInstead = async context =>
+            {
+                arrived.SetResult();
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            },
+        };
+        await server.StartAsync();
+        var client = CreateClient(server, "HTTP", TimeSpan.FromSeconds(30));
+
+        var pending = client.Scenes.ListScenesAsync(new HonuaSceneListRequest());
+        await arrived.Task;
+        client.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
     [Fact]
     public async Task RefusedItemOfAnOgcEdit_IsAResult()
     {
