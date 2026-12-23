@@ -51,9 +51,9 @@ public sealed class SdkOfflineSyncRunner : IOfflineSyncRunner
                 .Select(failure => new SyncFailure(failure.SourceId ?? _manifest.PackageId, failure.Reason, failure.Retryable))
                 .ToArray();
         }
-        catch (Exception ex) when (ex is HonuaException or HonuaMobileApiException or HonuaMobileAuthException)
+        catch (Exception ex) when (!ct.IsCancellationRequested
+            && ex is HonuaException or HonuaMobileApiException or HonuaMobileAuthException or OperationCanceledException)
         {
-            ct.ThrowIfCancellationRequested();
             var problem = MobileSyncProblemHelper.FromException(ex);
             return [new SyncFailure(_manifest.PackageId, problem.Message, problem.Retryable)];
         }

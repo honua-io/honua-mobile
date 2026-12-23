@@ -320,7 +320,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             operationId,
             """
             status = CASE WHEN retry_count > 0 THEN 'retry' ELSE 'pending' END,
-            next_attempt_at_utc = $next_attempt_at_utc,
+            next_attempt_at_utc = COALESCE($next_attempt_at_utc, next_attempt_at_utc),
             claimed_at_utc = NULL
             """,
             ct,
@@ -479,26 +479,26 @@ WHERE status IN ('pending', 'retry', 'in_progress')
                 await claimCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
-            var items = new List<OfflineEditOperation>(capacity: claimedOperationIds.Count);
+            var items = new Dictionary<string, OfflineEditOperation>(claimedOperationIds.Count, StringComparer.Ordinal);
             await using (var command = connection.CreateCommand())
             {
                 var idParameters = AddOperationIdParameters(command, claimedOperationIds);
                 command.CommandText = $@"
 SELECT operation_id, layer_key, target_collection, operation_type, payload_json, priority, created_at_utc, attempt_count, first_geogrpc_attempt_at_utc
 FROM honua_sync_queue
-WHERE operation_id IN ({idParameters})
-ORDER BY priority ASC, created_at_utc ASC;
+WHERE operation_id IN ({idParameters});
 ";
 
                 await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    items.Add(ReadOfflineEditOperation(reader));
+                    var operation = ReadOfflineEditOperation(reader);
+                    items.Add(operation.OperationId, operation);
                 }
             }
 
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
-            return items;
+            return claimedOperationIds.Select(operationId => items[operationId]).ToArray();
         }
         catch
         {
@@ -509,7 +509,8 @@ ORDER BY priority ASC, created_at_utc ASC;
 
     /// <summary>
     /// Selects the operations to claim. Only the oldest unfinished edit of a feature qualifies, so a waiting or
-    /// claimed edit holds back every later edit of the same feature.
+    /// claimed edit holds back every later edit of the same feature. Edits that already had to wait come last, so
+    /// an edit that always breaks the connection cannot keep the others from being sent.
     /// </summary>
     private static async Task<IReadOnlyList<string>> ReadPendingOperationIdsAsync(
         SqliteConnection connection,
@@ -526,6 +527,7 @@ ORDER BY priority ASC, created_at_utc ASC;
                    feature_keys_json,
                    CASE WHEN feature_keys_json IS NULL THEN payload_json END,
                    priority,
+                   next_attempt_at_utc,
                    created_at_utc,
                    CASE WHEN status = 'in_progress'
                        THEN claimed_at_utc IS NULL OR claimed_at_utc <= $stale_claim_cutoff_utc
@@ -541,7 +543,7 @@ ORDER BY priority ASC, created_at_utc ASC;
         command.Parameters.AddWithValue("$layer_key_prefix", OfflineSqliteConnectionFactory.ToDbValue(layerKeyPrefix));
         command.Parameters.AddWithValue("$layer_key_prefix_like", layerKeyPrefix is null ? DBNull.Value : EscapeLikePattern(layerKeyPrefix) + "%");
 
-        var claimable = new List<(string OperationId, int Priority, string CreatedAtUtc)>();
+        var claimable = new List<(string OperationId, int Priority, string NextAttemptAtUtc, string CreatedAtUtc)>();
         var featuresWithEarlierEdit = new HashSet<(string LayerKey, string FeatureKey)>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -553,14 +555,19 @@ ORDER BY priority ASC, created_at_utc ASC;
                 isFirstForItsFeatures &= featuresWithEarlierEdit.Add((layerKey, featureKey.ToUpperInvariant()));
             }
 
-            if (isFirstForItsFeatures && reader.GetBoolean(6))
+            if (isFirstForItsFeatures && reader.GetBoolean(7))
             {
-                claimable.Add((reader.GetString(0), reader.GetInt32(4), reader.GetString(5)));
+                claimable.Add((
+                    reader.GetString(0),
+                    reader.GetInt32(4),
+                    reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                    reader.GetString(6)));
             }
         }
 
         return claimable
-            .OrderBy(operation => operation.Priority)
+            .OrderBy(operation => operation.NextAttemptAtUtc, StringComparer.Ordinal)
+            .ThenBy(operation => operation.Priority)
             .ThenBy(operation => operation.CreatedAtUtc, StringComparer.Ordinal)
             .Take(maxCount)
             .Select(operation => operation.OperationId)

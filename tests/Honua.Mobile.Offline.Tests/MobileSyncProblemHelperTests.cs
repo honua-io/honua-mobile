@@ -106,6 +106,8 @@ public sealed class MobileSyncProblemHelperTests
     [InlineData(StatusCode.AlreadyExists, MobileSyncProblemCategory.Conflict, false)]
     [InlineData(StatusCode.InvalidArgument, MobileSyncProblemCategory.InvalidOperation, false)]
     [InlineData(StatusCode.PermissionDenied, MobileSyncProblemCategory.InvalidOperation, false)]
+    [InlineData(StatusCode.FailedPrecondition, MobileSyncProblemCategory.InvalidOperation, false)]
+    [InlineData(StatusCode.Unimplemented, MobileSyncProblemCategory.InvalidOperation, false)]
     public void FromException_GrpcStatus_IsClassifiedLikeItsHttpCounterpart(
         StatusCode status, MobileSyncProblemCategory category, bool retryable)
     {

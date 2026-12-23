@@ -26,8 +26,8 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
     private int _disposed;
 
     /// <summary>
-    /// Raised once after each run, scheduled or requested, with its counts and failure reasons. Handlers are called
-    /// on a background thread. An error in a handler is logged and does not affect other handlers or later runs.
+    /// Raised once after each run, scheduled or requested, with its counts and failure reasons. Handlers can be
+    /// called on a background thread. An error in a handler is logged and does not affect other handlers or later runs.
     /// A run that is canceled, or skipped because the device is offline, raises nothing.
     /// </summary>
     public event EventHandler<SyncCompletedEventArgs>? SyncCompleted;
@@ -81,6 +81,12 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
             _connectivity.ConnectivityChanged += OnConnectivityChanged;
             Volatile.Write(ref _wasOnline, _connectivity.IsOnline ? 1 : 0);
             Volatile.Write(ref _loopTask, Task.Run(() => RunLoopAsync(loopToken), CancellationToken.None));
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                _connectivity.ConnectivityChanged -= OnConnectivityChanged;
+                await _cts.CancelAsync().ConfigureAwait(false);
+                throw new ObjectDisposedException(nameof(BackgroundSyncOrchestrator));
+            }
         }
         finally
         {
@@ -125,7 +131,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
         {
             result = await RunExclusiveAsync(ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        catch (Exception ex) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
         {
             RaiseSyncCompleted(new SyncCompletedEventArgs(result: null, ex));
             throw;
@@ -170,7 +176,14 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
         }
 
         _connectivity.ConnectivityChanged -= OnConnectivityChanged;
-        _cts?.Cancel();
+        try
+        {
+            _cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The loop has already stopped.
+        }
     }
 
     /// <inheritdoc />

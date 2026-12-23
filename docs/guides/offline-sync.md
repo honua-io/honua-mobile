@@ -452,8 +452,8 @@ stored in queue state or returned in `SyncRunResult.Failures`. Raw provider
 exception names such as gRPC or SQLite exception types are kept as inner
 diagnostic details, not user-facing sync failure reasons.
 
-`BackgroundSyncOrchestrator.SyncCompleted` is raised once after each run, on a
-background thread. A run can upload some edits and still report failures:
+`BackgroundSyncOrchestrator.SyncCompleted` is raised once after each run. Handlers
+can be called on a background thread. A run can upload some edits and still report failures:
 
 ```csharp
 orchestrator.SyncCompleted += (_, run) =>

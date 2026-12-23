@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk.Auth;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
@@ -70,7 +71,9 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
                     (checkpoint, token, cancellationToken) => DownloadPageAsync(source, serviceId, layerId, checkpoint, token, cancellationToken),
                     ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is HonuaException or HttpRequestException or TimeoutException or InvalidOperationException or NotSupportedException)
+            catch (Exception ex) when (!ct.IsCancellationRequested
+                && ex is HonuaException or HonuaMobileAuthException or HttpRequestException or TimeoutException
+                    or OperationCanceledException or InvalidOperationException or NotSupportedException)
             {
                 failures.Add(new SyncFailure(source.SourceId, ex.Message));
             }

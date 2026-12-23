@@ -69,7 +69,7 @@ internal sealed class OfflineSyncCycle
                 ct).ConfigureAwait(false);
             return result;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             resultLabel = "failed";
             await SaveStateAsync(OfflineSyncPhase.Failed, startedAt, ex.Message, ct).ConfigureAwait(false);

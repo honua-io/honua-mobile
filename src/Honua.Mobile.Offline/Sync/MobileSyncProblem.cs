@@ -214,13 +214,13 @@ public static class MobileSyncProblemHelper
                 Retryable: true);
         }
 
-        // HTTP-style transport codes only (5xx). Bounded to < 600 so it does not swallow the
-        // four-digit per-feature classification codes, which are a separate code space.
         if (code is 401 or 498 or 499)
         {
             return new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true);
         }
 
+        // HTTP-style transport codes only (5xx). Bounded to < 600 so it does not swallow the
+        // four-digit per-feature classification codes, which are a separate code space.
         if (code is 408 or 425 or 429 or (>= 500 and < 600))
         {
             return new MobileSyncProblem(
@@ -279,6 +279,10 @@ public static class MobileSyncProblemHelper
         {
             { FailureKind: HonuaFailureKind.Authentication } =>
                 new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true),
+            HonuaGrpcException
+            {
+                StatusCode: StatusCode.FailedPrecondition or StatusCode.OutOfRange or StatusCode.Unimplemented or StatusCode.DataLoss,
+            } => new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, exception.Message, Retryable: false),
             { Retryable: true } or { FailureKind: HonuaFailureKind.Unknown } =>
                 new MobileSyncProblem(MobileSyncProblemCategory.Transport, exception.Message, Retryable: true),
             { FailureKind: HonuaFailureKind.Conflict } =>

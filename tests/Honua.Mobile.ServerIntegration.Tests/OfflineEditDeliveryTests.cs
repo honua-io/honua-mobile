@@ -38,6 +38,29 @@ public sealed class OfflineEditDeliveryTests
             server.ReceivedEdits.OrderBy(edit => edit.ObjectId));
     }
 
+    [Fact]
+    public async Task EditsThatAlwaysBreakTheConnection_DoNotBlockOthers()
+    {
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = edit => edit.ObjectId <= 2 ? EditReply.DropConnection : EditReply.Accept,
+        };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
+        await server.StartAsync();
+        for (var objectId = 1; objectId <= 4; objectId++)
+        {
+            await device.QueueUpdateAsync($"edit-{objectId}", objectId, "note");
+        }
+
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            await device.RunScheduledCycleAsync(TimeSpan.FromMinutes(5));
+        }
+
+        Assert.Equal([3, 4], server.Notes.Keys.Order());
+        Assert.Equal(2, await device.Store.CountPendingAsync());
+    }
+
     [Theory]
     [InlineData(OfflineSetup.SdkOverGrpc)]
     [InlineData(OfflineSetup.SdkOverRest)]

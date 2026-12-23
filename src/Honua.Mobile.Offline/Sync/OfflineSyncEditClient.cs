@@ -51,7 +51,14 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
                 MobileSyncTelemetry.RecordConflict("client_wins");
             }
 
-            return response.Error is { Code: { } code } error ? ToEngineResponse(response, code, error) : response;
+            return response with
+            {
+                Error = ToEngineError(response.Error),
+                AddResults = ToEngineResults(response.AddResults),
+                UpdateResults = ToEngineResults(response.UpdateResults),
+                PatchResults = ToEngineResults(response.PatchResults),
+                DeleteResults = ToEngineResults(response.DeleteResults),
+            };
         }
         catch (Exception ex) when (ex is not MobileSyncException)
         {
@@ -70,28 +77,46 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             return new FeatureEditResponse
             {
                 ProviderName = ProviderName,
-                Error = new FeatureEditError { Code = GetEngineCode(problem), Message = problem.Message },
+                Error = CreateEngineError(problem, problem.Message),
             };
         }
     }
 
-    private static FeatureEditResponse ToEngineResponse(FeatureEditResponse response, int code, FeatureEditError error)
+    private static FeatureEditResult[] ToEngineResults(IReadOnlyList<FeatureEditResult> results)
+        => results.Select(result => result with { Error = ToEngineError(result.Error) }).ToArray();
+
+    private static FeatureEditError? ToEngineError(FeatureEditError? error)
     {
+        if (error?.Code is not { } code)
+        {
+            return error;
+        }
+
         var problem = MobileSyncProblemHelper.FromErrorCode(code, error.Message);
         if (problem.PausesSync)
         {
             throw new MobileSyncException(problem, new InvalidOperationException(error.Message));
         }
 
-        return response with { Error = new FeatureEditError { Code = GetEngineCode(problem), Message = error.Message } };
+        return CreateEngineError(problem, error.Message);
     }
 
-    /// <summary>The engine decides from HTTP codes and knows only some of the retryable ones.</summary>
-    private static int GetEngineCode(MobileSyncProblem problem)
-        => problem.Category switch
+    /// <summary>
+    /// The engine decides from HTTP codes and knows only some of the retryable ones. It also takes any message that
+    /// contains "conflict" for an edit conflict, which could overwrite or drop a rejected edit.
+    /// </summary>
+    private static FeatureEditError CreateEngineError(MobileSyncProblem problem, string message)
+    {
+        if (problem.Category == MobileSyncProblemCategory.Conflict)
         {
-            MobileSyncProblemCategory.Conflict => 409,
-            _ when problem.Retryable => 503,
-            _ => 400,
+            return new FeatureEditError { Code = 409, Message = message };
+        }
+
+        var genericMessage = problem.Retryable ? "The server could not apply the edit yet." : "The server rejected the edit.";
+        return new FeatureEditError
+        {
+            Code = problem.Retryable ? 503 : 400,
+            Message = message.Contains("conflict", StringComparison.OrdinalIgnoreCase) ? genericMessage : message,
         };
+    }
 }
