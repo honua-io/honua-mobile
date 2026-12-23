@@ -26,6 +26,7 @@ internal enum EditReply
     Unauthorized,
     Forbidden,
     Conflict,
+    FirstAttemptStillRunning,
     ServerError,
 }
 
@@ -42,6 +43,10 @@ internal sealed record ReceivedWrite(string Method, string Path, string Body, st
 internal sealed class EditScenarioServer : IAsyncDisposable
 {
     private const int GrpcFrameHeaderLength = 5;
+    private const string StillRunningMessage =
+        "A concurrent request with the same Idempotency-Key is already being processed. Retry after a brief delay.";
+
+    private static readonly object AttachmentSaved = new { objectId = 5, success = true };
     private readonly ConcurrentQueue<ReceivedEdit> _receivedEdits = new();
     private readonly ConcurrentDictionary<long, string> _notes = new();
     private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
@@ -106,6 +111,11 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             [.., "DownloadReplicaPage"] => HandleReplicaDownloadAsync(context),
             [.., "QueryFeatures"] => HandleGrpcQueryAsync(context, CreateGrpcQueryResponse()),
             [.., "QueryFeaturesStream"] => HandleGrpcQueryAsync(context, CreateGrpcFeaturePage()),
+            [.., "UploadAttachment"] => HandleGrpcAttachmentUploadAsync(context),
+            [.., "DeleteAttachment"] => HandleGrpcAttachmentDeleteAsync(context),
+            [.., "addAttachment"] => HandleRestAttachmentAsync(context, new { addAttachmentResult = AttachmentSaved }),
+            [.., "updateAttachment"] => HandleRestAttachmentAsync(context, new { updateAttachmentResult = AttachmentSaved }),
+            [.., "deleteAttachments"] => HandleRestAttachmentAsync(context, new { deleteAttachmentResults = new[] { AttachmentSaved } }),
             [.., "query"] => HandleRestQueryAsync(context),
             [.., "items"] when HttpMethods.IsGet(context.Request.Method) => HandleOgcQueryAsync(context),
             [.., "items"] => HandleOgcEditAsync(context, itemId: null),
@@ -186,6 +196,10 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             case EditReply.Conflict:
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
                 break;
+            case EditReply.FirstAttemptStillRunning:
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsJsonAsync(new { error = new { code = 409, message = StillRunningMessage } });
+                break;
             default:
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 break;
@@ -233,6 +247,26 @@ internal sealed class EditScenarioServer : IAsyncDisposable
                 WriteGrpcFailure(context, Grpc.Core.StatusCode.Internal, "edit failed");
                 break;
         }
+    }
+
+    private async Task HandleRestAttachmentAsync(HttpContext context, object answer)
+    {
+        RecordWrite(context, await ReadBodyAsync(context), context.Request.Headers["Idempotency-Key"].SingleOrDefault());
+        await context.Response.WriteAsJsonAsync(answer);
+    }
+
+    private async Task HandleGrpcAttachmentUploadAsync(HttpContext context)
+    {
+        var body = (await ReadBodyAsync(context))[GrpcFrameHeaderLength..];
+        RecordWrite(context, body, UploadAttachmentRequest.Parser.ParseFrom(body).Upload.IdempotencyKey);
+        await WriteGrpcMessageAsync(context, new UploadAttachmentResponse { Attachment = new AttachmentDescriptor { AttachmentId = 5 } });
+    }
+
+    private async Task HandleGrpcAttachmentDeleteAsync(HttpContext context)
+    {
+        var body = (await ReadBodyAsync(context))[GrpcFrameHeaderLength..];
+        RecordWrite(context, body, DeleteAttachmentRequest.Parser.ParseFrom(body).IdempotencyKey);
+        await WriteGrpcMessageAsync(context, new DeleteAttachmentResponse { AttachmentId = 5 });
     }
 
     /// <summary>Applies the edits of one request, or repeats the first answer when its key was already used.</summary>

@@ -83,6 +83,13 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public HonuaMobileSdkFeatureClient OnlineClient => _services.GetRequiredService<HonuaMobileSdkFeatureClient>();
 
+    public HonuaMobileClient OnlineTransport => _services.GetRequiredService<HonuaMobileClient>();
+
+    public FeatureSource Source => _source;
+
+    public Task QueueAddAsync(string operationId, string note)
+        => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Add) with { Feature = CreateFeature(-1, note) });
+
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
         => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
 

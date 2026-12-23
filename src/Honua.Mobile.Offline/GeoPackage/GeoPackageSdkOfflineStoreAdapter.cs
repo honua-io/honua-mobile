@@ -200,6 +200,16 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         MobileSyncTelemetry.RecordConflict("manual_review");
     }
 
+    /// <summary>Records that the edit being uploaded is about to go to a server that cannot recognise a repeat of it.</summary>
+    /// <returns>The operation ID, or null when the edit must not be sent because an earlier send has no known outcome.</returns>
+    internal async Task<string?> TryBeginUnrepeatableSendAsync(CancellationToken ct)
+        => PushLedger?.OpenClaims is [var operationId, ..] &&
+           await _store.TryBeginUnrepeatableSendAsync(operationId, ct).ConfigureAwait(false)
+            ? operationId
+            : null;
+
+    internal Task EndUnrepeatableSendAsync(string operationId) => _store.EndUnrepeatableSendAsync(operationId, CancellationToken.None);
+
     internal Task<int> CountPendingAsync(CancellationToken ct) => _store.CountPendingAsync(ct);
 
     /// <inheritdoc />

@@ -161,6 +161,14 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.MarkPendingAsync(operationId, ct);
 
     /// <inheritdoc />
+    public Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => SyncQueue.TryBeginUnrepeatableSendAsync(operationId, ct);
+
+    /// <inheritdoc />
+    public Task EndUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => SyncQueue.EndUnrepeatableSendAsync(operationId, ct);
+
+    /// <inheritdoc />
     public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
         => SyncQueue.MarkFailedAsync(operationId, failureReason, retryable, ct);
 

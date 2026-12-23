@@ -89,16 +89,19 @@ public sealed partial class HonuaMobileClient
         => ApplyEditsAsync(request, idempotencyKey: null, ct);
 
     /// <summary>
-    /// Applies feature edits through the SDK provider-neutral feature contract, attaching a stable
-    /// <c>Idempotency-Key</c> so the server can dedupe a retried edit (at-most-once).
+    /// Applies feature edits with a stable key, so that the server saves an edit once even when it is sent again.
     /// </summary>
     /// <remarks>
-    /// The current SDK requires explicit REST compatibility for FeatureServer requests with a key.
+    /// The key is sent on every transport. On GeoServices REST and gRPC the server answers a repeated key with its
+    /// first answer. It ignores the key on OGC API Features, where updates, patches and deletes can be repeated
+    /// safely and an add with a key is refused. When an OGC edit needs several requests, the first one has the key
+    /// and the others have the key followed by a colon and their position.
     /// </remarks>
     /// <param name="request">SDK feature edit request.</param>
-    /// <param name="idempotencyKey">Stable client-generated key (≤200 chars, no control characters), or <see langword="null"/>.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A provider-neutral feature edit response.</returns>
+    /// <exception cref="HonuaIdempotencyNotSupportedException">The edit adds OGC API Features items and has a key.</exception>
     public async Task<FeatureEditResponse> ApplyEditsAsync(
         FeatureEditRequest request,
         string? idempotencyKey,
@@ -108,7 +111,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            return await ApplyOgcSdkEditsAsync(request, ct).ConfigureAwait(false);
+            return await ApplyOgcSdkEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
 
         if (HasFeatureServerSource(request.Source))
@@ -272,11 +275,19 @@ public sealed partial class HonuaMobileClient
         }
     }
 
-    private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(FeatureEditRequest request, CancellationToken ct)
+    private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(
+        FeatureEditRequest request, string? idempotencyKey, CancellationToken ct)
     {
+        if (request.Adds.Count > 0)
+        {
+            EnsureNoIdempotencyKey(idempotencyKey, AddingOgcItem);
+        }
+
+        var writeCount = request.Updates.Count + request.Patches.Count + request.DeleteIds.Count + request.DeleteObjectIds.Count;
         try
         {
-            return await _ogcFeaturesClient.ApplyEditsAsync(request, ct).ConfigureAwait(false);
+            return await SendWithKeyAsync(
+                idempotencyKey, () => _ogcFeaturesClient.ApplyEditsAsync(request, ct), writeCount).ConfigureAwait(false);
         }
         catch (HonuaOgcFeaturesException ex)
         {
@@ -297,11 +308,13 @@ public sealed partial class HonuaMobileClient
         string? idempotencyKey,
         CancellationToken ct)
     {
-        if (CanUseGrpcForEdits && !string.IsNullOrWhiteSpace(idempotencyKey))
+        EnsureUsableIdempotencyKey(idempotencyKey);
+        if (CanUseGrpcForEdits && idempotencyKey is not null)
         {
-            return await ApplyNativeEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
+            return await GetGrpcClient().ApplyIdempotentEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
-        if (string.IsNullOrWhiteSpace(idempotencyKey) && CanUseGrpcForEdits)
+
+        if (CanUseGrpcForEdits)
         {
             try
             {

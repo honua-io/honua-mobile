@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     next_attempt_at_utc TEXT,
     feature_keys_json TEXT,
     added_object_id INTEGER,
+    unconfirmed_send_at_utc TEXT,
     last_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
 );
@@ -119,6 +120,8 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
             connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "added_object_id", "INTEGER", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "unconfirmed_send_at_utc", "TEXT", ct).ConfigureAwait(false);
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>
@@ -414,7 +417,8 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     }
 
     /// <summary>
-    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait and attempt count.
+    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait, attempt count and the record
+    /// of an unconfirmed send.
     /// </summary>
     public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
         => UpdateOperationAsync(
@@ -425,9 +429,26 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             retry_count = 0,
             next_attempt_at_utc = NULL,
             claimed_at_utc = NULL,
+            unconfirmed_send_at_utc = NULL,
             last_error = NULL
             """,
             ct);
+
+    /// <summary>
+    /// Records that an edit is about to go to a server that cannot recognise a repeat of it.
+    /// </summary>
+    /// <returns><see langword="false"/> when an earlier send of the edit has no known outcome, so it must not be sent again.</returns>
+    public async Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => await UpdateOperationAsync(
+            operationId,
+            "unconfirmed_send_at_utc = $sent_at_utc",
+            ct,
+            condition: "unconfirmed_send_at_utc IS NULL",
+            ("$sent_at_utc", ToDbTimestamp(Now))).ConfigureAwait(false) > 0;
+
+    /// <summary>Clears the record of a send after the server is known not to have saved the edit.</summary>
+    public Task EndUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => UpdateOperationAsync(operationId, "unconfirmed_send_at_utc = NULL", ct);
 
     /// <summary>
     /// Returns a claimed operation to the queue without recording an outcome. The operation keeps its counts
@@ -525,22 +546,30 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     private static string ToDbTimestamp(DateTimeOffset value)
         => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
-    private async Task UpdateOperationAsync(
+    private Task<int> UpdateOperationAsync(
         string operationId,
         string assignments,
         CancellationToken ct,
         params (string Name, object Value)[] parameters)
+        => UpdateOperationAsync(operationId, assignments, ct, condition: "TRUE", parameters);
+
+    private async Task<int> UpdateOperationAsync(
+        string operationId,
+        string assignments,
+        CancellationToken ct,
+        string condition,
+        params (string Name, object Value)[] parameters)
     {
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         await using var command = lease.Connection.CreateCommand();
-        command.CommandText = $"UPDATE honua_sync_queue SET {assignments} WHERE operation_id = $operation_id;";
+        command.CommandText = $"UPDATE honua_sync_queue SET {assignments} WHERE operation_id = $operation_id AND {condition};";
         command.Parameters.AddWithValue("$operation_id", operationId);
         foreach (var (name, value) in parameters)
         {
             command.Parameters.AddWithValue(name, value);
         }
 
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<OfflineEditOperation>> GetPendingCoreAsync(

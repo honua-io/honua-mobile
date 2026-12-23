@@ -81,6 +81,24 @@ public interface IGeoPackageSyncStore
     Task MarkPendingAsync(string operationId, CancellationToken ct = default);
 
     /// <summary>
+    /// Records that an edit is about to go to a server that cannot recognise a repeat of it, such as an add to an
+    /// OGC API Features collection. The record survives a restart. <see cref="MarkPendingAsync"/> clears it.
+    /// </summary>
+    /// <param name="operationId">The operation about to be sent.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><see langword="false"/> when an earlier send of the edit has no known outcome, so it must not be sent again.</returns>
+    Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => throw new NotSupportedException("This sync store cannot record a send that must not be repeated.");
+
+    /// <summary>
+    /// Clears the record of <see cref="TryBeginUnrepeatableSendAsync"/> after the server is known not to have saved the edit.
+    /// </summary>
+    /// <param name="operationId">The operation that was not saved.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task EndUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
+        => throw new NotSupportedException("This sync store cannot record a send that must not be repeated.");
+
+    /// <summary>
     /// Records a failure for the operation. Only a permanent failure counts as an attempt.
     /// </summary>
     /// <param name="operationId">The operation ID that failed.</param>

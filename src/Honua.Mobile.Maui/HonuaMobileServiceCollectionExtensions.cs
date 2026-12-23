@@ -248,7 +248,10 @@ public static class HonuaMobileServiceCollectionExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="storeOptions">GeoPackage store configuration.</param>
     /// <param name="manifest">SDK offline package manifest to sync.</param>
-    /// <param name="syncOptions">SDK sync engine options; defaults are used when <see langword="null"/>.</param>
+    /// <param name="syncOptions">
+    /// SDK sync engine options; defaults are used when <see langword="null"/>. Every queued edit is sent with a key made
+    /// from its operation ID, whatever <see cref="SdkOfflineSyncEngineOptions.RequireIdempotentEdits"/> says.
+    /// </param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddHonuaSdkGeoPackageOfflineSync(
         this IServiceCollection services,
@@ -262,7 +265,7 @@ public static class HonuaMobileServiceCollectionExtensions
 
         services.AddSingleton(storeOptions);
         services.AddSingleton(manifest);
-        services.AddSingleton(syncOptions ?? new SdkOfflineSyncEngineOptions());
+        services.AddSingleton((syncOptions ?? new SdkOfflineSyncEngineOptions()) with { RequireIdempotentEdits = true });
         services.AddSingleton<GeoPackageSyncStore>();
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
@@ -278,7 +281,9 @@ public static class HonuaMobileServiceCollectionExtensions
 
         services.AddSingleton<SdkOfflineSyncEngine>(sp => new SdkOfflineSyncEngine(
             sp.GetRequiredService<IHonuaFeatureQueryClient>(),
-            new OfflineSyncEditClient(sp.GetRequiredService<IHonuaFeatureEditClient>()),
+            new OfflineSyncEditClient(
+                sp.GetRequiredService<IHonuaFeatureEditClient>(),
+                sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>()),
             sp.GetRequiredService<SdkOfflineFeatureStore>(),
             sp.GetRequiredService<SdkOfflineChangeJournal>(),
             sp.GetRequiredService<SdkOfflineCheckpointStore>(),
@@ -318,8 +323,7 @@ public static class HonuaMobileServiceCollectionExtensions
         SdkOfflineSyncEngineOptions? syncOptions = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountScope);
-        services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest,
-            (syncOptions ?? new SdkOfflineSyncEngineOptions()) with { RequireIdempotentEdits = true });
+        services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest, syncOptions);
         services.Replace(ServiceDescriptor.Singleton(sp => new GeoPackageSdkOfflineStoreAdapter(
             sp.GetRequiredService<IGeoPackageSyncStore>(), GetScope(sp))));
         services.Replace(ServiceDescriptor.Singleton<IOfflineSyncRunner>(sp => new NativeSdkOfflineSyncRunner(

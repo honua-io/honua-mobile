@@ -461,40 +461,20 @@ public sealed class HonuaMobileClientHttpTests
     }
 
     [Fact]
-    public async Task CreateOgcItemAsync_WithIdempotencyKey_SendsIdempotencyHeader()
+    public async Task CreateOgcItemAsync_WithIdempotencyKey_IsRefusedBeforeSending()
     {
-        string? capturedKey = null;
-        string? capturedPath = null;
-        var handler = new StubHttpMessageHandler((request, _) =>
+        var requests = 0;
+        using var client = CreateClient(new StubHttpMessageHandler((_, _) =>
         {
-            capturedPath = request.RequestUri!.PathAndQuery;
-            capturedKey = request.Headers.TryGetValues("Idempotency-Key", out var values)
-                ? values.FirstOrDefault()
-                : null;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
-            {
-                Content = new StringContent("""{"type":"Feature","id":"building-2"}""", Encoding.UTF8, "application/json"),
-            });
-        });
+            requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created));
+        }));
 
-        using var client = CreateClient(handler);
-        using var result = await client.CreateOgcItemAsync(
-            new OgcCreateItemRequest
-            {
-                CollectionId = "buildings",
-                Feature = JsonSerializer.SerializeToElement(new OgcFeature
-                {
-                    Properties = new Dictionary<string, JsonElement>
-                    {
-                        ["name"] = JsonSerializer.SerializeToElement("Annex"),
-                    },
-                }),
-            },
-            idempotencyKey: "ogc-op:123");
+        await Assert.ThrowsAsync<HonuaIdempotencyNotSupportedException>(() => client.CreateOgcItemAsync(
+            new OgcCreateItemRequest { CollectionId = "buildings", Feature = JsonSerializer.SerializeToElement(new OgcFeature()) },
+            idempotencyKey: "ogc-op:123"));
 
-        Assert.Equal("/ogc/features/collections/buildings/items", capturedPath);
-        Assert.Equal("ogc-op:123", capturedKey);
-        Assert.Equal("building-2", result.RootElement.GetProperty("id").GetString());
+        Assert.Equal(0, requests);
     }
 
     [Fact]

@@ -71,28 +71,18 @@ public sealed class HonuaMobileSdkFeatureClient :
     }
 
     /// <inheritdoc />
-    public async Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        try
-        {
-            return await _client.ApplyEditsAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaMobileApiException ex)
-        {
-            return new FeatureEditResponse
-            {
-                ProviderName = ProviderName,
-                Error = new FeatureEditError { Code = (int)ex.StatusCode, Message = ex.Message },
-            };
-        }
-    }
+    public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken ct = default)
+        => SendEditsAsync(request, idempotencyKey: null, ct);
 
     /// <inheritdoc />
+    /// <remarks>See <see cref="HonuaMobileClient.ApplyEditsAsync(FeatureEditRequest, string?, CancellationToken)"/> for the use of the key on each transport.</remarks>
+    /// <exception cref="HonuaIdempotencyNotSupportedException">The edit adds OGC API Features items.</exception>
     public Task<FeatureEditResponse> ApplyIdempotentEditsAsync(
         FeatureEditRequest request, string idempotencyKey, CancellationToken cancellationToken = default)
-        => _client.ApplyNativeEditsAsync(request, idempotencyKey, cancellationToken);
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        return SendEditsAsync(request, idempotencyKey, cancellationToken);
+    }
 
     /// <summary>Downloads one native replica page through the configured gRPC endpoint.</summary>
     public Task<Honua.Sdk.Grpc.Models.DownloadReplicaPageResponse> DownloadReplicaPageAsync(
@@ -120,58 +110,84 @@ public sealed class HonuaMobileSdkFeatureClient :
     }
 
     /// <inheritdoc />
-    public async Task<FeatureAttachmentResult> AddAttachmentAsync(
+    public Task<FeatureAttachmentResult> AddAttachmentAsync(
         FeatureAttachmentAddRequest request,
         CancellationToken ct = default)
+        => AddAttachmentAsync(request, idempotencyKey: null, ct);
+
+    /// <inheritdoc cref="HonuaMobileClient.AddAttachmentAsync(FeatureAttachmentAddRequest, string?, CancellationToken)" />
+    public Task<FeatureAttachmentResult> AddAttachmentAsync(
+        FeatureAttachmentAddRequest request,
+        string? idempotencyKey,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        EnsureFeatureServerAttachmentSource(request.Source);
-
-        try
-        {
-            return await _client.AddAttachmentAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaMobileApiException ex)
-        {
-            return ToAttachmentErrorResult(ex);
-        }
+        return SendAttachmentEditAsync(request.Source, () => _client.AddAttachmentAsync(request, idempotencyKey, ct));
     }
 
     /// <inheritdoc />
-    public async Task<FeatureAttachmentResult> UpdateAttachmentAsync(
+    public Task<FeatureAttachmentResult> UpdateAttachmentAsync(
         FeatureAttachmentUpdateRequest request,
         CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        EnsureFeatureServerAttachmentSource(request.Source);
+        => UpdateAttachmentAsync(request, idempotencyKey: null, ct);
 
-        try
-        {
-            return await _client.UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (HonuaMobileApiException ex)
-        {
-            return ToAttachmentErrorResult(ex);
-        }
-    }
-
-    /// <inheritdoc />
-    public async Task<FeatureAttachmentResult> DeleteAttachmentAsync(
-        FeatureAttachmentDeleteRequest request,
+    /// <inheritdoc cref="HonuaMobileClient.UpdateAttachmentAsync(FeatureAttachmentUpdateRequest, string?, CancellationToken)" />
+    public Task<FeatureAttachmentResult> UpdateAttachmentAsync(
+        FeatureAttachmentUpdateRequest request,
+        string? idempotencyKey,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        EnsureFeatureServerAttachmentSource(request.Source);
+        return SendAttachmentEditAsync(request.Source, () => _client.UpdateAttachmentAsync(request, idempotencyKey, ct));
+    }
+
+    /// <inheritdoc />
+    public Task<FeatureAttachmentResult> DeleteAttachmentAsync(
+        FeatureAttachmentDeleteRequest request,
+        CancellationToken ct = default)
+        => DeleteAttachmentAsync(request, idempotencyKey: null, ct);
+
+    /// <inheritdoc cref="HonuaMobileClient.DeleteAttachmentAsync(FeatureAttachmentDeleteRequest, string?, CancellationToken)" />
+    public Task<FeatureAttachmentResult> DeleteAttachmentAsync(
+        FeatureAttachmentDeleteRequest request,
+        string? idempotencyKey,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAttachmentEditAsync(request.Source, () => _client.DeleteAttachmentAsync(request, idempotencyKey, ct));
+    }
+
+    private async Task<FeatureEditResponse> SendEditsAsync(FeatureEditRequest request, string? idempotencyKey, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
 
         try
         {
-            return await _client.DeleteAttachmentAsync(request, ct).ConfigureAwait(false);
+            return await _client.ApplyEditsAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
         catch (HonuaMobileApiException ex)
         {
-            return ToAttachmentErrorResult(ex);
+            return new FeatureEditResponse { ProviderName = ProviderName, Error = ToEditError(ex) };
         }
     }
+
+    private static async Task<FeatureAttachmentResult> SendAttachmentEditAsync(
+        FeatureSource source, Func<Task<FeatureAttachmentResult>> send)
+    {
+        EnsureFeatureServerAttachmentSource(source);
+
+        try
+        {
+            return await send().ConfigureAwait(false);
+        }
+        catch (HonuaMobileApiException ex)
+        {
+            return new FeatureAttachmentResult { Succeeded = false, Error = ToEditError(ex) };
+        }
+    }
+
+    private static FeatureEditError ToEditError(HonuaMobileApiException exception)
+        => new() { Code = (int)exception.StatusCode, Message = exception.Message };
 
     private static void EnsureFeatureServerAttachmentSource(FeatureSource source)
     {
@@ -181,15 +197,4 @@ public sealed class HonuaMobileSdkFeatureClient :
                 "Mobile attachment operations currently require FeatureServer service and layer identifiers.");
         }
     }
-
-    private static FeatureAttachmentResult ToAttachmentErrorResult(HonuaMobileApiException exception)
-        => new()
-        {
-            Succeeded = false,
-            Error = new FeatureEditError
-            {
-                Code = (int)exception.StatusCode,
-                Message = exception.Message,
-            },
-        };
 }

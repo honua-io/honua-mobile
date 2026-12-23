@@ -2,9 +2,11 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Net;
+using System.Security.Cryptography;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.Grpc;
+using Honua.Sdk.Grpc.Models;
 
 namespace Honua.Mobile.Sdk;
 
@@ -87,18 +89,42 @@ public sealed partial class HonuaMobileClient
     /// <param name="request">SDK attachment add request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Attachment edit result.</returns>
+    public Task<FeatureAttachmentResult> AddAttachmentAsync(
+        FeatureAttachmentAddRequest request,
+        CancellationToken ct = default)
+        => AddAttachmentAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Adds one FeatureServer attachment with a stable key. Over gRPC the server saves a repeated
+    /// upload once. Over GeoServices REST it ignores the key and would save a second attachment, so a key is refused.
+    /// </summary>
+    /// <param name="request">SDK attachment add request.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Attachment edit result.</returns>
+    /// <exception cref="HonuaIdempotencyNotSupportedException">The request has a key and goes over GeoServices REST.</exception>
     public async Task<FeatureAttachmentResult> AddAttachmentAsync(
         FeatureAttachmentAddRequest request,
+        string? idempotencyKey,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureUsableIdempotencyKey(idempotencyKey);
 
         if (CanUseGrpcForEdits)
         {
-            return await GetGrpcClient().AddAttachmentAsync(request, ct).ConfigureAwait(false);
+            return idempotencyKey is null
+                ? await GetGrpcClient().AddAttachmentAsync(request, ct).ConfigureAwait(false)
+                : await UploadGrpcAttachmentAsync(
+                    CreateAttachmentParent(request.Source, request.ObjectId),
+                    (request.Name, request.ContentType, request.Keywords, request.Content),
+                    replaceAttachmentId: null,
+                    idempotencyKey,
+                    ct).ConfigureAwait(false);
         }
 
         EnsureFeatureEditRestAllowed();
+        EnsureNoIdempotencyKey(idempotencyKey, "a GeoServices REST attachment is added");
 
         try
         {
@@ -116,22 +142,43 @@ public sealed partial class HonuaMobileClient
     /// <param name="request">SDK attachment update request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Attachment edit result.</returns>
+    public Task<FeatureAttachmentResult> UpdateAttachmentAsync(
+        FeatureAttachmentUpdateRequest request,
+        CancellationToken ct = default)
+        => UpdateAttachmentAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Updates one FeatureServer attachment with a stable key. The key is sent on every transport.
+    /// </summary>
+    /// <param name="request">SDK attachment update request.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Attachment edit result.</returns>
     public async Task<FeatureAttachmentResult> UpdateAttachmentAsync(
         FeatureAttachmentUpdateRequest request,
+        string? idempotencyKey,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureUsableIdempotencyKey(idempotencyKey);
 
         if (CanUseGrpcForEdits)
         {
-            return await GetGrpcClient().UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
+            return idempotencyKey is null
+                ? await GetGrpcClient().UpdateAttachmentAsync(request, ct).ConfigureAwait(false)
+                : await UploadGrpcAttachmentAsync(
+                    CreateAttachmentParent(request.Source, request.ObjectId),
+                    (request.Name, request.ContentType, request.Keywords, request.Content),
+                    replaceAttachmentId: request.AttachmentId,
+                    idempotencyKey,
+                    ct).ConfigureAwait(false);
         }
 
         EnsureFeatureEditRestAllowed();
-
         try
         {
-            return await _featureServerClient.UpdateAttachmentAsync(request, ct).ConfigureAwait(false);
+            return await SendWithKeyAsync(
+                idempotencyKey, () => _featureServerClient.UpdateAttachmentAsync(request, ct)).ConfigureAwait(false);
         }
         catch (HonuaFeatureServerException ex)
         {
@@ -145,26 +192,106 @@ public sealed partial class HonuaMobileClient
     /// <param name="request">SDK attachment delete request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Attachment edit result.</returns>
+    public Task<FeatureAttachmentResult> DeleteAttachmentAsync(
+        FeatureAttachmentDeleteRequest request,
+        CancellationToken ct = default)
+        => DeleteAttachmentAsync(request, idempotencyKey: null, ct);
+
+    /// <summary>
+    /// Deletes one FeatureServer attachment with a stable key. The key is sent on every transport.
+    /// </summary>
+    /// <param name="request">SDK attachment delete request.</param>
+    /// <param name="idempotencyKey">Key of 1 to 200 ASCII characters without spaces, or <see langword="null"/> for none.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Attachment edit result.</returns>
     public async Task<FeatureAttachmentResult> DeleteAttachmentAsync(
         FeatureAttachmentDeleteRequest request,
+        string? idempotencyKey,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureUsableIdempotencyKey(idempotencyKey);
 
         if (CanUseGrpcForEdits)
         {
-            return await GetGrpcClient().DeleteAttachmentAsync(request, ct).ConfigureAwait(false);
+            return idempotencyKey is null
+                ? await GetGrpcClient().DeleteAttachmentAsync(request, ct).ConfigureAwait(false)
+                : await DeleteGrpcAttachmentAsync(request, idempotencyKey, ct).ConfigureAwait(false);
         }
 
         EnsureFeatureEditRestAllowed();
-
         try
         {
-            return await _featureServerClient.DeleteAttachmentAsync(request, ct).ConfigureAwait(false);
+            return await SendWithKeyAsync(
+                idempotencyKey, () => _featureServerClient.DeleteAttachmentAsync(request, ct)).ConfigureAwait(false);
         }
         catch (HonuaFeatureServerException ex)
         {
             throw ToMobileApiException("FeatureServer attachments", ex);
         }
     }
+
+    private async Task<FeatureAttachmentResult> UploadGrpcAttachmentAsync(
+        AttachmentParent parent,
+        (string Name, string ContentType, string? Keywords, Stream Content) file,
+        long? replaceAttachmentId,
+        string idempotencyKey,
+        CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        await file.Content.CopyToAsync(buffer, ct).ConfigureAwait(false);
+        var bytes = buffer.ToArray();
+        var response = await GetGrpcClient().UploadAttachmentAsync(
+            new UploadAttachmentRequest
+            {
+                Upload = new AttachmentUpload
+                {
+                    Parent = parent,
+                    Name = file.Name,
+                    ContentType = file.ContentType,
+                    Keywords = SplitKeywords(file.Keywords),
+                    SizeBytes = bytes.Length,
+                    Sha256 = SHA256.HashData(bytes),
+                    ReplaceAttachmentId = replaceAttachmentId,
+                    IdempotencyKey = idempotencyKey,
+                },
+                Content = bytes,
+            },
+            ct).ConfigureAwait(false);
+        return new FeatureAttachmentResult
+        {
+            AttachmentId = response.Attachment?.AttachmentId,
+            GlobalId = string.IsNullOrWhiteSpace(response.Attachment?.GlobalId) ? null : response.Attachment.GlobalId,
+            Succeeded = response.Attachment is not null,
+        };
+    }
+
+    private async Task<FeatureAttachmentResult> DeleteGrpcAttachmentAsync(
+        FeatureAttachmentDeleteRequest request, string idempotencyKey, CancellationToken ct)
+    {
+        var response = await GetGrpcClient().DeleteAttachmentAsync(
+            new DeleteAttachmentRequest
+            {
+                Parent = CreateAttachmentParent(request.Source, request.ObjectId),
+                AttachmentId = request.AttachmentId,
+                IdempotencyKey = idempotencyKey,
+            },
+            ct).ConfigureAwait(false);
+        return new FeatureAttachmentResult { AttachmentId = response.AttachmentId, Succeeded = true };
+    }
+
+    private static AttachmentParent CreateAttachmentParent(FeatureSource source, long objectId)
+    {
+        if (!HasFeatureServerSource(source))
+        {
+            throw new ArgumentException("Attachment edits require a service ID and a layer ID.", nameof(source));
+        }
+
+        return new AttachmentParent { ServiceId = source.ServiceId!, LayerId = source.LayerId!.Value, ObjectId = objectId };
+    }
+
+    private static string[]? SplitKeywords(string? keywords)
+        => string.IsNullOrWhiteSpace(keywords)
+            ? null
+            : keywords.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 }
