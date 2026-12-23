@@ -10,7 +10,6 @@ permissions:
 jobs:
   validate-pr:
     name: Validate Mobile SDK PR
-    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -64,11 +63,14 @@ jobs:
             }
 
             // Check 4: Breaking changes for SDK
+            // The body of a dependency update quotes the release notes of other projects.
+            const quotesReleaseNotes = /^(chore|build)\(deps(-dev)?\): /.test(title);
             const hasBreakingSection = body.includes('## Breaking Changes') || body.includes('BREAKING CHANGE');
             const likelyBreaking = title.toLowerCase().includes('breaking') ||
-                                  body.toLowerCase().includes('breaking change') ||
-                                  body.toLowerCase().includes('api change') ||
-                                  body.toLowerCase().includes('public api');
+                                  (!quotesReleaseNotes && (
+                                    body.toLowerCase().includes('breaking change') ||
+                                    body.toLowerCase().includes('api change') ||
+                                    body.toLowerCase().includes('public api')));
 
             if (likelyBreaking && !hasBreakingSection) {
               issues.push('❌ **Breaking change detection** - SDK breaking changes MUST include Breaking Changes section');

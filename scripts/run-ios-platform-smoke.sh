@@ -16,16 +16,13 @@ CONFIG_FILE="honua-mobile-platform-smoke-config.json"
 RESULT_FILE="honua-mobile-platform-smoke-result.json"
 STARTUP_FILE="honua-mobile-ios-scene-activated"
 
-has_live_smoke_config() {
-  [[ -n "${HONUA_MOBILE_SMOKE_BASE_URL:-}" ]] &&
-    [[ -n "${HONUA_MOBILE_SMOKE_SERVICE_ID:-}" ]] &&
-    [[ -n "${HONUA_MOBILE_SMOKE_LAYER_ID:-}" ]]
-}
-
-if [[ "${1:-}" != "--verify-startup" ]] && ! has_live_smoke_config; then
-  echo "::notice::Skipping iOS live Honua platform smoke because its endpoint variables are unset."
-  exit 0
-fi
+for name in BASE_URL GRPC_URL SERVICE_ID LAYER_ID FEATURE_COUNT; do
+  setting="HONUA_MOBILE_SMOKE_${name}"
+  if [[ -z "${!setting:-}" ]]; then
+    echo "::error::${setting} is not set. The iOS platform smoke needs a server; scripts/with-scenario-server.sh starts one."
+    exit 1
+  fi
+done
 
 resolve_simulator_udid() {
   if [[ -n "${IOS_SIMULATOR_UDID:-}" ]]; then
@@ -101,31 +98,28 @@ data_container="$(xcrun simctl get_app_container "${simulator_udid}" "${BUNDLE_I
 documents_dir="${data_container}/Documents"
 mkdir -p "${documents_dir}"
 
-if ! has_live_smoke_config; then
-  rm -f "${documents_dir}/${STARTUP_FILE}"
-  SIMCTL_CHILD_HONUA_MOBILE_IOS_SCENE_STARTUP_ONLY=1 \
-    bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}"
-  deadline=$((SECONDS + 45))
-  while (( SECONDS < deadline )); do
-    if [[ -s "${documents_dir}/${STARTUP_FILE}" ]]; then
-      echo "The iOS simulator activated the MAUI window through the UIKit scene lifecycle."
-      echo "::notice::Skipping the optional iOS live Honua query because its endpoint variables are unset."
-      exit 0
-    fi
-    sleep 1
-  done
-
-  echo "::error::iOS platform smoke did not activate its MAUI window before timeout."
-  xcrun simctl spawn "${simulator_udid}" log show --last 2m --style compact --predicate 'eventMessage CONTAINS "Honua"' || true
-  exit 1
-fi
+rm -f "${documents_dir}/${STARTUP_FILE}"
+SIMCTL_CHILD_HONUA_MOBILE_IOS_SCENE_STARTUP_ONLY=1 \
+  bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}"
+deadline=$((SECONDS + 45))
+until [[ -s "${documents_dir}/${STARTUP_FILE}" ]]; do
+  if (( SECONDS >= deadline )); then
+    echo "::error::iOS platform smoke did not activate its MAUI window before timeout."
+    xcrun simctl spawn "${simulator_udid}" log show --last 2m --style compact --predicate 'eventMessage CONTAINS "Honua"' || true
+    exit 1
+  fi
+  sleep 1
+done
+echo "The iOS simulator activated the MAUI window through the UIKit scene lifecycle."
 
 config_json="$(python3 - <<'PY'
 import json
 import os
 
 payload = {
+    "mode": "query-and-download",
     "baseUrl": os.environ["HONUA_MOBILE_SMOKE_BASE_URL"],
+    "grpcUrl": os.environ["HONUA_MOBILE_SMOKE_GRPC_URL"],
     "serviceId": os.environ["HONUA_MOBILE_SMOKE_SERVICE_ID"],
     "layerId": int(os.environ["HONUA_MOBILE_SMOKE_LAYER_ID"]),
 }
@@ -142,7 +136,7 @@ rm -f "${documents_dir}/${RESULT_FILE}"
 bash "${ROOT_DIR}/scripts/launch-ios-simulator-app.sh" "${simulator_udid}" "${BUNDLE_ID}" >/dev/null
 
 result_json=""
-deadline=$((SECONDS + 45))
+deadline=$((SECONDS + 120))
 while (( SECONDS < deadline )); do
   if [[ -f "${documents_dir}/${RESULT_FILE}" ]]; then
     result_json="$(cat "${documents_dir}/${RESULT_FILE}")"
@@ -158,11 +152,16 @@ if [[ -z "${result_json}" ]]; then
   exit 1
 fi
 
-printf '%s\n' "${result_json}" | python3 -m json.tool
-if ! printf '%s' "${result_json}" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("success") is True else 1)'; then
-  echo "::error::iOS platform smoke failed."
-  exit 1
-fi
+printf '%s' "${result_json}" | python3 -c '
+import json
+import os
+import sys
 
-elapsed_ms="$(printf '%s' "${result_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("elapsedMilliseconds"))')"
-echo "iOS platform smoke completed in ${elapsed_ms} ms."
+result = json.load(sys.stdin)
+expected = int(os.environ["HONUA_MOBILE_SMOKE_FEATURE_COUNT"])
+downloaded = {feature["objectId"] for feature in result.pop("features", None) or []}
+print(json.dumps(result, indent=2))
+print("Server:", expected, "features. App:", result.get("queriedFeatureCount"), "queried and", len(downloaded), "downloaded over gRPC.")
+if result["success"] is not True or result.get("queriedFeatureCount") != expected or len(downloaded) != expected:
+    sys.exit("::error::iOS platform smoke failed.")
+'

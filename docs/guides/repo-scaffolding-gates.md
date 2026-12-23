@@ -19,7 +19,10 @@ These tests verify:
 - `publish-dotnet-mobile.yml` publishes only from signed
   `mobile-dotnet-v*` release tags and keeps manual runs dry-run only.
 - Android API 33 emulator smoke, Android trim smoke, iOS 17+ simulator smoke,
-  iOS trim smoke, and iOS AOT smoke remain wired in CI.
+  iOS trim smoke, and iOS AOT smoke remain wired in CI, and `CI Gate` needs
+  every platform job.
+- No pull request job depends on who opened the pull request.
+- No test returns before it asserts.
 - `Honua.Mobile.Sdk`, `Honua.Mobile.Offline`, and `Honua.Mobile.Maui` keep
   Apache-2.0 NuGet metadata and package README inclusion.
 - Dependabot covers NuGet, npm, and GitHub Actions, while CI uploads Trivy
@@ -51,8 +54,11 @@ admin token is ready.
 ## Platform CI Smoke Commands
 
 The full Android emulator and iOS simulator/AOT checks require hosted runners
-with Android SDK, Xcode, and MAUI workloads. Use the repo-native CI workflow for
-the complete gate:
+with Android SDK, Xcode, and MAUI workloads. A pull request that changes
+`src` runs the emulator, simulator and Windows checks. AOT builds and packing run
+every night and when a project file, a package version or a packing script
+changes, which includes the change that sets a release version. A manual run of
+the CI workflow runs everything:
 
 ```bash
 gh workflow run ci.yml
@@ -72,8 +78,8 @@ dotnet publish apps/Honua.Mobile.App/Honua.Mobile.App.csproj --configuration Rel
 dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj --configuration Release
 ```
 
-Optional live Honua smoke queries must use the existing live-image or configured
-server harness. Set these variables only for live server coverage:
+The Android job also queries its Honua Server from the host. Set these variables
+to run the same query against another server; without them the test is skipped:
 
 ```bash
 HONUA_MOBILE_SMOKE_BASE_URL=https://<honua-server>

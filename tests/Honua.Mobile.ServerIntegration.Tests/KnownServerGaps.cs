@@ -18,7 +18,8 @@ namespace Honua.Mobile.ServerIntegration.Tests;
 /// <para>
 /// A drift that matches a registered gap is reported via
 /// <c>Skip.If(...)</c> (an xfail) carrying the issue URL and the attributed
-/// contract drift. Any <b>new / untracked</b> drift is <b>not</b> matched here and
+/// contract drift. CI accepts that skip only while <c>tests/allowed-skips.json</c>
+/// lists the test with an expiry date. Any <b>new / untracked</b> drift is <b>not</b> matched here and
 /// therefore fails the suite — that is the regression-detection guarantee.
 /// </para>
 /// <para>

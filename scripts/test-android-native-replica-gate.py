@@ -16,6 +16,7 @@ import unittest
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from platform_smoke_app import AdbClient
 from native_replica_h2_fault_proxy import (
     H2_CLIENT_PREFACE,
     H2_FLAG_END_STREAM,
@@ -25,18 +26,16 @@ from native_replica_h2_fault_proxy import (
 )
 
 
-def _load_gate_module():
-    spec = importlib.util.spec_from_file_location(
-        "run_android_native_replica_gate",
-        SCRIPT_DIR / "run-android-native-replica-gate.py",
-    )
+def _load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPT_DIR / f"{name}.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-gate = _load_gate_module()
+gate = _load_script("run-android-native-replica-gate")
+smoke = _load_script("run-android-platform-smoke")
 
 
 def _h2_frame(frame_type: int, flags: int, stream_id: int, payload: bytes = b"") -> bytes:
@@ -178,15 +177,60 @@ class Http2FaultProxyTests(unittest.TestCase):
             upstream.close()
 
 
+def request_log(*paths: str, header_names: tuple[str, ...] | list[str] = ("te",), status: int = 200) -> list[dict]:
+    return [
+        entry
+        for sequence, path in enumerate(paths)
+        for entry in (
+            {"event": "request", "sequence": sequence, "path": path, "headerNames": header_names},
+            {"event": "response", "sequence": sequence, "path": path, "status": status},
+        )
+    ]
+
+
+class PlatformSmokeTests(unittest.TestCase):
+    ROW_COUNT = 2500
+
+    def setUp(self) -> None:
+        self.rows = {
+            object_id: {"objectId": object_id, "globalId": f"g-{object_id}", "name": f"n-{object_id}",
+                        "status": "seeded", "amount": 7, "hasGeometry": True}
+            for object_id in range(self.ROW_COUNT)
+        }
+        self.result = {"success": True, "syncFailed": 0, "checkpoint": "cp", "pageToken": None, "stagingRowCount": 0,
+                       "queriedFeatureCount": self.ROW_COUNT, "features": list(self.rows.values())}
+        self.log = request_log(smoke.QUERY_PATHS[1], *[smoke.REPLICA_PAGE_PATH] * 5)
+
+    def test_accepts_an_app_that_holds_every_row_of_the_server(self) -> None:
+        smoke.verify_app_result(self.result, self.rows, self.log)
+
+    def test_refuses_an_app_that_stopped_after_the_first_page(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "queried 1000"):
+            smoke.verify_app_result({**self.result, "queriedFeatureCount": 1000}, self.rows, self.log)
+        with self.assertRaisesRegex(AssertionError, "holds 1000 objectIds"):
+            smoke.verify_app_result({**self.result, "features": self.result["features"][:1000]}, self.rows, self.log)
+
+    def test_refuses_a_layer_or_a_download_of_one_page(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "fit in one page"):
+            smoke.verify_app_result(self.result, dict(list(self.rows.items())[:500]), self.log)
+        with self.assertRaisesRegex(AssertionError, r"in 1 page\(s\)"):
+            smoke.verify_app_result(self.result, self.rows, request_log(smoke.QUERY_PATHS[1], smoke.REPLICA_PAGE_PATH))
+
+    def test_fails_without_a_server(self) -> None:
+        for path in (None, "", "/missing/environment.json"):
+            with self.subTest(path=path), self.assertRaisesRegex(SystemExit, "needs a running Honua Server"):
+                smoke.load_environment(path)
+
+
 class GateVerificationTests(unittest.TestCase):
     def test_compare_replica_to_oracle_checks_rows_attributes_and_checkpoint(self) -> None:
         oracle = {
             6891001: {
                 "objectId": 6891001,
                 "globalId": "g-1",
-                "siteName": "Site 1",
+                "name": "Site 1",
                 "status": "open",
-                "priority": "normal",
+                "amount": 7,
                 "hasGeometry": True,
             }
         }
@@ -200,9 +244,9 @@ class GateVerificationTests(unittest.TestCase):
                 {
                     "objectId": 6891001,
                     "globalId": "g-1",
-                    "siteName": "Site 1",
+                    "name": "Site 1",
                     "status": "open",
-                    "priority": "normal",
+                    "amount": 7,
                     "hasGeometry": True,
                 }
             ],
@@ -212,7 +256,7 @@ class GateVerificationTests(unittest.TestCase):
         self.assertEqual(summary["objectIds"], [6891001])
 
         bad_attr = json.loads(json.dumps(good_android))
-        bad_attr["features"][0]["siteName"] = "Wrong"
+        bad_attr["features"][0]["name"] = "Wrong"
         with self.assertRaises(AssertionError):
             gate.compare_replica_to_oracle(bad_attr, oracle, phase_name="phase2_resume")
 
@@ -244,79 +288,37 @@ class GateVerificationTests(unittest.TestCase):
             self.assertEqual(state["stagedObjectIds"], [6891001, 6891002])
             self.assertEqual(state["cachedFeatureCount"], 0)
 
-    def test_verify_transport_log_enforces_http2_grpc_and_no_android_rest(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "server.log"
-            p1 = '[12:00:01 INF] HTTP POST /geospatial.v1.FeatureService/DownloadReplicaPage responded 200 in 11.2 ms {"UserAgent":"grpc-dotnet/2.71","RequestHost":"127.0.0.1:5190","Protocol":"HTTP/2"}\n'
-            p2 = '[12:00:05 INF] HTTP POST /geospatial.v1.FeatureService/DownloadReplicaPage responded 200 in 9.1 ms {"UserAgent":"grpc-dotnet/2.71","RequestHost":"127.0.0.1:5190","Protocol":"HTTP/2"}\n'
-            p3 = (
-                '[12:00:07 INF] HTTP POST /rest/services/mobile_offline_demo/FeatureServer/68910/applyEdits responded 200 in 8.0 ms {"UserAgent":"honua-android-replica-gate-oracle/1.0","RequestHost":"127.0.0.1:5189","Protocol":"HTTP/1.1"}\n'
-                '[12:00:09 INF] HTTP POST /geospatial.v1.FeatureService/DownloadReplicaPage responded 200 in 7.4 ms {"UserAgent":"grpc-dotnet/2.71","RequestHost":"127.0.0.1:5190","Protocol":"HTTP/2"}\n'
-            )
-            p4 = '[12:00:12 INF] HTTP POST /geospatial.v1.FeatureService/DownloadReplicaPage responded 200 in 6.5 ms {"UserAgent":"grpc-dotnet/2.71","RequestHost":"127.0.0.1:5190","Protocol":"HTTP/2"}\n'
+    def test_verify_transport_counts_the_pages_of_each_phase(self) -> None:
+        logs = {
+            "phase1_interrupt": request_log(gate.REPLICA_PAGE_PATH),
+            "phase2_resume": request_log(gate.REPLICA_PAGE_PATH),
+            "phase3_delta_upsert": request_log(gate.REPLICA_PAGE_PATH),
+            "phase4_delta_tombstone": request_log(gate.REPLICA_PAGE_PATH),
+        }
+        proof = gate.verify_transport(logs, expected_resume_pages=1)
+        self.assertEqual(dict.fromkeys(logs, 1), proof["replicaPageCalls"])
 
-            content = p1 + p2 + p3 + p4
-            log.write_text(content, encoding="utf-8")
-            o1 = len(p1.encode())
-            o2 = o1 + len(p2.encode())
-            o3 = o2 + len(p3.encode())
-            o4 = o3 + len(p4.encode())
-            offsets = {
-                "phase1_interrupt": (0, o1),
-                "phase2_resume": (o1, o2),
-                "phase3_delta_upsert": (o2, o3),
-                "phase4_delta_tombstone": (o3, o4),
-            }
-            proof = gate.verify_transport_log(log, offsets, expected_resume_pages=1)
-            self.assertEqual(proof["totalDownloadReplicaPageCalls"], 4)
-            self.assertEqual(proof["expectedResumePages"], 1)
-            self.assertTrue(proof["allHttp2And200"])
+        restarted = {**logs, "phase2_resume": request_log(gate.REPLICA_PAGE_PATH, gate.REPLICA_PAGE_PATH)}
+        with self.assertRaisesRegex(AssertionError, "on resume"):
+            gate.verify_transport(restarted, expected_resume_pages=1)
 
-            # A full baseline restart (2 calls in phase2_resume instead of 1) must fail
-            restarted_p2 = p2 + p2
-            log.write_text(p1 + restarted_p2 + p3 + p4, encoding="utf-8")
-            r2 = o1 + len(restarted_p2.encode())
-            r3 = r2 + len(p3.encode())
-            r4 = r3 + len(p4.encode())
-            with self.assertRaises(AssertionError):
-                gate.verify_transport_log(
-                    log,
-                    {
-                        "phase1_interrupt": (0, o1),
-                        "phase2_resume": (o1, r2),
-                        "phase3_delta_upsert": (r2, r3),
-                        "phase4_delta_tombstone": (r3, r4),
-                    },
-                    expected_resume_pages=1,
-                )
-
-            # Inject unexpected Android REST fallback -> must fail
-            bad_p2 = p2 + '[12:00:06 INF] HTTP GET /rest/services/mobile_offline_demo/FeatureServer/68910/query responded 200 in 5.0 ms {"UserAgent":"honua-mobile-sdk/0.1.0","RequestHost":"127.0.0.1:5189","Protocol":"HTTP/1.1"}\n'
-            log.write_text(p1 + bad_p2 + p3 + p4, encoding="utf-8")
-            b2 = o1 + len(bad_p2.encode())
-            b3 = b2 + len(p3.encode())
-            b4 = b3 + len(p4.encode())
-            with self.assertRaises(AssertionError):
-                gate.verify_transport_log(log, {
-                    "phase1_interrupt": (0, o1),
-                    "phase2_resume": (o1, b2),
-                    "phase3_delta_upsert": (b2, b3),
-                    "phase4_delta_tombstone": (b3, b4),
-                })
-
-    def test_redact_server_log_removes_secrets(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "server.log"
-            dst = Path(tmp) / "redacted.log"
-            src.write_text("Password=top+secret/val ok\n", encoding="utf-8")
-            gate.redact_server_log(src, dst, ["top+secret/val"])
-            self.assertNotIn("top+secret/val", dst.read_text(encoding="utf-8"))
-            self.assertIn("[REDACTED]", dst.read_text(encoding="utf-8"))
+    def test_count_native_grpc_calls_refuses_every_other_transport_and_every_failure(self) -> None:
+        path = gate.REPLICA_PAGE_PATH
+        self.assertEqual(2, gate.count_native_grpc_calls(request_log(path, path), (path,)))
+        for rest_path in ("/rest/services/s/FeatureServer/1/query", "/ogc/features/collections/1/items"):
+            with self.subTest(path=rest_path), self.assertRaisesRegex(AssertionError, "REST"):
+                gate.count_native_grpc_calls(request_log(path, rest_path), (path,))
+        with self.assertRaisesRegex(AssertionError, "native gRPC"):
+            gate.count_native_grpc_calls(request_log(path, header_names=["content-type"]), (path,))
+        with self.assertRaisesRegex(AssertionError, "no HTTP 200 answer"):
+            gate.count_native_grpc_calls(request_log(path, status=502), (path,))
+        with self.assertRaisesRegex(AssertionError, "no HTTP 200 answer"):
+            gate.count_native_grpc_calls(request_log(path)[:1], (path,))
 
     def test_push_config_quotes_remote_sh_command(self) -> None:
         recorded: list[tuple[str, ...]] = []
 
-        class RecordingAdb(gate.AdbClient):
+        class RecordingAdb(AdbClient):
             def run(self, *args: str, check_rc: bool = True, capture: bool = True):
                 recorded.append(args)
                 return None  # type: ignore[return-value]
