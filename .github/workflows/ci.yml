@@ -344,11 +344,11 @@ jobs:
       - name: Run Map Host Tests
         run: npm test --prefix src/Honua.Mobile.MapHost
 
-      - name: Exercise the offline map host in Chromium
+      - name: Exercise the map host in Chromium and WebKit
         working-directory: src/Honua.Mobile.MapHost
         run: |
           npm run build
-          node ./node_modules/@playwright/test/cli.js install --with-deps chromium
+          node ./node_modules/@playwright/test/cli.js install --with-deps chromium webkit
           npm run test:browser
 
       - name: Upload Test Results

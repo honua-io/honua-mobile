@@ -77,8 +77,6 @@ class MapPage {
     isInteractive: true, minZoom: 0, maxZoom: 22, styleJson: JSON.stringify(style),
   });
 
-  forgetEvents = () => this.page.evaluate(() => { window.bridgeEvents.length = 0; });
-
   eventTypes = () => this.page.evaluate(() => window.bridgeEvents.map(event => event.type));
 }
 
