@@ -153,6 +153,19 @@ public sealed class RepoScaffoldingGateTests
         Assert.Contains("HONUA_MOBILE_SMOKE_LAYER_ID", workflow);
     }
 
+    [Theory]
+    [InlineData("ci.yml")]
+    [InlineData("pr-validation.yml")]
+    public void PullRequestJobs_NeverDependOnWhoOpenedThePullRequest(string name)
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", name));
+
+        Assert.DoesNotContain("user.login", workflow);
+        Assert.DoesNotContain("github.actor ==", workflow);
+        Assert.DoesNotContain("github.actor !=", workflow);
+        Assert.DoesNotContain("dependabot", workflow, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void SecurityAndDependencyAutomation_CoverDependabotAndTrivy()
     {

@@ -12,6 +12,9 @@ updates:
       - github-honua
     schedule:
       interval: "weekly"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       dotnet-mobile:
         patterns:
@@ -21,6 +24,9 @@ updates:
     directory: "/src/Honua.Mobile.MapHost"
     schedule:
       interval: "weekly"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     ignore:
       # The bridge contract test reads sources through the TypeScript JS compiler API,
       # which TypeScript 7 (native port) drops.
@@ -35,3 +41,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
