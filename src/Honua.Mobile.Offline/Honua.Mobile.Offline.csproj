@@ -4,6 +4,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <!-- Applications download this assembly: leave out the nullability metadata of members that they cannot use. -->
+    <Features>$(Features);nullablePublicOnly</Features>
   </PropertyGroup>
 
   <ItemGroup>

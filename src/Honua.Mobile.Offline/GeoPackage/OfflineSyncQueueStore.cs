@@ -15,7 +15,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 public sealed class OfflineSyncQueueStore : IDisposable, IAsyncDisposable
 {
     private const long UnassignedObjectId = 0;
-    internal const string SchemaSql = @"
+    internal static readonly string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_queue (
     operation_id TEXT PRIMARY KEY,
     layer_key TEXT NOT NULL,
