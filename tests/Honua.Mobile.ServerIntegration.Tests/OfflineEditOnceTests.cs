@@ -261,6 +261,24 @@ public sealed class OfflineEditOnceTests
     }
 
     [Fact]
+    public async Task OgcDelete_WithALostAnswer_EndsAsAppliedAfterAManualRetry()
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        server.Seed(1, "first");
+        await server.StartAsync();
+        await device.QueueAsync(device.CreateEntry("delete", OfflineEditOperationKind.Delete) with { DeleteObjectIds = [1] });
+        await device.RunScheduledCycleAsync(CycleInterval);
+        server.ReplyTo = _ => EditReply.Accept;
+        Assert.True(await device.Store.RetryEditAsync("delete"));
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(1, result.Succeeded);
+    }
+
+    [Fact]
     public async Task OgcDelete_OfAFeatureThatSomeoneElseDeleted_IsReported()
     {
         await using var server = new EditScenarioServer();

@@ -182,16 +182,17 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
                 WHERE operation_id = $operation_id;
                 """;
             update.Parameters.AddWithValue("$operation_id", operationId);
-            AddFeatureParameters(update, payloadJson, isAdd ? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null);
+            AddFeatureParameters(update, payloadJson, isAdd, cachedObjectId: null);
             await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    /// <summary>An added feature is also known by the object ID of its cached row, which its payload may not have.</summary>
-    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, long? addedObjectId)
+    /// <summary>A feature is also known by the object ID of its cached row, which the payload may not have.</summary>
+    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, bool isAdd, long? cachedObjectId)
     {
         IEnumerable<string> featureKeys = OfflineEditFeatureKeys.Read(payloadJson);
-        if (addedObjectId is { } objectId)
+        var addedObjectId = isAdd ? cachedObjectId ?? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null;
+        if ((addedObjectId ?? cachedObjectId) is { } objectId)
         {
             featureKeys = featureKeys.Append(objectId.ToString(CultureInfo.InvariantCulture)).Distinct(StringComparer.OrdinalIgnoreCase);
         }
@@ -269,14 +270,8 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
-        AddFeatureParameters(
-            command,
-            operation.PayloadJson,
-            operation.OperationType == OfflineOperationType.Add
-                ? cachedObjectId is { } objectId and not UnassignedObjectId
-                    ? objectId
-                    : OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
-                : null);
+        var rowId = cachedObjectId == UnassignedObjectId ? null : cachedObjectId;
+        AddFeatureParameters(command, operation.PayloadJson, operation.OperationType == OfflineOperationType.Add, rowId);
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
         {
@@ -400,7 +395,8 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
                 """;
             update.Parameters.AddWithValue("$operation_id", laterOperationId);
             update.Parameters.AddWithValue("$payload_json", assignedPayload);
-            update.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(assignedPayload)));
+            update.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(
+                OfflineEditFeatureKeys.Read(assignedPayload).Append(serverFeatureIds[0]).Distinct(StringComparer.OrdinalIgnoreCase)));
             await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
@@ -493,7 +489,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
 
     /// <summary>
     /// Queues one edit for a manual retry: clears its claim, error, scheduled wait, attempt count and the record of an
-    /// unconfirmed send.
+    /// unconfirmed send. A delete keeps that record, so that a missing feature still counts as its result.
     /// </summary>
     /// <returns><see langword="false"/> when the edit is not in the queue or is being sent right now.</returns>
     public async Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default)
@@ -505,7 +501,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             retry_count = 0,
             next_attempt_at_utc = NULL,
             claimed_at_utc = NULL,
-            unconfirmed_send_at_utc = NULL,
+            unconfirmed_send_at_utc = CASE WHEN operation_type = 'delete' THEN unconfirmed_send_at_utc END,
             last_error = NULL,
             last_error_code = NULL,
             refused_at_utc = NULL
@@ -829,12 +825,20 @@ WHERE operation_id IN ({idParameters});
             .ToArray();
     }
 
+    internal static async Task<string?> ReadLayerKeyAsync(SqliteConnection connection, string operationId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT layer_key FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
     internal static async Task<IReadOnlyList<EditedFeature>> ReadEditedFeaturesAsync(
         SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT operation_type = 'delete',
+            SELECT operation_type,
                    added_object_id,
                    feature_keys_json,
                    CASE WHEN json_valid(feature_keys_json) THEN IIF(json_type(feature_keys_json) = 'array', NULL, payload_json) ELSE payload_json END
@@ -846,22 +850,27 @@ WHERE operation_id IN ({idParameters});
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            edits.Add(ReadEditedFeature(reader, isDelete: reader.GetBoolean(0)));
+            edits.Add(ReadEditedFeature(reader, ReadOperationType(reader, ordinal: 0)));
         }
 
         return edits;
     }
 
     /// <summary>Reads the added object ID in column 1, the stored keys in column 2 and the payload in column 3.</summary>
-    internal static EditedFeature ReadEditedFeature(SqliteDataReader reader, bool isDelete)
+    internal static EditedFeature ReadEditedFeature(SqliteDataReader reader, OfflineOperationType? operationType)
     {
         var keys = ReadFeatureKeys(reader);
         long? addedObjectId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
         return new EditedFeature(
             addedObjectId is { } objectId ? [.. keys, objectId.ToString(CultureInfo.InvariantCulture)] : keys,
-            isDelete,
+            IsAdd: operationType == OfflineOperationType.Add,
+            IsDelete: operationType == OfflineOperationType.Delete,
             addedObjectId);
     }
+
+    /// <summary>Reads the kind of an edit, or null when it is damaged.</summary>
+    internal static OfflineOperationType? ReadOperationType(SqliteDataReader reader, int ordinal)
+        => Enum.TryParse<OfflineOperationType>(reader.GetString(ordinal), ignoreCase: true, out var operationType) ? operationType : null;
 
     /// <summary>Reads the stored keys in column 2, or the payload in column 3 when those are missing or damaged.</summary>
     private static IReadOnlyCollection<string> ReadFeatureKeys(SqliteDataReader reader)

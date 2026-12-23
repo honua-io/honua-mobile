@@ -26,7 +26,12 @@ public sealed partial class NativeReplicaFeatureStore
         try
         {
             await RunInWriteTransactionAsync(
-                connection => SaveServerFeaturesAsync(connection, layerKey, downloadId, features, ct), ct).ConfigureAwait(false);
+                async connection =>
+                {
+                    var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+                    var unnamed = await ReadRowsOfUnnamedChangesAsync(connection, layerKey, edits, ct).ConfigureAwait(false);
+                    await SaveServerFeaturesAsync(connection, layerKey, downloadId, features, edits, unnamed, ct).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
         }
         catch (SqliteException ex)
         {
@@ -79,6 +84,16 @@ public sealed partial class NativeReplicaFeatureStore
             : kept.Concat(await ReadObjectIdsAsync(connection, layerKey, "download_id IS NULL", ct).ConfigureAwait(false)).ToHashSet();
     }
 
+    /// <summary>
+    /// Lists the rows that the app wrote itself while a queued change does not name its feature, because each of them can
+    /// be the one that shows the change. A feature that is added has no row of the server to protect it from.
+    /// </summary>
+    private static async Task<IReadOnlySet<long>> ReadRowsOfUnnamedChangesAsync(
+        SqliteConnection connection, string layerKey, QueuedFeatureEdits edits, CancellationToken ct)
+        => edits.NameEveryChangedFeature
+            ? new HashSet<long>()
+            : (await ReadObjectIdsAsync(connection, layerKey, "download_id IS NULL", ct).ConfigureAwait(false)).ToHashSet();
+
     private static async Task<IReadOnlyList<long>> ReadObjectIdsAsync(
         SqliteConnection connection, string layerKey, string condition, CancellationToken ct, params (string Name, object Value)[] parameters)
     {
@@ -104,10 +119,10 @@ public sealed partial class NativeReplicaFeatureStore
     private static Task MarkServerFeaturesMissingAsync(
         SqliteConnection connection, string layerKey, string downloadId, IEnumerable<long> keptObjectIds, CancellationToken ct)
         => ExecuteReplicaCommandAsync(connection, """
-            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted)
-            SELECT $layer, value, NULL, $download_id, TRUE FROM json_each($kept_object_ids)
+            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted, has_changed)
+            SELECT $layer, value, NULL, $download_id, TRUE, TRUE FROM json_each($kept_object_ids)
             WHERE value NOT IN (SELECT object_id FROM honua_features WHERE layer_key = $layer AND download_id = $download_id);
-            UPDATE honua_server_features SET is_deleted = TRUE, download_id = $download_id
+            UPDATE honua_server_features SET is_deleted = TRUE, has_changed = TRUE, download_id = $download_id
             WHERE layer_key = $layer AND download_id IS NOT $download_id;
             """, ct, ("$layer", layerKey), ("$download_id", downloadId), ("$kept_object_ids", ToJsonArray(keptObjectIds)));
 
@@ -129,22 +144,32 @@ public sealed partial class NativeReplicaFeatureStore
     }
 
     private async Task SaveServerFeaturesAsync(
-        SqliteConnection connection, string layerKey, string downloadId, IReadOnlyList<CachedFeature> features, CancellationToken ct)
+        SqliteConnection connection,
+        string layerKey,
+        string downloadId,
+        IReadOnlyList<CachedFeature> features,
+        QueuedFeatureEdits edits,
+        IReadOnlySet<long> rowsOfUnnamedChanges,
+        CancellationToken ct)
     {
-        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var withoutEdit = new List<long>(features.Count);
         var unprotected = new List<CachedFeature>(features.Count);
         foreach (var feature in features)
         {
             var objectId = feature.Parsed.ObjectId;
-            if (edits.IsEdited(objectId, feature.Json))
+            if (edits.IsEdited(objectId, feature.Json) || rowsOfUnnamedChanges.Contains(objectId))
             {
                 await KeepServerFeatureAsync(
-                    connection, layerKey, new ServerFeature(objectId, feature.Json, downloadId, IsDeleted: false), ct).ConfigureAwait(false);
+                    connection, layerKey, new ServerFeature(objectId, feature.Json, downloadId, IsDeleted: false, HasChanged: true), ct).ConfigureAwait(false);
                 if (edits.IsDeleted(objectId, feature.Json) ||
                     await ReadCachedFeatureJsonAsync(connection, layerKey, objectId, ct).ConfigureAwait(false) is not null)
                 {
                     continue;
                 }
+            }
+            else
+            {
+                withoutEdit.Add(objectId);
             }
 
             unprotected.Add(feature);
@@ -152,9 +177,8 @@ public sealed partial class NativeReplicaFeatureStore
 
         await ExecuteReplicaCommandAsync(connection, """
             DELETE FROM honua_server_features
-            WHERE layer_key = $layer AND is_deleted AND object_id IN (SELECT value FROM json_each($object_ids));
-            """, ct, ("$layer", layerKey), ("$object_ids", ToJsonArray(unprotected.Select(feature => feature.Parsed.ObjectId))))
-            .ConfigureAwait(false);
+            WHERE layer_key = $layer AND object_id IN (SELECT value FROM json_each($object_ids));
+            """, ct, ("$layer", layerKey), ("$object_ids", ToJsonArray(withoutEdit))).ConfigureAwait(false);
         await WriteFeaturesCoreAsync(connection, layerKey, unprotected, downloadId, ct).ConfigureAwait(false);
     }
 
@@ -172,12 +196,13 @@ public sealed partial class NativeReplicaFeatureStore
         foreach (var objectId in deletedObjectIds.Where(editedObjectIds.Contains))
         {
             await KeepServerFeatureAsync(
-                connection, layerKey, new ServerFeature(objectId, LastJson: null, downloadId, IsDeleted: true), ct).ConfigureAwait(false);
+                connection, layerKey, new ServerFeature(objectId, LastJson: null, downloadId, IsDeleted: true, HasChanged: true), ct).ConfigureAwait(false);
         }
 
         await RemoveFeaturesBatchAsync(
             connection, layerKey, deletedObjectIds.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray(), ct).ConfigureAwait(false);
-        await SaveServerFeaturesAsync(connection, layerKey, downloadId, upserts, ct).ConfigureAwait(false);
+        var unnamed = await ReadRowsOfUnnamedChangesAsync(connection, layerKey, edits, ct).ConfigureAwait(false);
+        await SaveServerFeaturesAsync(connection, layerKey, downloadId, upserts, edits, unnamed, ct).ConfigureAwait(false);
         await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
     }
 
@@ -190,11 +215,12 @@ public sealed partial class NativeReplicaFeatureStore
         var serverObjectIds = serverFeatures.Select(feature => feature.Parsed.ObjectId).ToHashSet();
         var editedObjectIds = await edits.ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
         var keptObjectIds = await ReadKeptObjectIdsAsync(connection, layerKey, edits, ct).ConfigureAwait(false);
+        var unnamed = await ReadRowsOfUnnamedChangesAsync(connection, layerKey, edits, ct).ConfigureAwait(false);
         var keptJsons = new List<string>();
         foreach (var objectId in keptObjectIds)
         {
             if (await ReadCachedFeatureJsonAsync(connection, layerKey, objectId, ct).ConfigureAwait(false) is { } json &&
-                (editedObjectIds.Contains(objectId) || !serverObjectIds.Contains(objectId)))
+                (editedObjectIds.Contains(objectId) || unnamed.Contains(objectId) || !serverObjectIds.Contains(objectId)))
             {
                 keptJsons.Add(json);
             }
@@ -211,7 +237,7 @@ public sealed partial class NativeReplicaFeatureStore
             """, ct, ("$layer", layerKey)).ConfigureAwait(false);
 
         // The first row decides the coordinate system of the layer, so the server's rows come first.
-        await SaveServerFeaturesAsync(connection, layerKey, downloadId, serverFeatures, ct).ConfigureAwait(false);
+        await SaveServerFeaturesAsync(connection, layerKey, downloadId, serverFeatures, edits, unnamed, ct).ConfigureAwait(false);
         await WriteFeaturesCoreAsync(connection, layerKey, ParseFeatures(keptJsons, activity: null), downloadId: null, ct).ConfigureAwait(false);
         await MarkServerFeaturesMissingAsync(
             connection, layerKey, downloadId, keptObjectIds.Where(objectId => !edits.IsAdded(objectId)), ct).ConfigureAwait(false);
@@ -293,9 +319,11 @@ public sealed partial class NativeReplicaFeatureStore
     private static Task KeepServerFeatureAsync(
         SqliteConnection connection, string layerKey, ServerFeature feature, CancellationToken ct)
         => ExecuteReplicaCommandAsync(connection, """
-            INSERT INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted)
-            VALUES ($layer, $object_id, $json, $download_id, $is_deleted)
+            INSERT INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted, has_changed)
+            VALUES ($layer, $object_id, $json, $download_id, $is_deleted, TRUE)
             ON CONFLICT (layer_key, object_id) DO UPDATE SET
+                has_changed = has_changed OR is_deleted <> excluded.is_deleted
+                    OR feature_json IS NOT COALESCE(excluded.feature_json, feature_json),
                 feature_json = COALESCE(excluded.feature_json, feature_json),
                 download_id = excluded.download_id,
                 is_deleted = excluded.is_deleted;
@@ -321,7 +349,7 @@ public sealed partial class NativeReplicaFeatureStore
     {
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT object_id, feature_json, download_id, is_deleted FROM honua_server_features
+            SELECT object_id, feature_json, download_id, is_deleted, has_changed FROM honua_server_features
             WHERE layer_key = $layer_key AND object_id = $object_id;
             """;
         command.Parameters.AddWithValue("$layer_key", layerKey);
@@ -331,14 +359,15 @@ public sealed partial class NativeReplicaFeatureStore
     }
 
     private static ServerFeature ReadServerFeature(SqliteDataReader reader)
-        => new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2), reader.GetBoolean(3));
+        => new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2), reader.GetBoolean(3), reader.GetBoolean(4));
 
     /// <summary>
-    /// Drops the server's version of every feature in a layer that no longer has a queued edit. An edit that named no
-    /// feature can have kept rows that the server deleted, so the replica download starts again when it has left.
+    /// Drops the server's version of every feature in a layer that no longer has a queued edit. When the cache does not
+    /// show a version that the server changed in the meantime, the replica download starts again, because a download of
+    /// the later changes alone would not bring it.
     /// </summary>
     private static async Task ForgetServerFeaturesWithoutEditsAsync(
-        SqliteConnection connection, string layerKey, EditedFeature finishedEdit, CancellationToken ct)
+        SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         var serverFeatures = await ReadServerFeaturesAsync(connection, layerKey, ct).ConfigureAwait(false);
         if (serverFeatures.Count == 0)
@@ -347,13 +376,13 @@ public sealed partial class NativeReplicaFeatureStore
         }
 
         var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
-        var keptDeletedRow = false;
-        foreach (var feature in serverFeatures.Where(feature => edits.NameEveryFeature || !feature.IsDeleted))
+        var missesServerChange = false;
+        foreach (var feature in serverFeatures.Where(feature => edits.NameEveryFeature || !feature.HasChanged))
         {
             var localJson = await ReadCachedFeatureJsonAsync(connection, layerKey, feature.ObjectId, ct).ConfigureAwait(false);
             if (!edits.IsEdited(feature.ObjectId, feature.LastJson ?? localJson ?? "{}"))
             {
-                keptDeletedRow |= feature.IsDeleted && localJson is not null;
+                missesServerChange |= feature.HasChanged && localJson is not null && localJson != feature.Json;
                 await ExecuteReplicaCommandAsync(
                     connection,
                     "DELETE FROM honua_server_features WHERE layer_key = $layer AND object_id = $object_id;",
@@ -363,7 +392,7 @@ public sealed partial class NativeReplicaFeatureStore
             }
         }
 
-        if (keptDeletedRow && finishedEdit.Keys.Count == 0)
+        if (missesServerChange)
         {
             await RestartReplicaDownloadAsync(connection, layerKey, ct).ConfigureAwait(false);
         }
@@ -373,7 +402,7 @@ public sealed partial class NativeReplicaFeatureStore
         SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT object_id, feature_json, download_id, is_deleted FROM honua_server_features WHERE layer_key = $layer_key;";
+        command.CommandText = "SELECT object_id, feature_json, download_id, is_deleted, has_changed FROM honua_server_features WHERE layer_key = $layer_key;";
         command.Parameters.AddWithValue("$layer_key", layerKey);
         var features = new List<ServerFeature>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -389,9 +418,10 @@ public sealed partial class NativeReplicaFeatureStore
 
     /// <summary>
     /// The server's version of an edited feature. A deleted feature keeps its last JSON, because an edit can name the
-    /// feature by an identifier that only that JSON has.
+    /// feature by an identifier that only that JSON has. A changed feature is one that a download brought in another
+    /// version than the edit started from.
     /// </summary>
-    private sealed record ServerFeature(long ObjectId, string? LastJson, string DownloadId, bool IsDeleted)
+    private sealed record ServerFeature(long ObjectId, string? LastJson, string DownloadId, bool IsDeleted, bool HasChanged)
     {
         public string? Json => IsDeleted ? null : LastJson;
     }

@@ -57,7 +57,7 @@ public sealed partial class NativeReplicaFeatureStore
                 .ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
             await OfflineSyncQueueStore.DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
             await ShowServerVersionsAsync(connection, layerKey, objectIds, row.Feature.AddedObjectId, ct).ConfigureAwait(false);
-            await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, row.Feature, ct).ConfigureAwait(false);
+            await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
             await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
             isDiscarded = true;
         }, ct).ConfigureAwait(false);
@@ -114,8 +114,8 @@ public sealed partial class NativeReplicaFeatureStore
     /// <summary>Keeps the downloaded row that the first local edit of a feature is about to replace.</summary>
     private static Task KeepDownloadedRowAsync(SqliteConnection connection, string layerKey, long objectId, CancellationToken ct)
         => ExecuteReplicaCommandAsync(connection, """
-            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted)
-            SELECT layer_key, object_id, feature_json, download_id, FALSE FROM honua_features
+            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted, has_changed)
+            SELECT layer_key, object_id, feature_json, download_id, FALSE, FALSE FROM honua_features
             WHERE layer_key = $layer AND object_id = $object_id AND download_id IS NOT NULL;
             """, ct, ("$layer", layerKey), ("$object_id", objectId));
 
@@ -180,9 +180,7 @@ public sealed partial class NativeReplicaFeatureStore
     /// <summary>Reads a row without failing on damaged values, so that the user can see and discard a damaged edit.</summary>
     private static QueueRow ReadQueueRow(SqliteDataReader reader)
     {
-        OfflineOperationType? operationType = Enum.TryParse<OfflineOperationType>(reader.GetString(6), ignoreCase: true, out var parsedType)
-            ? parsedType
-            : null;
+        var operationType = OfflineSyncQueueStore.ReadOperationType(reader, ordinal: 6);
         var edit = new QueuedOfflineEdit
         {
             OperationId = reader.GetString(0),
@@ -203,7 +201,7 @@ public sealed partial class NativeReplicaFeatureStore
             RefusedAtUtc = ReadTimestamp(reader, 12),
             NextAttemptAtUtc = ReadTimestamp(reader, 14),
         };
-        var feature = OfflineSyncQueueStore.ReadEditedFeature(reader, isDelete: operationType == OfflineOperationType.Delete);
+        var feature = OfflineSyncQueueStore.ReadEditedFeature(reader, operationType);
         return new QueueRow(edit, feature, IsBeingSent: !reader.IsDBNull(15) && reader.GetBoolean(15));
     }
 

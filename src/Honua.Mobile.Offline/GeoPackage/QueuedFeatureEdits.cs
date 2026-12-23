@@ -23,6 +23,9 @@ internal sealed class QueuedFeatureEdits
     /// <summary>False when an edit names no feature, so that it is not known which cached row shows it.</summary>
     public bool NameEveryFeature { get; private set; } = true;
 
+    /// <summary>False when an edit other than an add names no feature.</summary>
+    public bool NameEveryChangedFeature { get; private set; } = true;
+
     private IEnumerable<long> EditedObjectIds => _editedKeys.Select(ToObjectId).OfType<long>();
 
     private bool HasNamesThatAreNotObjectIds { get; set; }
@@ -83,6 +86,7 @@ internal sealed class QueuedFeatureEdits
     private void Add(EditedFeature edit)
     {
         NameEveryFeature &= edit.Keys.Count > 0;
+        NameEveryChangedFeature &= edit.Keys.Count > 0 || edit.IsAdd;
         if (edit.AddedObjectId is { } addedObjectId)
         {
             _addedObjectIds.Add(addedObjectId);
@@ -111,4 +115,4 @@ internal sealed class QueuedFeatureEdits
 }
 
 /// <summary>The identifiers of the features that one queued edit changes, and the local object ID of a feature that it adds.</summary>
-internal sealed record EditedFeature(IReadOnlyCollection<string> Keys, bool IsDelete, long? AddedObjectId);
+internal sealed record EditedFeature(IReadOnlyCollection<string> Keys, bool IsAdd, bool IsDelete, long? AddedObjectId);

@@ -566,7 +566,8 @@ feature therefore appears once after the next download, and all its edits reach 
 the feature from the cache again after a sync before you queue another edit of it.
 
 This works when the server returns a numeric ID. A layer with text IDs keeps the local
-cached feature, and the app removes it with `DeleteFeatureAsync`. An add that was written
+cached feature until the next finished download removes it. A native replica downloads only
+changes, so there the app removes it with `DeleteFeatureAsync`. An add that was written
 with `UpsertFeatureAndEnqueueAsync` is matched to its cached feature even when the upload
 payload has no ID.
 

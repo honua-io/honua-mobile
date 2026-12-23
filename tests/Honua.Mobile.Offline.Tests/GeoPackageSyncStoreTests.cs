@@ -206,9 +206,9 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await store.MarkSucceededAsync(operation.OperationId);
         await Run((checkpoint, token, _) =>
         {
-            Assert.Equal("new-checkpoint", checkpoint);
+            Assert.Null(checkpoint);
             Assert.Null(token);
-            return Task.FromResult(new NativeReplicaCachePage([], [1], null, "next-checkpoint"));
+            return Task.FromResult(new NativeReplicaCachePage([fresh], [], null, "next-checkpoint"));
         });
         Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
     }
@@ -240,6 +240,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         Assert.Equal([old], await store.GetFeaturesAsync(layer));
         Assert.Equal(operation.OperationId, Assert.Single(await store.ClaimEditsAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
+        await store.CommitNativeReplicaPageAsync(scope, layer, new NativeReplicaCursor(null, null), checkpoint, [old], [], default);
 
         await ExecuteNonQueryAsync("""
             CREATE TRIGGER reject_replica_checkpoint BEFORE UPDATE ON honua_sync_state
@@ -515,6 +516,72 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await store.CompleteDownloadAsync("assets", "download");
 
         Assert.False(Assert.Single(await store.ListEditsAsync()).IsDeletedOnServer);
+    }
+
+    [Theory]
+    [InlineData("""{"attributes":{"OBJECTID":7,"name":"theirs"}}""", true)]
+    [InlineData(null, true)]
+    [InlineData("""{"attributes":{"OBJECTID":7,"name":"first"}}""", false)]
+    public async Task NativeReplicaDownload_ShowsAServerChangeThatArrivedBeforeTheEditWasConfirmed(string? onServer, bool startsAgain)
+    {
+        const string first = """{"attributes":{"OBJECTID":7,"name":"first"}}""";
+        const string mine = """{"attributes":{"OBJECTID":7,"name":"mine"}}""";
+        var store = CreateStore();
+        IReadOnlyList<string> serverFeatures = onServer is null ? [] : [onServer];
+        Task Run(Func<string?, NativeReplicaCachePage> read) => NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets", (checkpoint, _, _) => Task.FromResult(read(checkpoint)), default);
+        await Run(_ => new NativeReplicaCachePage([first], [], null, "before"));
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"7"}"""), mine);
+        await Run(_ => new NativeReplicaCachePage(serverFeatures, onServer is null ? [7] : [], null, "after"));
+        Assert.Equal([mine], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("edit", ["7"]);
+        Assert.Equal([mine], await store.GetFeaturesAsync("assets"));
+        await Run(checkpoint =>
+        {
+            Assert.Equal(startsAgain ? null : "after", checkpoint);
+            return new NativeReplicaCachePage(startsAgain ? serverFeatures : [], [], null, "last");
+        });
+
+        Assert.Equal(startsAgain ? serverFeatures : [mine], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Download_KeepsTheRowOfAnEditWhosePayloadHasNoKnownIdentifier(bool isAtomic, bool isReplica)
+    {
+        const string mine = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        const string theirs = """{"attributes":{"OBJECTID":42,"name":"theirs"}}""";
+        const string other = """{"attributes":{"OBJECTID":43,"name":"theirs"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        var edit = CreateUpdate("edit", """{"attributes":{"asset_key":42}}""");
+        if (isAtomic)
+        {
+            await store.UpsertFeatureAndEnqueueAsync(edit, mine);
+        }
+        else
+        {
+            await store.UpsertFeatureAsync("assets", mine);
+            await store.EnqueueAsync(edit);
+        }
+
+        Task DownloadAsync() => isReplica
+            ? NativeReplicaDownload.RunAsync(
+                CreateStore(), "account", "demo", 1, "assets",
+                (_, _, _) => Task.FromResult(new NativeReplicaCachePage([theirs, other], [], null, "checkpoint")), default)
+            : store.SaveDownloadedFeaturesAsync("assets", Guid.NewGuid().ToString("N"), [theirs, other]);
+        await DownloadAsync();
+
+        Assert.Equal([mine, other], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("edit", ["42"]);
+        await DownloadAsync();
+
+        Assert.Equal([theirs, other], await store.GetFeaturesAsync("assets"));
     }
 
     private static OfflineEditOperation CreateUpdate(string operationId, string payloadJson)

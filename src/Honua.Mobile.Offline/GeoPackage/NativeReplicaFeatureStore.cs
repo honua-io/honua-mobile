@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS honua_server_features (
     feature_json TEXT,
     download_id TEXT NOT NULL,
     is_deleted INTEGER NOT NULL,
+    has_changed INTEGER NOT NULL,
     PRIMARY KEY (layer_key, object_id)
 );
 
@@ -271,7 +272,7 @@ LIMIT 1;
     {
         await RunInWriteTransactionAsync(async connection =>
         {
-            var rows = await ReadQueueRowsAsync(connection, operationId, ct).ConfigureAwait(false);
+            var layerKey = await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false);
             var assigned = await OfflineSyncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
             if (assigned is not null)
             {
@@ -279,9 +280,9 @@ LIMIT 1;
                 await RestoreCoveredFeatureAsync(connection, assigned.LayerKey, assigned.LocalObjectId, ct).ConfigureAwait(false);
             }
 
-            foreach (var row in rows)
+            if (layerKey is not null)
             {
-                await ForgetServerFeaturesWithoutEditsAsync(connection, row.Edit.LayerKey, row.Feature, ct).ConfigureAwait(false);
+                await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -289,10 +290,10 @@ LIMIT 1;
     internal Task MarkSucceededAsync(string operationId, CancellationToken ct)
         => RunInWriteTransactionAsync(async connection =>
         {
-            foreach (var row in await ReadQueueRowsAsync(connection, operationId, ct).ConfigureAwait(false))
+            if (await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false) is { } layerKey)
             {
                 await OfflineSyncQueueStore.DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
-                await ForgetServerFeaturesWithoutEditsAsync(connection, row.Edit.LayerKey, row.Feature, ct).ConfigureAwait(false);
+                await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
             }
         }, ct);
 
