@@ -12,8 +12,8 @@ namespace Honua.Mobile.Sdk.Security;
 /// Every Honua mobile client sends its requests through this policy.
 /// </summary>
 /// <remarks>
-/// Only <c>GET</c> and <c>HEAD</c> requests are repeated at the new address. A request with a body is never
-/// replayed: the redirect response is returned to the caller.
+/// <c>GET</c> and <c>HEAD</c> requests are repeated at the new address. Other methods are not: a 303 is followed
+/// with a <c>GET</c> that has no body, and any other redirect response is returned to the caller.
 /// </remarks>
 public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
 {

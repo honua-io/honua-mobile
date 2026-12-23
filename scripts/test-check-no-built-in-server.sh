@@ -30,4 +30,10 @@ expect accepted 'ApiKey = configuration.ApiKey,'
 expect accepted 'xmlns:honua="http://schemas.honua.io/maui/maps"'
 expect accepted '[Support](https://honua.io/support.html)'
 
+rm -rf -- "${fixture}/.git"
+if bash "${check}" "${fixture}" > /dev/null 2>&1; then
+  echo "Expected the check to fail when the search cannot run." >&2
+  exit 1
+fi
+
 echo "Verified check-no-built-in-server.sh."

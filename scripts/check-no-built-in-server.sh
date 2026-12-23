@@ -12,6 +12,13 @@ cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}"
 self=":(exclude)scripts/*check-no-built-in-server.sh"
 failed=0
 
+# git grep exits with 1 when nothing matches; any higher status means the check did not run.
+matches_of() {
+  local status=0
+  git grep -nIP "$@" || status=$?
+  ((status <= 1))
+}
+
 report() {
   local message="$1" matches="$2"
   if [[ -n "${matches}" ]]; then
@@ -21,10 +28,10 @@ report() {
   fi
 }
 
-report "Name no Honua-hosted server. Use https://honua.example.com in examples." \
-  "$(git grep -nIiP '(?<![a-z0-9.-])(?!schemas\.|www\.)([a-z0-9-]+\.)+honua\.(io|com)\b' -- . "${self}" || true)"
+hosts="$(matches_of -i '(?<![a-z0-9.-])(?!schemas\.|www\.)([a-z0-9-]+\.)+honua\.(io|com)\b' -- . "${self}")"
+report "Name no Honua-hosted server. Use https://honua.example.com in examples." "${hosts}"
 
-report "Publish no credential. Use \"your-api-key-here\" in examples." \
-  "$(git grep -nIP 'demo_key_\w+|\b(ApiKey|BearerToken)\s*=\s*"(?!your-|YOUR_|")[^"]+"' -- . ':(exclude)tests/' "${self}" || true)"
+credentials="$(matches_of 'demo_key_\w+|\b(ApiKey|BearerToken)\s*=\s*"(?!your-|YOUR_|")[^"]+"' -- . ':(exclude)tests/' "${self}")"
+report "Publish no credential. Use \"your-api-key-here\" in examples." "${credentials}"
 
 exit "${failed}"

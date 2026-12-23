@@ -16,8 +16,9 @@ builder.Services.AddHonuaSdkGeoPackageOfflineSync(
 
 When the store is first created, the SDK makes a random 256-bit key and keeps it in the
 platform's secure storage: Keychain on iOS and Mac Catalyst, and storage protected by the
-Android Keystore on Android. The key belongs to the store's directory and file name, so
-renaming the store or its directory separates it from its key.
+Android Keystore on Android. The key is saved under the file name and the name of the
+directory that holds it. Renaming either one separates the store from its key, and two stores
+with the same file name in directories with the same name share a key.
 
 The SDK never makes a new key for a store that already holds data. If the key is missing
 or secure storage cannot be read, opening the store fails and the store stays unchanged.
