@@ -57,11 +57,7 @@ public partial class App : Application
         base.OnSleep();
         _logger.LogInformation("App entering background");
 
-        var syncRunner = _services.GetService<IOfflineSyncRunner>();
-        if (syncRunner is not null)
-        {
-            _ = RunBackgroundSyncAsync(syncRunner, "sleep");
-        }
+        _ = RunBackgroundSyncAsync("sleep");
     }
 
     protected override void OnResume()
@@ -69,18 +65,21 @@ public partial class App : Application
         base.OnResume();
         _logger.LogInformation("App resuming from background");
 
-        var syncRunner = _services.GetService<IOfflineSyncRunner>();
-        if (syncRunner is not null)
-        {
-            _ = RunBackgroundSyncAsync(syncRunner, "resume");
-        }
+        _ = RunBackgroundSyncAsync("resume");
     }
 
-    private async Task RunBackgroundSyncAsync(IOfflineSyncRunner syncRunner, string stage)
+    private async Task RunBackgroundSyncAsync(string stage)
     {
         try
         {
-            var result = await syncRunner.SyncAsync();
+            var backgroundSync = _services.GetRequiredService<BackgroundSyncOrchestrator>();
+            var result = await backgroundSync.RunOnceIfOnlineAsync();
+            if (result is null)
+            {
+                _logger.LogInformation("Background sync ({Stage}) skipped: no network", stage);
+                return;
+            }
+
             _logger.LogInformation(
                 "Background sync ({Stage}) inspected {Loaded} queued edit(s), succeeded {Succeeded}, failed {Failed}",
                 stage,

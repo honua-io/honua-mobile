@@ -2,8 +2,12 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Net;
+using Grpc.Core;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Sync;
 
@@ -58,6 +62,10 @@ public enum MobileSyncProblemCategory
     InvalidOperation,
     /// <summary>Unclassified failure.</summary>
     Unknown,
+    /// <summary>The server gave no answer: the device is offline, the host is unreachable or the request timed out.</summary>
+    Unreachable,
+    /// <summary>The server does not accept the current sign-in.</summary>
+    Authentication,
 }
 
 /// <summary>
@@ -66,7 +74,13 @@ public enum MobileSyncProblemCategory
 /// <param name="Category">Failure category.</param>
 /// <param name="Message">Safe user-facing message.</param>
 /// <param name="Retryable">Whether the failed operation can be retried.</param>
-public sealed record MobileSyncProblem(MobileSyncProblemCategory Category, string Message, bool Retryable);
+public sealed record MobileSyncProblem(MobileSyncProblemCategory Category, string Message, bool Retryable)
+{
+    /// <summary>
+    /// Whether the problem affects every queued edit, so that sync stops and leaves the queue unchanged.
+    /// </summary>
+    public bool PausesSync => Category is MobileSyncProblemCategory.Unreachable or MobileSyncProblemCategory.Authentication;
+}
 
 /// <summary>
 /// Exception raised when sync cannot continue, with provider-specific exception details redacted from the public message.
@@ -97,6 +111,7 @@ public static class MobileSyncProblemHelper
 {
     private const string TransportRetryMessage = "Sync transport is unavailable; the operation will retry.";
     private const string TransportTimeoutMessage = "Sync transport timed out; the operation will retry.";
+    private const string SignInMessage = "Sign-in is required; queued edits are kept and sync resumes after sign-in.";
     private const string LocalStorageMessage = "Local offline sync storage is unavailable.";
     private const string UnknownRetryMessage = "Sync operation failed; the operation will retry.";
 
@@ -119,19 +134,39 @@ public static class MobileSyncProblemHelper
             return new MobileSyncProblem(MobileSyncProblemCategory.LocalStorage, LocalStorageMessage, Retryable: true);
         }
 
+        if (exception is HonuaMobileAuthException)
+        {
+            return new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true);
+        }
+
         if (exception is HonuaMobileApiException apiException)
         {
             return FromStatusCode(apiException.StatusCode, apiException.Message);
         }
 
-        if (exception is HttpRequestException)
+        if (exception is HttpRequestException { StatusCode: { } answeredStatus })
         {
-            return new MobileSyncProblem(MobileSyncProblemCategory.Transport, TransportRetryMessage, Retryable: true);
+            return FromStatusCode(answeredStatus, message: null);
         }
 
-        if (exception is TaskCanceledException)
+        if (exception is HttpRequestException or HonuaTransportException or HonuaGrpcException { StatusCode: StatusCode.Unavailable })
         {
-            return new MobileSyncProblem(MobileSyncProblemCategory.Transport, TransportTimeoutMessage, Retryable: true);
+            return new MobileSyncProblem(MobileSyncProblemCategory.Unreachable, TransportRetryMessage, Retryable: true);
+        }
+
+        if (exception is OperationCanceledException or TimeoutException or HonuaGrpcException { StatusCode: StatusCode.DeadlineExceeded or StatusCode.Cancelled })
+        {
+            return new MobileSyncProblem(MobileSyncProblemCategory.Unreachable, TransportTimeoutMessage, Retryable: true);
+        }
+
+        if (exception is HonuaException honuaException)
+        {
+            return FromHonuaException(honuaException);
+        }
+
+        if (exception is ArgumentException)
+        {
+            return new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, exception.Message, Retryable: false);
         }
 
         if (IsGrpcException(exception))
@@ -179,9 +214,14 @@ public static class MobileSyncProblemHelper
                 Retryable: true);
         }
 
+        if (code is 401 or 498 or 499)
+        {
+            return new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true);
+        }
+
         // HTTP-style transport codes only (5xx). Bounded to < 600 so it does not swallow the
         // four-digit per-feature classification codes, which are a separate code space.
-        if (code is 408 or 429 or (>= 500 and < 600))
+        if (code is 408 or 425 or 429 or (>= 500 and < 600))
         {
             return new MobileSyncProblem(
                 MobileSyncProblemCategory.Transport,
@@ -212,7 +252,7 @@ public static class MobileSyncProblemHelper
         }
 
         if (statusCode == HttpStatusCode.RequestTimeout ||
-            (int)statusCode == 429 ||
+            (int)statusCode is 425 or 429 ||
             (int)statusCode >= 500)
         {
             return new MobileSyncProblem(
@@ -221,19 +261,11 @@ public static class MobileSyncProblemHelper
                 Retryable: true);
         }
 
-        // 401 Unauthorized (and 425 Too Early) are recoverable: a token can expire between the
-        // auth provider's proactive refreshes, or a refresh can briefly fail, producing a 401
-        // for a queued offline edit that would otherwise be marked FatalFailure and permanently
-        // dropped. Treat these as retryable Transport so the upload re-runs after the auth
-        // provider refreshes the token. 403 Forbidden is a genuine authorization denial and
-        // stays fatal (it will not succeed on a blind retry).
-        if (statusCode == HttpStatusCode.Unauthorized ||
-            (int)statusCode == 425)
+        // A lapsed sign-in says nothing about the edit, so the edit must survive until the user signs in
+        // again. 403 Forbidden is a denial of this edit and stays permanent.
+        if (statusCode == HttpStatusCode.Unauthorized)
         {
-            return new MobileSyncProblem(
-                MobileSyncProblemCategory.Transport,
-                string.IsNullOrWhiteSpace(message) ? TransportRetryMessage : message,
-                Retryable: true);
+            return new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true);
         }
 
         return new MobileSyncProblem(
@@ -241,6 +273,22 @@ public static class MobileSyncProblemHelper
             string.IsNullOrWhiteSpace(message) ? "Sync request was rejected." : message,
             Retryable: false);
     }
+
+    private static MobileSyncProblem FromHonuaException(HonuaException exception)
+        => exception switch
+        {
+            { FailureKind: HonuaFailureKind.Authentication } =>
+                new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true),
+            HonuaGrpcException
+            {
+                StatusCode: StatusCode.FailedPrecondition or StatusCode.OutOfRange or StatusCode.Unimplemented or StatusCode.DataLoss,
+            } => new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, exception.Message, Retryable: false),
+            { Retryable: true } or { FailureKind: HonuaFailureKind.Unknown } =>
+                new MobileSyncProblem(MobileSyncProblemCategory.Transport, exception.Message, Retryable: true),
+            { FailureKind: HonuaFailureKind.Conflict } =>
+                new MobileSyncProblem(MobileSyncProblemCategory.Conflict, exception.Message, Retryable: false),
+            _ => new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, exception.Message, Retryable: false),
+        };
 
     private static bool IsGrpcException(Exception exception)
     {

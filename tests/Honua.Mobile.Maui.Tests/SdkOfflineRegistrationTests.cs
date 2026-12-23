@@ -140,7 +140,7 @@ public sealed class SdkOfflineRegistrationTests
     }
 
     [Fact]
-    public void AddHonuaSdkGeoPackageOfflineSync_PreservesPreRegisteredConnectivityStateProvider()
+    public void AddHonuaBackgroundSync_PreservesPreRegisteredConnectivityStateProvider()
     {
         var databasePath = Path.Combine(Path.GetTempPath(), $"honua-connectivity-di-{Guid.NewGuid():N}.gpkg");
         var customConnectivity = new StubConnectivityStateProvider(isOnline: false);
@@ -156,6 +156,7 @@ public sealed class SdkOfflineRegistrationTests
                 .AddHonuaSdkGeoPackageOfflineSync(
                     new GeoPackageSyncStoreOptions { DatabasePath = databasePath },
                     CreateManifest())
+                .AddHonuaBackgroundSync()
                 .BuildServiceProvider();
 
             Assert.Same(customConnectivity, provider.GetRequiredService<IConnectivityStateProvider>());
@@ -209,6 +210,12 @@ public sealed class SdkOfflineRegistrationTests
     private sealed class StubConnectivityStateProvider(bool isOnline) : IConnectivityStateProvider
     {
         public bool IsOnline => isOnline;
+
+        public event EventHandler? ConnectivityChanged
+        {
+            add { }
+            remove { }
+        }
     }
 
     private sealed class DecoratedGeoPackageSyncStore(GeoPackageSyncStore inner) : IGeoPackageSyncStore

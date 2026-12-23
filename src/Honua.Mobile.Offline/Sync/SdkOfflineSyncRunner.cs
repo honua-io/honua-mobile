@@ -1,8 +1,13 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Offline.Abstractions;
 using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
+using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
 
 namespace Honua.Mobile.Offline.Sync;
 
@@ -13,32 +18,44 @@ public sealed class SdkOfflineSyncRunner : IOfflineSyncRunner
 {
     private readonly SdkOfflineSyncEngine _engine;
     private readonly OfflinePackageManifest _manifest;
+    private readonly OfflineSyncCycle _cycle;
 
     /// <summary>
     /// Initializes a new <see cref="SdkOfflineSyncRunner"/>.
     /// </summary>
-    /// <param name="engine">SDK offline sync engine.</param>
+    /// <param name="engine">SDK offline sync engine. Build it with an <see cref="OfflineSyncEditClient"/>.</param>
     /// <param name="manifest">Offline package manifest to sync.</param>
-    public SdkOfflineSyncRunner(SdkOfflineSyncEngine engine, OfflinePackageManifest manifest)
+    /// <param name="journal">Change journal that the engine reads.</param>
+    /// <param name="options">Options that the engine uses; defaults are used when <see langword="null"/>.</param>
+    public SdkOfflineSyncRunner(
+        SdkOfflineSyncEngine engine,
+        OfflinePackageManifest manifest,
+        GeoPackageSdkOfflineStoreAdapter journal,
+        SdkOfflineSyncEngineOptions? options = null)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
+        _cycle = new OfflineSyncCycle(engine, journal, manifest.PackageId, options);
     }
 
     /// <inheritdoc />
-    public async Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
-    {
-        var result = await _engine.SyncAsync(_manifest, ct).ConfigureAwait(false);
-        var failures = result.Push.Failures.Concat(result.Pull.Failures)
-            .Select(failure => new SyncFailure(failure.OperationId ?? failure.SourceId ?? _manifest.PackageId, failure.Reason))
-            .ToArray();
+    public Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
+        => _cycle.RunAsync(DownloadAsync, ct);
 
-        return new SyncRunResult
+    private async Task<IReadOnlyList<SyncFailure>> DownloadAsync(CancellationToken ct)
+    {
+        try
         {
-            Loaded = result.Push.Loaded,
-            Succeeded = result.Push.Succeeded,
-            Failed = failures.Length,
-            Failures = failures,
-        };
+            var pull = await _engine.PullAsync(_manifest, ct).ConfigureAwait(false);
+            return pull.Failures
+                .Select(failure => new SyncFailure(failure.SourceId ?? _manifest.PackageId, failure.Reason, failure.Retryable))
+                .ToArray();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested
+            && ex is HonuaException or HonuaMobileApiException or HonuaMobileAuthException or OperationCanceledException)
+        {
+            var problem = MobileSyncProblemHelper.FromException(ex);
+            return [new SyncFailure(_manifest.PackageId, problem.Message, problem.Retryable)];
+        }
     }
 }

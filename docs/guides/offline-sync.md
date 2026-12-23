@@ -393,25 +393,47 @@ only one dimension. If no rule matches, `ConflictStrategy` is used.
 
 `GeoPackageSyncStore` persists the local edit queue in the device GeoPackage, so
 pending operations survive process restart. A sync cycle claims pending rows
-with an in-progress lease, releases claims on cancellation, deletes succeeded
-operations, and leaves retryable failures in the queue for the next run.
+with an in-progress lease, releases claims on cancellation and deletes succeeded
+operations. What happens to the other edits depends on the answer from the server:
 
-`BackgroundSyncOrchestrator` gates upload/download cycles through
-`IConnectivityStateProvider`. When the provider reports offline,
-`RunOnceIfOnlineAsync` returns without claiming queue rows. When connectivity is
-restored, the next manual or scheduled cycle resumes from the persisted pending
-queue.
+| Answer | Effect |
+| --- | --- |
+| None: no connection, or the request timed out | The run stops, every edit stays pending and the next run tries again. `SyncRunResult.PausedBy` has the category `Unreachable`. |
+| Sign-in needed (401) | The run stops and every edit stays pending. Sync resumes with the first run after the user signs in. `SyncRunResult.PausedBy` has the category `Authentication`. |
+| Temporary failure (408, 425, 429, 5xx) | That edit waits, with a longer and slightly random wait after each failure, up to about 15 minutes. Other edits continue. |
+| Rejection (for example 400 or 403) | That edit is marked `failed` with its reason. Other edits continue and the download runs. |
+
+Only a rejection counts as an attempt, so an outage never uses up an edit's attempts
+and `OfflineSyncEngineOptions.MaxAttempts` does not limit temporary failures. To send
+a failed edit again, call `IGeoPackageSyncStore.MarkPendingAsync(operationId)`. It
+resets the attempt count and the wait.
+
+A failed edit stays in the queue with its content, but the next download replaces the
+local feature with the server's version. Tell the user about the rejection from
+`SyncRunResult.Failures`.
+
+Edits to one feature are sent in the order they were queued. While an edit waits,
+later edits to the same feature wait too, and edits to other features continue. A
+failed edit does not hold back later edits.
+
+### Background sync
+
+`AddHonuaBackgroundSync` runs a timer inside the running app. In a .NET MAUI app it
+starts with the app, stops when the app's services are disposed, and reads the
+network state of the device. It makes no attempts while the device is offline and
+syncs as soon as the device is online again. Nothing runs while the operating system
+has suspended or closed the app; edits stay queued until the app runs again.
+
+For a **Sync now** button, call `BackgroundSyncOrchestrator.RunOnceIfOnlineAsync`. It
+returns `null` when the device is offline, and never overlaps a scheduled run.
+
+On Android, the app manifest needs the `ACCESS_NETWORK_STATE` permission.
+
+A host that is not a MAUI app registers its own `IConnectivityStateProvider` before
+`AddHonuaBackgroundSync`, and starts sync itself:
 
 ```csharp
-await using var orchestrator = new BackgroundSyncOrchestrator(
-    sync,
-    connectivityStateProvider,
-    new BackgroundSyncOrchestratorOptions
-    {
-        SyncInterval = TimeSpan.FromMinutes(5),
-    });
-
-await orchestrator.StartAsync();
+await services.GetRequiredService<BackgroundSyncOrchestrator>().StartAsync();
 ```
 
 ## GeoServices and native replica downloads
@@ -434,12 +456,35 @@ stored in queue state or returned in `SyncRunResult.Failures`. Raw provider
 exception names such as gRPC or SQLite exception types are kept as inner
 diagnostic details, not user-facing sync failure reasons.
 
+`BackgroundSyncOrchestrator.SyncCompleted` is raised once after each run. Handlers
+can be called on a background thread. A run can upload some edits and still report failures:
+
+```csharp
+orchestrator.SyncCompleted += (_, run) =>
+{
+    if (run.Error is not null)
+    {
+        logger.LogError(run.Error, "Sync could not finish");
+        return;
+    }
+
+    foreach (var failure in run.Result!.Failures)
+    {
+        logger.LogWarning("Edit {OperationId} failed: {Reason}", failure.OperationId, failure.Reason);
+    }
+};
+```
+
+An error in a handler is logged and does not stop later runs. A failure entry for a
+download carries the source or package ID in `OperationId`. The registration methods
+also pass the app's logger to the sync engine.
+
 The mobile sync layer emits:
 
-- ActivitySource: `Honua.Mobile.Sync`
-- Counter: `mobile_sync_runs_total{result}`
-- Counter: `mobile_sync_conflicts_total{strategy}`
-- Gauge: `mobile_pending_operations`
+- ActivitySource: `Honua.Mobile.Sync`, with one `mobile.sync.run` activity for each run
+- Counter: `mobile_sync_runs_total{result}`, where `result` is `succeeded`, `partial`, `failed`, `paused` or `canceled`
+- Counter: `mobile_sync_conflicts_total{strategy}`, where `strategy` is `manual_review`, `server_wins` or `client_wins`
+- Gauge: `mobile_pending_operations`, the queued edits after the last run
 
 Apps can subscribe with standard .NET diagnostics:
 
@@ -462,8 +507,8 @@ GeoPackage storage runs through `GeoPackageSyncStore` and is configured via
 per-layer TTL policy shown above plus GeoPackage compaction; there is no
 separate `Cleanup` / `ClearOfflineData` API on `HonuaMobileClient`.
 
-Sync progress is observed through `IOfflineSyncRunner` results and the
-telemetry counters listed in
+Sync progress is observed through `IOfflineSyncRunner` results, the `SyncCompleted`
+event and the telemetry counters listed in
 [Sync Problems And Telemetry](#sync-problems-and-telemetry).
 
 For end-to-end offline test patterns see

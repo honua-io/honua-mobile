@@ -74,20 +74,41 @@ public interface IGeoPackageSyncStore
         => throw new NotSupportedException("This sync store does not persist upload acknowledgements.");
 
     /// <summary>
-    /// Resets an operation back to pending status, clearing its claim and error state.
+    /// Queues an operation for a manual retry, clearing its claim, error, scheduled wait and attempt count.
     /// </summary>
     /// <param name="operationId">The operation ID to reset.</param>
     /// <param name="ct">Cancellation token.</param>
     Task MarkPendingAsync(string operationId, CancellationToken ct = default);
 
     /// <summary>
-    /// Records a failure for the operation, incrementing its attempt count.
+    /// Records a failure for the operation. Only a permanent failure counts as an attempt.
     /// </summary>
     /// <param name="operationId">The operation ID that failed.</param>
     /// <param name="failureReason">Human-readable reason for the failure.</param>
     /// <param name="retryable">When <see langword="true"/>, the operation is set to retry status; otherwise it is permanently failed.</param>
     /// <param name="ct">Cancellation token.</param>
     Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default);
+
+    /// <summary>
+    /// Schedules another attempt no earlier than <paramref name="retryAfterUtc"/> without using up an attempt.
+    /// Stores that keep no schedule make the operation available again at once.
+    /// </summary>
+    /// <param name="operationId">The operation ID to retry.</param>
+    /// <param name="failureReason">Human-readable reason for the retry.</param>
+    /// <param name="retryAfterUtc">Earliest time of the next attempt.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task MarkRetryAsync(string operationId, string failureReason, DateTimeOffset retryAfterUtc, CancellationToken ct = default)
+        => MarkFailedAsync(operationId, failureReason, retryable: true, ct);
+
+    /// <summary>
+    /// Returns a claimed operation to the queue without recording an outcome.
+    /// Stores that keep no schedule make the operation available again at once.
+    /// </summary>
+    /// <param name="operationId">The operation ID to release.</param>
+    /// <param name="delay">Time to wait before the operation can be claimed again.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
+        => MarkPendingAsync(operationId, ct);
 
     /// <summary>
     /// Persists a sync cursor value (e.g., replica ID or server generation number).
