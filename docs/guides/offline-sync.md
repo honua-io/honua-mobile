@@ -382,7 +382,8 @@ foreach (var edit in await store.ListEditsAsync(OfflineEditState.Conflicted))
 ```
 
 `ServerFeatureJson` is the version from the last download. It is null until a download has
-brought one, and `IsDeletedOnServer` tells that the server no longer has the feature.
+brought one, and `IsDeletedOnServer` tells that the server no longer has the feature,
+or that the feature has left the area or the filter of the download.
 `IOfflineConflictStore` lists the same conflicts as SDK envelopes, and its
 `ResolveConflictAsync` accepts the server's version. Register your own
 `IOfflineConflictStore` before offline sync to get a copy of each conflict.
@@ -421,7 +422,8 @@ A finished download also removes the cached features that the server no longer h
 the server for each feature that no page had, and removes only the ones that the server does
 not find. When that question gets no answer, or the download was interrupted or stopped at the
 source's `MaxFeatureCount`, nothing is removed. A feature that is new to the device can be
-missed when another one is deleted on the server during the download. The next download brings it. This needs an `OfflineSyncQueryClient` in the sync
+missed when another one is deleted on the server during the download. The next download brings it.
+Each page has its own request, so `HonuaMobileClientOptions.Timeout` limits one page and not the layer. This needs an `OfflineSyncQueryClient` in the sync
 engine, which the registration methods add. Because of it, a row that your app writes to a
 downloaded layer without queueing an edit is gone after the next download.
 

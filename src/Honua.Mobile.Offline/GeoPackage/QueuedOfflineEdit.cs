@@ -54,7 +54,10 @@ public sealed record QueuedOfflineEdit
     /// </summary>
     public string? ServerFeatureJson { get; init; }
 
-    /// <summary>Whether the last download showed that the server no longer has the feature.</summary>
+    /// <summary>
+    /// Whether the last download showed that the server no longer has the feature, or that the feature has left the area
+    /// or the filter of the download.
+    /// </summary>
     public bool IsDeletedOnServer { get; init; }
 
     /// <summary>Number of attempts that the server refused.</summary>

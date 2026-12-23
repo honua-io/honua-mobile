@@ -42,7 +42,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         IAuthTokenProvider? tokenProvider = null,
         int? pageSize = null,
         int? maxFeatureCount = null,
-        TimeSpan? cacheTtl = null)
+        TimeSpan? cacheTtl = null,
+        TimeSpan? timeout = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
@@ -58,6 +59,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 PreferGrpcForFeatureQueries = !overHttp,
                 PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
+                Timeout = timeout ?? TimeSpan.FromSeconds(30),
             });
         if (tokenProvider is not null)
         {

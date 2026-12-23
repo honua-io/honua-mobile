@@ -51,24 +51,39 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var wholeLayer = _transport.StreamsOverGrpc(request.Source) ? request with { Limit = null } : request;
-        var receivedCount = 0L;
-        long? matchedCount = null;
-        FeatureQueryResult? lastPage = null;
         var download = new OfflineDownload
         {
             FindOnServer = (features, ct) => FindFeaturesAsync(request, features, ct),
         };
-        await foreach (var page in _inner.QueryPagesAsync(wholeLayer, cancellationToken).ConfigureAwait(false))
+        await foreach (var (page, isLast) in ReadToTheEndAsync(request, cancellationToken).ConfigureAwait(false))
+        {
+            _store.RecordPage(page, download);
+            if (isLast)
+            {
+                download.LastPage = page;
+            }
+
+            yield return page;
+        }
+    }
+
+    /// <summary>Reads every page of a query and fails when the pages end before the last feature.</summary>
+    private async IAsyncEnumerable<(FeatureQueryResult Page, bool IsLast)> ReadToTheEndAsync(
+        FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var receivedCount = 0L;
+        long? matchedCount = null;
+        FeatureQueryResult? lastPage = null;
+        var pages = _transport.QueriesOverGrpc(request.Source) ? RequestEachPageAsync(request, ct) : _inner.QueryPagesAsync(request, ct);
+        await foreach (var page in pages.ConfigureAwait(false))
         {
             if (lastPage is not null)
             {
-                yield return lastPage;
+                yield return (lastPage, IsLast: false);
             }
 
             receivedCount += page.Features.Count;
             matchedCount = page.NumberMatched ?? matchedCount;
-            _store.RecordPage(page, download);
             lastPage = page;
         }
 
@@ -77,8 +92,25 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
             throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
         }
 
-        download.LastPage = lastPage;
-        yield return lastPage;
+        yield return (lastPage, IsLast: true);
+    }
+
+    /// <summary>
+    /// Requests one page after the other over gRPC. A stream of the whole layer would have to arrive within the time that
+    /// the client allows for one call.
+    /// </summary>
+    private async IAsyncEnumerable<FeatureQueryResult> RequestEachPageAsync(
+        FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var offset = request.Offset ?? 0;
+        FeatureQueryResult page;
+        do
+        {
+            page = await _inner.QueryAsync(request with { Offset = offset }, ct).ConfigureAwait(false);
+            offset += page.Features.Count;
+            yield return page;
+        }
+        while (page is { HasMoreResults: true, Features.Count: > 0 });
     }
 
     /// <summary>
@@ -99,7 +131,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
                 Offset = null,
                 Limit = chunk.Length,
             };
-            await foreach (var page in _inner.QueryPagesAsync(lookup, ct).ConfigureAwait(false))
+            await foreach (var (page, _) in ReadToTheEndAsync(lookup, ct).ConfigureAwait(false))
             {
                 yield return page;
             }

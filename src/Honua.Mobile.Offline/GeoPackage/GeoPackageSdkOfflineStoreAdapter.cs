@@ -211,8 +211,18 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         {
             try
             {
-                isFromOtherTransport |= !CanReplay(DeserializePayload(operation.PayloadJson).Protocol);
-                entries.Add(ToSdkEntry(packageId, operation));
+                var entry = ToSdkEntry(packageId, operation);
+                if (!CanReplay(DeserializePayload(operation.PayloadJson).Protocol))
+                {
+                    if (entry is { Feature: null, Patch: null, DeleteIds.Count: 0, DeleteObjectIds.Count: 0 })
+                    {
+                        throw new InvalidOperationException("It has no feature to send.");
+                    }
+
+                    isFromOtherTransport = true;
+                }
+
+                entries.Add(entry);
             }
             catch (Exception ex) when (DamagedEdit.IsDamage(ex))
             {

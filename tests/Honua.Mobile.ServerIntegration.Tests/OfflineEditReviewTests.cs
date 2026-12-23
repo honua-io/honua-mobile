@@ -223,6 +223,7 @@ public sealed class OfflineEditReviewTests
     [InlineData(OfflineSetup.SdkOverRest, "payload_json", "not json")]
     [InlineData(OfflineSetup.SdkOverOgc, "payload_json", "not json")]
     [InlineData(OfflineSetup.NativeReplica, "payload_json", "not json")]
+    [InlineData(OfflineSetup.NativeReplica, "payload_json", "{}")]
     [InlineData(OfflineSetup.SdkOverRest, "payload_json", "[]")]
     [InlineData(OfflineSetup.SdkOverRest, "payload_json", """{"edit":{"operationKind":"unknown"}}""")]
     [InlineData(OfflineSetup.SdkOverRest, "operation_type", "unknown")]

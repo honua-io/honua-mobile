@@ -89,17 +89,17 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     /// <summary>Whole-layer downloads that started. The pages after the first one do not count.</summary>
     public int Downloads => Volatile.Read(ref _downloads);
 
-    /// <summary>The number of features on each page of a layer stream.</summary>
-    public int StreamPageSize { get; set; } = 1000;
-
-    /// <summary>The number of pages after which a layer stream ends without its last page.</summary>
-    public int StreamPageLimit { get; set; } = int.MaxValue;
+    /// <summary>The number of features after which every page is empty, although more features follow.</summary>
+    public int ReadableRows { get; set; } = int.MaxValue;
 
     /// <summary>Decides, from the zero-based number of the page, whether a download loses its connection there.</summary>
     public Func<int, bool> InterruptsDownloadAt { get; set; } = _ => false;
 
     /// <summary>Whether a query for features by their IDs loses its connection.</summary>
     public bool InterruptsQueriesById { get; set; }
+
+    /// <summary>Whether a query for features by their IDs gets an empty page, although more features follow.</summary>
+    public bool HoldsBackFeaturesById { get; set; }
 
     public async Task StartAsync()
     {
@@ -156,7 +156,6 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             [.., "ApplyEdits"] => HandleGrpcEditAsync(context),
             [.., "DownloadReplicaPage"] => HandleReplicaDownloadAsync(context),
             [.., "QueryFeatures"] => HandleGrpcQueryAsync(context),
-            [.., "QueryFeaturesStream"] => HandleGrpcStreamAsync(context),
             [.., "UploadAttachment"] => HandleGrpcAttachmentUploadAsync(context),
             [.., "DeleteAttachment"] => HandleGrpcAttachmentDeleteAsync(context),
             [.., "addAttachment"] => HandleRestAttachmentAsync(context, new { addAttachmentResult = AttachmentSaved }),
@@ -373,41 +372,18 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         await WriteGrpcMessageAsync(context, response);
     }
 
-    private Task HandleGrpcQueryAsync(HttpContext context)
-    {
-        Interlocked.Increment(ref _downloads);
-        var response = new QueryFeaturesResponse { ObjectIdFieldName = "objectid" };
-        response.Features.Add(Notes.Select(ToGrpcFeature));
-        return WriteGrpcMessageAsync(context, response);
-    }
-
-    /// <summary>Like the Honua server, takes the record count for the whole stream and not for one page of it.</summary>
-    private async Task HandleGrpcStreamAsync(HttpContext context)
+    private async Task HandleGrpcQueryAsync(HttpContext context)
     {
         var request = QueryFeaturesRequest.Parser.ParseFrom((await ReadBodyAsync(context))[GrpcFrameHeaderLength..]);
-        var requestedCount = (int)request.ResultRecordCountLong;
-        context.Response.ContentType = "application/grpc";
-        var offset = 0;
-        var pageCount = 0;
-        bool isLastPage;
-        do
+        var page = ReadPage((int)request.ResultOffsetLong, (int)request.ResultRecordCountLong, request.ObjectIds);
+        if (IsInterrupted(context, page))
         {
-            var page = ReadPage(
-                offset, requestedCount == 0 ? StreamPageSize : Math.Min(StreamPageSize, requestedCount - offset), request.ObjectIds);
-            if (IsInterrupted(context, page))
-            {
-                return;
-            }
-
-            offset = page.NextOffset;
-            isLastPage = !page.HasMore || offset == requestedCount;
-            var message = new FeaturePage { ObjectIdFieldName = "objectid", IsLastPage = isLastPage };
-            message.Features.Add(page.Rows.Select(ToGrpcFeature));
-            await WriteGrpcFrameAsync(context, message.ToByteArray());
+            return;
         }
-        while (!isLastPage && ++pageCount < StreamPageLimit);
 
-        context.Response.AppendTrailer("grpc-status", "0");
+        var response = new QueryFeaturesResponse { ObjectIdFieldName = "objectid", ExceededTransferLimit = page.HasMore };
+        response.Features.Add(page.Rows.Select(ToGrpcFeature));
+        await WriteGrpcMessageAsync(context, response);
     }
 
     private async Task HandleRestQueryAsync(HttpContext context)
@@ -435,13 +411,14 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         }
 
         var limit = ReadCount(context, "limit");
-        var page = ReadPage(ReadCount(context, "offset") ?? 0, limit, ReadIds(context, "ids"));
+        var ids = ReadIds(context, "ids");
+        var page = ReadPage(ReadCount(context, "offset") ?? 0, limit, ids);
         if (IsInterrupted(context, page))
         {
             return;
         }
 
-        var next = new { rel = "next", href = $"{RestUri}{context.Request.Path.Value!.TrimStart('/')}?limit={limit}&offset={page.NextOffset}" };
+        var next = new { rel = "next", href = $"{RestUri}{context.Request.Path.Value!.TrimStart('/')}?limit={limit}&offset={page.NextOffset}&ids={string.Join(',', ids)}" };
         await context.Response.WriteAsJsonAsync(new
         {
             type = "FeatureCollection",
@@ -465,6 +442,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
         var remaining = Notes.Where(row => !isQueryById || objectIds!.Contains(row.Key)).OrderBy(row => row.Key).Skip(offset).ToArray();
         var rows = size is > 0 ? remaining.Take(size.Value).ToArray() : remaining;
+        rows = isQueryById && HoldsBackFeaturesById ? [] : rows.Take(Math.Max(0, ReadableRows - offset)).ToArray();
         return new DownloadPage(rows, offset + rows.Length, HasMore: rows.Length < remaining.Length, isQueryById);
     }
 
