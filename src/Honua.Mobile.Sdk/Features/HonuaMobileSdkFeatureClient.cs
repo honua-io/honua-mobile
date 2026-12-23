@@ -28,6 +28,13 @@ public sealed class HonuaMobileSdkFeatureClient :
     /// <inheritdoc />
     public string ProviderName => "honua-mobile";
 
+    /// <summary>
+    /// Whether <see cref="QueryPagesAsync"/> streams the source over gRPC, where the limit of a request counts for
+    /// the whole stream. On the other transports it is the size of one page.
+    /// </summary>
+    internal bool StreamsOverGrpc(FeatureSource source)
+        => string.IsNullOrWhiteSpace(source.CollectionId) && _client.CanUseGrpcForQueries;
+
     /// <inheritdoc />
     public FeatureEditCapabilities EditCapabilities { get; } = new()
     {

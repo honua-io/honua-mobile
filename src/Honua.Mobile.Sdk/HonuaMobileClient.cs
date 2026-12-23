@@ -209,7 +209,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private bool CanUseGrpcForQueries => _options.PreferGrpcForFeatureQueries && _canUseGrpcEndpoint;
+    internal bool CanUseGrpcForQueries => _options.PreferGrpcForFeatureQueries && _canUseGrpcEndpoint;
 
     private bool CanUseGrpcForEdits => _options.PreferGrpcForFeatureEdits && _canUseGrpcEndpoint;
 

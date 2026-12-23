@@ -1,0 +1,57 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Runtime.CompilerServices;
+using Honua.Sdk.Abstractions.Features;
+using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
+
+namespace Honua.Mobile.Offline.Sync;
+
+/// <summary>
+/// Downloads every feature that a query matches. The sync engine asks for one page at a time and takes the end of
+/// the pages for the end of the layer, so a download that stopped early fails here instead of looking complete.
+/// </summary>
+public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
+{
+    private readonly IHonuaFeatureQueryClient _inner;
+    private readonly SdkFeatureClient _transport;
+
+    /// <summary>Initializes a new <see cref="OfflineSyncQueryClient"/>.</summary>
+    /// <param name="inner">Client that runs the queries.</param>
+    /// <param name="transport">Client that <paramref name="inner"/> sends its queries through. It can be the same one.</param>
+    public OfflineSyncQueryClient(IHonuaFeatureQueryClient inner, SdkFeatureClient transport)
+    {
+        _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+    }
+
+    /// <inheritdoc />
+    public string ProviderName => _inner.ProviderName;
+
+    /// <inheritdoc />
+    public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
+        => _inner.QueryAsync(request, cancellationToken);
+
+    /// <inheritdoc />
+    /// <exception cref="HttpRequestException">The pages ended before the last feature arrived.</exception>
+    public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
+        FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var wholeLayer = _transport.StreamsOverGrpc(request.Source) ? request with { Limit = null } : request;
+        var receivedCount = 0L;
+        FeatureQueryResult? lastPage = null;
+        await foreach (var page in _inner.QueryPagesAsync(wholeLayer, cancellationToken).ConfigureAwait(false))
+        {
+            receivedCount += page.Features.Count;
+            lastPage = page;
+            yield return page;
+        }
+
+        if (lastPage is null or { HasMoreResults: true } || receivedCount < lastPage.NumberMatched)
+        {
+            throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
+        }
+    }
+}
