@@ -355,7 +355,7 @@
         { "name": "rollbackOnFailure", "jsonType": "boolean", "nullable": true },
         { "name": "forceWrite", "jsonType": "boolean", "nullable": true }
       ],
-      "notes": "Mirrors GeoServices applyEdits form-body keys; mobile delegates conversion to Honua.Sdk.GeoServices.FeatureServerRequestConverters.ToFeatureServerEditFormParameters."
+      "notes": "Mirrors GeoServices applyEdits form-body keys; mobile sends edits with Honua.Sdk.GeoServices.FeatureServer.HonuaFeatureServerClient.ApplyEditsAsync."
     },
     "geoservicesApplyEditsResponse": {
       "family": "feature-edit",

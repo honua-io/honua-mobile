@@ -14,12 +14,10 @@ namespace Honua.Mobile.Offline.GeoPackage;
 internal sealed class OfflineEditFeatureKeys
 {
     private readonly GetReplacementId _getReplacement;
-    private readonly bool _isFidTheObjectId;
 
-    private OfflineEditFeatureKeys(GetReplacementId getReplacement, bool isFidTheObjectId = false)
+    private OfflineEditFeatureKeys(GetReplacementId getReplacement)
     {
         _getReplacement = getReplacement;
-        _isFidTheObjectId = isFidTheObjectId;
     }
 
     private delegate string? GetReplacementId(string id, IdKind kind);
@@ -28,19 +26,20 @@ internal sealed class OfflineEditFeatureKeys
     {
         FeatureId,
         ObjectId,
+        Fid,
         GlobalId,
     }
 
     /// <summary>Reads the feature identifiers in a queued payload. The result is empty when it names no feature.</summary>
     public static IReadOnlyCollection<string> Read(string payloadJson)
-        => ReadIds(payloadJson, reader => reader.WritePayload)
+        => ReadIds(payloadJson)
             .Select(id => id.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads the object identifier of the first feature in a queued payload, or else its first numeric identifier.</summary>
     public static long? ReadObjectId(string payloadJson)
-        => ReadIds(payloadJson, reader => reader.WritePayload)
-            .Where(id => id.Kind != IdKind.GlobalId)
+        => ReadIds(payloadJson)
+            .Where(id => id.Kind is IdKind.ObjectId or IdKind.FeatureId)
             .OrderByDescending(id => id.Kind == IdKind.ObjectId)
             .Select(id => long.TryParse(id.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
             .FirstOrDefault(objectId => objectId.HasValue);
@@ -52,19 +51,14 @@ internal sealed class OfflineEditFeatureKeys
         return Rewrite(payloadJson, writer.WritePayload);
     }
 
-    /// <summary>
-    /// Returns the cached feature with every use of one object identifier replaced by another. Its FID attribute is
-    /// the object identifier only when it has no other one.
-    /// </summary>
+    /// <summary>Returns the cached feature with every use of one object identifier replaced by another.</summary>
     public static string ReplaceObjectIdInCachedFeature(string featureJson, long objectId, long replacement)
     {
-        var hasObjectId = ReadIds(featureJson, reader => reader.WriteFeatures).Any(id => id.Kind == IdKind.ObjectId);
-        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement), isFidTheObjectId: !hasObjectId);
+        var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement));
         return Rewrite(featureJson, writer.WriteFeatures);
     }
 
-    private static List<(string Id, IdKind Kind)> ReadIds(
-        string json, Func<OfflineEditFeatureKeys, Action<Utf8JsonWriter, JsonElement>> selectWriter)
+    private static List<(string Id, IdKind Kind)> ReadIds(string payloadJson)
     {
         var ids = new List<(string Id, IdKind Kind)>();
         var reader = new OfflineEditFeatureKeys((id, kind) =>
@@ -72,7 +66,7 @@ internal sealed class OfflineEditFeatureKeys
             ids.Add((id, kind));
             return null;
         });
-        Rewrite(json, selectWriter(reader));
+        Rewrite(payloadJson, reader.WritePayload);
         return ids;
     }
 
@@ -108,7 +102,7 @@ internal sealed class OfflineEditFeatureKeys
                     writer.WriteStringValue(Rewrite(value.GetString()!, WriteFeatures));
                     break;
                 default:
-                    WriteFeatureMember(writer, name, value);
+                    WriteFeatureMember(writer, payload, name, value);
                     break;
             }
         });
@@ -134,7 +128,7 @@ internal sealed class OfflineEditFeatureKeys
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
-            WriteObject(writer, element, (name, value) => WriteFeatureMember(writer, name, value));
+            WriteObject(writer, element, (name, value) => WriteFeatureMember(writer, element, name, value));
             return;
         }
 
@@ -147,11 +141,11 @@ internal sealed class OfflineEditFeatureKeys
         writer.WriteEndArray();
     }
 
-    private void WriteFeatureMember(Utf8JsonWriter writer, string name, JsonElement value)
+    private void WriteFeatureMember(Utf8JsonWriter writer, JsonElement feature, string name, JsonElement value)
     {
         if (name is "attributes" or "properties")
         {
-            WriteObject(writer, value, (attributeName, attribute) => WriteAttribute(writer, attributeName, attribute));
+            WriteObject(writer, value, (attributeName, attribute) => WriteAttribute(writer, value, attributeName, attribute));
         }
         else if (name == "id")
         {
@@ -159,15 +153,19 @@ internal sealed class OfflineEditFeatureKeys
         }
         else
         {
-            WriteAttribute(writer, name, value);
+            WriteAttribute(writer, feature, name, value);
         }
     }
 
-    private void WriteAttribute(Utf8JsonWriter writer, string name, JsonElement value)
+    private void WriteAttribute(Utf8JsonWriter writer, JsonElement attributes, string name, JsonElement value)
     {
-        if (name == "objectid" || (name == "fid" && _isFidTheObjectId))
+        if (name == "objectid")
         {
             WriteId(writer, value, IdKind.ObjectId);
+        }
+        else if (name == "fid" && !HasObjectId(attributes))
+        {
+            WriteId(writer, value, IdKind.Fid);
         }
         else if (name == "globalid")
         {
@@ -178,6 +176,10 @@ internal sealed class OfflineEditFeatureKeys
             value.WriteTo(writer);
         }
     }
+
+    /// <summary>FID can be the key of a layer or an attribute of the user. It is an attribute when there is an OBJECTID.</summary>
+    private static bool HasObjectId(JsonElement attributes)
+        => attributes.EnumerateObject().Any(attribute => attribute.Name.Equals("objectid", StringComparison.OrdinalIgnoreCase));
 
     private void WriteIds(Utf8JsonWriter writer, JsonElement ids)
     {

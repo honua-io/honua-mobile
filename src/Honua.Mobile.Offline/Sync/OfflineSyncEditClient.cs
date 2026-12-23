@@ -4,6 +4,7 @@
 using System.Net;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
 using Honua.Sdk.Abstractions.Features;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -48,11 +49,15 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             ?? throw new NotSupportedException("The registered feature edit client does not support idempotent edits.");
         return SendAsync(
             request,
-            () => _journal is not null && request.Adds.Count > 0 && !string.IsNullOrWhiteSpace(request.Source.CollectionId)
+            () => _journal is not null && IsOneOgcAdd(request)
                 ? SendUnrepeatableAddAsync(_journal, request, cancellationToken)
                 : client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken),
             cancellationToken);
     }
+
+    private static bool IsOneOgcAdd(FeatureEditRequest request)
+        => !string.IsNullOrWhiteSpace(request.Source.CollectionId) &&
+           request is { Adds.Count: 1, Updates.Count: 0, Patches.Count: 0, DeleteIds.Count: 0, DeleteObjectIds.Count: 0 };
 
     /// <summary>
     /// Sends an add that the server would save again on a repeat. The queue records the send first, so that an add
@@ -62,7 +67,7 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         GeoPackageSdkOfflineStoreAdapter journal, FeatureEditRequest request, CancellationToken cancellationToken)
     {
         await EnsureServerAnswersAsync(request.Source, cancellationToken).ConfigureAwait(false);
-        var operationId = await journal.TryBeginUnrepeatableSendAsync(cancellationToken).ConfigureAwait(false)
+        var operationId = await journal.TryBeginUnrepeatableSendAsync(request.Adds[0], cancellationToken).ConfigureAwait(false)
             ?? throw new HonuaIdempotencyNotSupportedException("an OGC API Features item is added");
         FeatureEditResponse response;
         try
@@ -99,15 +104,14 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             await queryClient.QueryAsync(
                 new FeatureQueryRequest { Source = source, Limit = 1, IncludeGeometry = false }, cancellationToken).ConfigureAwait(false);
         }
-        catch (HonuaMobileApiException ex) when (ex.StatusCode is not
-            (HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
+        catch (HonuaMobileApiException ex) when (!MobileSyncProblemHelper.FromException(ex).Retryable)
         {
-            // Any other answer shows that the server is working. The add gets its own.
+            // A final answer shows that the server is working. The add gets its own.
         }
     }
 
     private static bool IsBeforeSending(Exception exception)
-        => exception is ArgumentException or NotSupportedException or HttpRequestException
+        => exception is ArgumentException or NotSupportedException or HonuaMobileAuthException or HttpRequestException
         {
             HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
                 or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError,

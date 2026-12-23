@@ -86,16 +86,47 @@ public sealed class OfflineEditOnceTests
         Assert.Equal("added", Assert.Single(server.Notes).Value);
     }
 
-    [Fact]
-    public async Task OgcAdd_WhileTheServerIsUnavailable_IsSentLater()
+    [Theory]
+    [InlineData(500)]
+    [InlineData(503)]
+    [InlineData(429)]
+    public async Task OgcAdd_WhileTheServerIsUnavailable_IsSentLater(int queryStatus)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.Unavailable, IsQueryUnavailable = true };
+        await using var server = new EditScenarioServer
+        {
+            ReplyTo = _ => EditReply.Unavailable,
+            ReplyToOgcQuery = () => Task.FromResult(queryStatus),
+        };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
         await device.RunScheduledCycleAsync(CycleInterval);
-        server.IsQueryUnavailable = false;
+        server.ReplyToOgcQuery = () => Task.FromResult(200);
         server.ReplyTo = _ => EditReply.Accept;
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Equal("added", Assert.Single(server.Notes).Value);
+    }
+
+    [Fact]
+    public async Task OgcAdd_WhenTheSessionEndsBeforeItIsSent_IsSentAfterTheNextSignIn()
+    {
+        await using var server = new EditScenarioServer();
+        var session = new SessionTokenProvider();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc, tokenProvider: session);
+        await server.StartAsync();
+        await device.QueueAddAsync("add", "added");
+        server.ReplyToOgcQuery = () =>
+        {
+            session.HasEnded = true;
+            return Task.FromResult(200);
+        };
+        await device.RunScheduledCycleAsync(CycleInterval);
+        Assert.Empty(server.ReceivedWrites);
+        server.ReplyToOgcQuery = () => Task.FromResult(200);
+        session.HasEnded = false;
 
         var result = await device.SyncAsync();
 
@@ -126,6 +157,25 @@ public sealed class OfflineEditOnceTests
 
         Assert.Equal("saved", Assert.Single(server.Notes).Value);
         Assert.Equal(["saved", "lost"], server.ReceivedEdits.Select(edit => edit.Note));
+    }
+
+    [Fact]
+    public async Task OgcAdd_WhileAnotherPackageIsUploaded_IsSent()
+    {
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        await device.QueueAddAsync("add", "added");
+        server.ReplyToOgcQuery = async () =>
+        {
+            await device.Journal.GetPendingAsync("other-package", 10);
+            return 200;
+        };
+
+        await device.PushWithEngineAsync();
+
+        Assert.Equal("added", Assert.Single(server.Notes).Value);
+        Assert.Equal(0, await device.Store.CountPendingAsync());
     }
 
     [Theory]

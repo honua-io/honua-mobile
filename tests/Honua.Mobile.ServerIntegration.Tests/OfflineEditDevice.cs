@@ -3,6 +3,7 @@ using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.Sdk.Auth;
 using Honua.Mobile.Sdk.Features;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline;
@@ -35,7 +36,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     public OfflineEditDevice(
         EditScenarioServer server,
         OfflineSetup setup,
-        OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview)
+        OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
+        IAuthTokenProvider? tokenProvider = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
@@ -52,6 +54,11 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
             });
+        if (tokenProvider is not null)
+        {
+            services.AddSingleton(tokenProvider);
+        }
+
         var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock };
         var syncOptions = new OfflineSyncEngineOptions { ConflictStrategy = conflictStrategy };
         var manifest = CreateManifest(setup switch
@@ -85,6 +92,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public HonuaMobileClient OnlineTransport => _services.GetRequiredService<HonuaMobileClient>();
 
+    public IOfflineChangeJournal Journal => _services.GetRequiredService<IOfflineChangeJournal>();
+
     public FeatureSource Source => _source;
 
     public Task QueueAddAsync(string operationId, string note)
@@ -93,8 +102,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
         => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
 
-    public Task QueueAsync(OfflineChangeJournalEntry entry)
-        => _services.GetRequiredService<IOfflineChangeJournal>().EnqueueAsync(entry);
+    public Task QueueAsync(OfflineChangeJournalEntry entry) => Journal.EnqueueAsync(entry);
 
     public OfflineChangeJournalEntry CreateEntry(string operationId, OfflineEditOperationKind kind)
         => new()
@@ -224,4 +232,19 @@ internal sealed class AdjustableClock : TimeProvider
     public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + _offset;
 
     public void Advance(TimeSpan by) => _offset += by;
+}
+
+/// <summary>Gives no token while the user is signed in and fails when the session has ended.</summary>
+internal sealed class SessionTokenProvider : IAuthTokenProvider
+{
+    public bool HasEnded { get; set; }
+
+    public ValueTask<HonuaAuthToken?> GetTokenAsync(CancellationToken ct = default)
+        => HasEnded ? throw new HonuaMobileAuthException("The session has ended.") : ValueTask.FromResult<HonuaAuthToken?>(null);
+
+    public ValueTask<HonuaAuthToken?> RefreshTokenAsync(CancellationToken ct = default) => GetTokenAsync(ct);
+
+    public ValueTask StoreTokenAsync(HonuaAuthToken token, CancellationToken ct = default) => ValueTask.CompletedTask;
+
+    public ValueTask ClearTokenAsync(CancellationToken ct = default) => ValueTask.CompletedTask;
 }

@@ -62,7 +62,8 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
 
-    public bool IsQueryUnavailable { get; set; }
+    /// <summary>Gives the HTTP status of the answer to an OGC API Features query.</summary>
+    public Func<Task<int>> ReplyToOgcQuery { get; set; } = () => Task.FromResult(StatusCodes.Status200OK);
 
     /// <summary>Every edit that arrived, whatever the answer was.</summary>
     public IReadOnlyList<ReceivedEdit> ReceivedEdits => _receivedEdits.ToArray();
@@ -325,16 +326,16 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         });
     }
 
-    private Task HandleOgcQueryAsync(HttpContext context)
+    private async Task HandleOgcQueryAsync(HttpContext context)
     {
-        if (IsQueryUnavailable)
+        context.Response.StatusCode = await ReplyToOgcQuery();
+        if (context.Response.StatusCode != StatusCodes.Status200OK)
         {
-            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            return Task.CompletedTask;
+            return;
         }
 
         Interlocked.Increment(ref _downloads);
-        return context.Response.WriteAsJsonAsync(new
+        await context.Response.WriteAsJsonAsync(new
         {
             type = "FeatureCollection",
             features = Notes.Select(row => ToOgcFeature(row.Key, row.Value)),
