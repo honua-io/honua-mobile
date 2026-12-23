@@ -417,9 +417,11 @@ A download or an expired cache never removes unsent work. A feature with an edit
 queue, failed edits included, keeps its local row, and every other feature is refreshed.
 The first download after the edit has left the queue brings the server's version.
 
-A finished download also removes the cached features that the server no longer has. An
-interrupted download removes nothing, and neither does one that stops at the source's
-`MaxFeatureCount`. This needs an `OfflineSyncQueryClient` in the sync
+A finished download also removes the cached features that the server no longer has. It asks
+the server for each feature that no page had, and removes only the ones that the server does
+not find. When that question gets no answer, or the download was interrupted or stopped at the
+source's `MaxFeatureCount`, nothing is removed. A feature that is new to the device can be
+missed when another one is deleted on the server during the download. The next download brings it. This needs an `OfflineSyncQueryClient` in the sync
 engine, which the registration methods add. Because of it, a row that your app writes to a
 downloaded layer without queueing an edit is gone after the next download.
 

@@ -1,6 +1,7 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Abstractions.Features;
@@ -14,6 +15,9 @@ namespace Honua.Mobile.Offline.Sync;
 /// </summary>
 public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 {
+    /// <summary>Keeps the address of a query by identifiers within the length that servers accept.</summary>
+    private const int MaxFeaturesPerLookup = 100;
+
     private readonly IHonuaFeatureQueryClient _inner;
     private readonly SdkFeatureClient _transport;
     private readonly GeoPackageSdkOfflineStoreAdapter _store;
@@ -51,7 +55,10 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
         var receivedCount = 0L;
         long? matchedCount = null;
         FeatureQueryResult? lastPage = null;
-        var download = new OfflineDownload();
+        var download = new OfflineDownload
+        {
+            FindOnServer = (features, ct) => FindFeaturesAsync(request, features, ct),
+        };
         await foreach (var page in _inner.QueryPagesAsync(wholeLayer, cancellationToken).ConfigureAwait(false))
         {
             if (lastPage is not null)
@@ -72,5 +79,30 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 
         download.LastPage = lastPage;
         yield return lastPage;
+    }
+
+    /// <summary>
+    /// Asks for some features of a download again. A feature that left the area or the filter of the download does not
+    /// come back either.
+    /// </summary>
+    private async IAsyncEnumerable<FeatureQueryResult> FindFeaturesAsync(
+        FeatureQueryRequest request, IReadOnlyList<CachedFeatureKey> features, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var usesTextIds = !string.IsNullOrWhiteSpace(request.Source.CollectionId);
+        foreach (var chunk in features.Chunk(MaxFeaturesPerLookup))
+        {
+            var lookup = request with
+            {
+                FeatureIds = chunk
+                    .Select(feature => (usesTextIds ? feature.TextId : null) ?? feature.ObjectId.ToString(CultureInfo.InvariantCulture))
+                    .ToArray(),
+                Offset = null,
+                Limit = chunk.Length,
+            };
+            await foreach (var page in _inner.QueryPagesAsync(lookup, ct).ConfigureAwait(false))
+            {
+                yield return page;
+            }
+        }
     }
 }

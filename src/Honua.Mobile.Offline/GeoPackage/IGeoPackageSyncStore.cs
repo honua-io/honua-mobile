@@ -244,12 +244,16 @@ public interface IGeoPackageSyncStore
 
     /// <summary>
     /// Finishes a download of the whole layer: removes, in one transaction, the features that no page of the download
-    /// had. Features with a queued edit stay. The default keeps every feature.
+    /// had and that the server confirms it no longer has. Features with a queued edit stay. The default keeps every feature.
     /// </summary>
     /// <param name="layerKey">The layer that was downloaded.</param>
     /// <param name="downloadId">The value that <see cref="SaveDownloadedFeaturesAsync"/> got for every page.</param>
+    /// <param name="findOnServer">
+    /// Asks the server for the features that no page had. When it throws, no feature is removed.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
-    Task CompleteDownloadAsync(string layerKey, string downloadId, CancellationToken ct = default)
+    Task CompleteDownloadAsync(
+        string layerKey, string downloadId, FindServerFeatures findOnServer, CancellationToken ct = default)
         => Task.CompletedTask;
 
     /// <summary>

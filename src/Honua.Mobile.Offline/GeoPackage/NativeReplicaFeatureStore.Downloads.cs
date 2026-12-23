@@ -40,28 +40,31 @@ public sealed partial class NativeReplicaFeatureStore
     }
 
     /// <summary>
-    /// Removes the features that a finished download did not bring, in a single transaction, because the server no
-    /// longer has them. Features with a queued edit stay.
+    /// Removes the features that a finished download did not bring and that the server confirms it no longer has, in a
+    /// single transaction. Features with a queued edit stay. A missing feature can still be on the server: pages by offset
+    /// skip a row when an earlier one is deleted in between, and a local write replaces the mark of the download.
     /// </summary>
-    internal async Task CompleteDownloadAsync(string layerKey, string downloadId, CancellationToken ct)
+    internal async Task CompleteDownloadAsync(string layerKey, string downloadId, FindServerFeatures findOnServer, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(downloadId);
+        ArgumentNullException.ThrowIfNull(findOnServer);
 
         try
         {
+            var missing = await ListFeaturesMissingFromDownloadAsync(layerKey, downloadId, ct).ConfigureAwait(false);
+            var found = missing.Count == 0 ? [] : await findOnServer(missing, ct).ConfigureAwait(false);
+            var foundObjectIds = ParseFeatures(found, activity: null).Select(feature => feature.Parsed.ObjectId).ToHashSet();
+            var deleted = missing.Select(feature => feature.ObjectId).Where(objectId => !foundObjectIds.Contains(objectId)).ToHashSet();
             await RunInWriteTransactionAsync(async connection =>
             {
                 var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
                 var kept = await ReadKeptObjectIdsAsync(connection, layerKey, edits, ct).ConfigureAwait(false);
-                var outdated = (await ReadObjectIdsAsync(
-                        connection, layerKey, "download_id IS NOT $download_id", ct, ("$download_id", downloadId)).ConfigureAwait(false))
-                    .Where(objectId => !kept.Contains(objectId))
-                    .ToArray();
-                await RemoveFeaturesBatchAsync(connection, layerKey, outdated, ct).ConfigureAwait(false);
+                await RemoveFeaturesBatchAsync(
+                    connection, layerKey, deleted.Where(objectId => !kept.Contains(objectId)).ToArray(), ct).ConfigureAwait(false);
                 var edited = await edits.ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
                 await MarkServerFeaturesMissingAsync(
-                    connection, layerKey, downloadId, edited.Where(objectId => !edits.IsAdded(objectId)), ct).ConfigureAwait(false);
+                    connection, layerKey, downloadId, deleted, edited.Where(objectId => !edits.IsAdded(objectId)), ct).ConfigureAwait(false);
                 await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
         }
@@ -69,6 +72,62 @@ public sealed partial class NativeReplicaFeatureStore
         {
             throw GeoPackageStorageProblems.DeleteFailed(ex);
         }
+    }
+
+    private async Task<IReadOnlyList<CachedFeatureKey>> ListFeaturesMissingFromDownloadAsync(
+        string layerKey, string downloadId, CancellationToken ct)
+    {
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var edits = await QueuedFeatureEdits.ReadAsync(lease.Connection, layerKey, ct).ConfigureAwait(false);
+        return await ReadFeaturesMissingFromDownloadAsync(lease.Connection, layerKey, downloadId, edits, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Lists the features that the cache or a queued edit has and the download did not bring. A feature that is added
+    /// offline is not one of them, because the server does not have it yet.
+    /// </summary>
+    private static async Task<IReadOnlyList<CachedFeatureKey>> ReadFeaturesMissingFromDownloadAsync(
+        SqliteConnection connection, string layerKey, string downloadId, QueuedFeatureEdits edits, CancellationToken ct)
+    {
+        var edited = await edits.ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            WITH brought AS (
+                SELECT object_id FROM honua_features WHERE layer_key = $layer_key AND download_id = $download_id
+                UNION
+                SELECT object_id FROM honua_server_features WHERE layer_key = $layer_key AND download_id = $download_id
+            )
+            SELECT object_id, feature_json, TRUE FROM honua_server_features
+            WHERE layer_key = $layer_key AND object_id NOT IN (SELECT object_id FROM brought)
+            UNION ALL
+            SELECT object_id, feature_json, FALSE FROM honua_features
+            WHERE layer_key = $layer_key AND object_id NOT IN (SELECT object_id FROM brought)
+            UNION ALL
+            SELECT value, NULL, FALSE FROM json_each($edited_object_ids)
+            WHERE value NOT IN (SELECT object_id FROM brought);
+            """;
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        command.Parameters.AddWithValue("$download_id", downloadId);
+        command.Parameters.AddWithValue("$edited_object_ids", ToJsonArray(edited));
+
+        var textIds = new Dictionary<long, string?>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var objectId = reader.GetInt64(0);
+            if (reader.GetBoolean(2) || !edits.IsAdded(objectId))
+            {
+                textIds[objectId] = textIds.GetValueOrDefault(objectId) ?? (reader.IsDBNull(1) ? null : ReadTextId(reader.GetString(1)));
+            }
+        }
+
+        return textIds.Select(feature => new CachedFeatureKey(feature.Key, feature.Value)).ToArray();
+    }
+
+    private static string? ReadTextId(string featureJson)
+    {
+        using var feature = JsonDocument.Parse(featureJson);
+        return feature.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
     }
 
     /// <summary>
@@ -115,16 +174,21 @@ public sealed partial class NativeReplicaFeatureStore
         return objectIds;
     }
 
-    /// <summary>Records which of the kept features are no longer on the server, because a whole download did not bring them.</summary>
+    /// <summary>Records which of the kept features are no longer on the server.</summary>
     private static Task MarkServerFeaturesMissingAsync(
-        SqliteConnection connection, string layerKey, string downloadId, IEnumerable<long> keptObjectIds, CancellationToken ct)
+        SqliteConnection connection,
+        string layerKey,
+        string downloadId,
+        IReadOnlySet<long> deletedObjectIds,
+        IEnumerable<long> keptObjectIds,
+        CancellationToken ct)
         => ExecuteReplicaCommandAsync(connection, """
             INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted, has_changed)
-            SELECT $layer, value, NULL, $download_id, TRUE, TRUE FROM json_each($kept_object_ids)
-            WHERE value NOT IN (SELECT object_id FROM honua_features WHERE layer_key = $layer AND download_id = $download_id);
+            SELECT $layer, value, NULL, $download_id, TRUE, TRUE FROM json_each($deleted_and_kept_object_ids);
             UPDATE honua_server_features SET is_deleted = TRUE, has_changed = TRUE, download_id = $download_id
-            WHERE layer_key = $layer AND download_id IS NOT $download_id;
-            """, ct, ("$layer", layerKey), ("$download_id", downloadId), ("$kept_object_ids", ToJsonArray(keptObjectIds)));
+            WHERE layer_key = $layer AND object_id IN (SELECT value FROM json_each($deleted_object_ids));
+            """, ct, ("$layer", layerKey), ("$download_id", downloadId), ("$deleted_object_ids", ToJsonArray(deletedObjectIds)),
+            ("$deleted_and_kept_object_ids", ToJsonArray(keptObjectIds.Where(deletedObjectIds.Contains))));
 
     private async Task RunInWriteTransactionAsync(Func<SqliteConnection, Task> write, CancellationToken ct)
     {
@@ -239,8 +303,14 @@ public sealed partial class NativeReplicaFeatureStore
         // The first row decides the coordinate system of the layer, so the server's rows come first.
         await SaveServerFeaturesAsync(connection, layerKey, downloadId, serverFeatures, edits, unnamed, ct).ConfigureAwait(false);
         await WriteFeaturesCoreAsync(connection, layerKey, ParseFeatures(keptJsons, activity: null), downloadId: null, ct).ConfigureAwait(false);
+        var missing = await ReadFeaturesMissingFromDownloadAsync(connection, layerKey, downloadId, edits, ct).ConfigureAwait(false);
         await MarkServerFeaturesMissingAsync(
-            connection, layerKey, downloadId, keptObjectIds.Where(objectId => !edits.IsAdded(objectId)), ct).ConfigureAwait(false);
+            connection,
+            layerKey,
+            downloadId,
+            missing.Select(feature => feature.ObjectId).ToHashSet(),
+            keptObjectIds.Where(objectId => !edits.IsAdded(objectId)),
+            ct).ConfigureAwait(false);
         await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
     }
 

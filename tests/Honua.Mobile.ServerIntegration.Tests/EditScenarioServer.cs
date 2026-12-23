@@ -98,6 +98,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     /// <summary>Decides, from the zero-based number of the page, whether a download loses its connection there.</summary>
     public Func<int, bool> InterruptsDownloadAt { get; set; } = _ => false;
 
+    /// <summary>Whether a query for features by their IDs loses its connection.</summary>
+    public bool InterruptsQueriesById { get; set; }
+
     public async Task StartAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -389,7 +392,8 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         bool isLastPage;
         do
         {
-            var page = ReadPage(offset, requestedCount == 0 ? StreamPageSize : Math.Min(StreamPageSize, requestedCount - offset));
+            var page = ReadPage(
+                offset, requestedCount == 0 ? StreamPageSize : Math.Min(StreamPageSize, requestedCount - offset), request.ObjectIds);
             if (IsInterrupted(context, page))
             {
                 return;
@@ -408,7 +412,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private async Task HandleRestQueryAsync(HttpContext context)
     {
-        var page = ReadPage(ReadCount(context, "resultOffset") ?? 0, ReadCount(context, "resultRecordCount"));
+        var page = ReadPage(ReadCount(context, "resultOffset") ?? 0, ReadCount(context, "resultRecordCount"), ReadIds(context, "objectIds"));
         if (IsInterrupted(context, page))
         {
             return;
@@ -431,7 +435,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         }
 
         var limit = ReadCount(context, "limit");
-        var page = ReadPage(ReadCount(context, "offset") ?? 0, limit);
+        var page = ReadPage(ReadCount(context, "offset") ?? 0, limit, ReadIds(context, "ids"));
         if (IsInterrupted(context, page))
         {
             return;
@@ -446,23 +450,27 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         });
     }
 
-    /// <summary>Reads one page of the layer in the order of the object IDs. A page without a size has every feature.</summary>
-    private DownloadPage ReadPage(int offset, int? size)
+    /// <summary>
+    /// Reads one page of the layer, or of the features with the given IDs, in the order of the object IDs. A page without
+    /// a size has every feature.
+    /// </summary>
+    private DownloadPage ReadPage(int offset, int? size, IReadOnlyCollection<long>? objectIds = null)
     {
-        if (offset == 0)
+        var isQueryById = objectIds is { Count: > 0 };
+        if (offset == 0 && !isQueryById)
         {
             Interlocked.Increment(ref _downloads);
             _lastPageNumber = -1;
         }
 
-        var remaining = Notes.OrderBy(row => row.Key).Skip(offset).ToArray();
+        var remaining = Notes.Where(row => !isQueryById || objectIds!.Contains(row.Key)).OrderBy(row => row.Key).Skip(offset).ToArray();
         var rows = size is > 0 ? remaining.Take(size.Value).ToArray() : remaining;
-        return new DownloadPage(rows, offset + rows.Length, HasMore: rows.Length < remaining.Length);
+        return new DownloadPage(rows, offset + rows.Length, HasMore: rows.Length < remaining.Length, isQueryById);
     }
 
     private bool IsInterrupted(HttpContext context, DownloadPage page)
     {
-        if (!InterruptsDownloadAt(Interlocked.Increment(ref _lastPageNumber)))
+        if (page.IsQueryById ? !InterruptsQueriesById : !InterruptsDownloadAt(Interlocked.Increment(ref _lastPageNumber)))
         {
             return false;
         }
@@ -470,6 +478,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         context.Abort();
         return true;
     }
+
+    private static long[] ReadIds(HttpContext context, string parameter)
+        => context.Request.Query[parameter].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(ParseItemId).ToArray();
 
     private static int? ReadCount(HttpContext context, string parameter) => ParseCount(context.Request.Query[parameter]);
 
@@ -585,7 +596,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         public IEnumerable<AppliedEdit> All => Adds.Concat(Updates).Concat(Deletes);
     }
 
-    private sealed record DownloadPage(KeyValuePair<long, string>[] Rows, int NextOffset, bool HasMore);
+    private sealed record DownloadPage(KeyValuePair<long, string>[] Rows, int NextOffset, bool HasMore, bool IsQueryById);
 
     private sealed record EditAnswer(EditReply Reply, byte[] Body);
 

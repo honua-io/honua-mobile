@@ -391,7 +391,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""));
         await store.EnqueueAsync(CreateUpdate("other", """{"featureId":"parcel-b"}"""));
 
-        await store.CompleteDownloadAsync("assets", "download-1");
+        await store.CompleteDownloadAsync("assets", "download-1", FindNothing);
         await store.MarkSucceededAsync("other");
 
         var edit = Assert.Single(await store.ListEditsAsync());
@@ -408,8 +408,8 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await store.SaveDownloadedFeaturesAsync("assets", "download-1", ["""{"id":"parcel-a","attributes":{"OBJECTID":42}}"""]);
         await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""), edited);
 
-        await store.CompleteDownloadAsync("assets", "download-2");
-        await store.CompleteDownloadAsync("assets", "download-3");
+        await store.CompleteDownloadAsync("assets", "download-2", FindNothing);
+        await store.CompleteDownloadAsync("assets", "download-3", FindNothing);
 
         Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
         var edit = Assert.Single(await store.ListEditsAsync());
@@ -506,6 +506,27 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task CompleteDownloadAsync_RemovesOnlyTheMissingFeaturesThatTheServerDoesNotFind()
+    {
+        const string found = """{"id":"parcel-a","attributes":{"OBJECTID":1}}""";
+        const string brought = """{"attributes":{"OBJECTID":3}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "first", [found, """{"attributes":{"OBJECTID":2}}""", brought]);
+        await store.SaveDownloadedFeaturesAsync("assets", "second", [brought]);
+        IReadOnlyList<CachedFeatureKey> asked = [];
+
+        await store.CompleteDownloadAsync("assets", "second", (features, _) =>
+        {
+            asked = features;
+            return Task.FromResult<IReadOnlyList<string>>([found]);
+        });
+
+        Assert.Equal([new(1, "parcel-a"), new(2, null)], asked.OrderBy(feature => feature.ObjectId));
+        Assert.Equal([found, brought], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
     public async Task CompleteDownloadAsync_DoesNotReportAFeatureAsDeletedThatTheDownloadBroughtBeforeItsEdit()
     {
         var store = CreateStore();
@@ -513,7 +534,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await store.SaveDownloadedFeaturesAsync("assets", "download", ["""{"attributes":{"OBJECTID":42}}"""]);
         await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"42"}"""));
 
-        await store.CompleteDownloadAsync("assets", "download");
+        await store.CompleteDownloadAsync("assets", "download", FindNothing);
 
         Assert.False(Assert.Single(await store.ListEditsAsync()).IsDeletedOnServer);
     }
@@ -1588,6 +1609,9 @@ DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
             File.Delete(_databasePath);
         }
     }
+
+    private static Task<IReadOnlyList<string>> FindNothing(IReadOnlyList<CachedFeatureKey> features, CancellationToken ct)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 
     private GeoPackageSyncStore CreateStore()
     {

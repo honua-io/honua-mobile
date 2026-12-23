@@ -254,8 +254,9 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => Features.SaveDownloadedFeaturesAsync(layerKey, downloadId, featureJsons, ct);
 
     /// <inheritdoc />
-    public Task CompleteDownloadAsync(string layerKey, string downloadId, CancellationToken ct = default)
-        => Features.CompleteDownloadAsync(layerKey, downloadId, ct);
+    public Task CompleteDownloadAsync(
+        string layerKey, string downloadId, FindServerFeatures findOnServer, CancellationToken ct = default)
+        => Features.CompleteDownloadAsync(layerKey, downloadId, findOnServer, ct);
 
     /// <inheritdoc />
     public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default)

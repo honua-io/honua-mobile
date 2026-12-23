@@ -6,7 +6,6 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.AspNetCore.Http;
-using Xunit.Sdk;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
@@ -268,11 +267,10 @@ public sealed class OfflineEditReviewTests
 
     /// <summary>
     /// The pinned sync engine takes every rejection that mentions a conflict for a version conflict, so the client hides
-    /// the server's reason from it. The next engine package makes that unnecessary (#586). When this test fails, the
-    /// reason is shown: keep only the expectation.
+    /// the server's reason from it. When this test fails, the engine keeps the reason: expect it here.
     /// </summary>
     [Fact]
-    public async Task RejectionThatMentionsAConflict_IsExpectedToShowTheServerReasonOnceIssue586IsDone()
+    public async Task RejectionThatMentionsAConflict_IsListedWithoutTheReasonOfTheServer()
     {
         const string layerAndRejection = """
             {"objectIdField":"objectid","addResults":[],"updateResults":[{"objectId":1,"success":false,
@@ -293,7 +291,8 @@ public sealed class OfflineEditReviewTests
         var edit = Assert.Single(await device.Store.ListEditsAsync());
 
         Assert.Equal(OfflineEditState.Failed, edit.State);
-        Assert.Throws<EqualException>(() => Assert.Equal("The note is in conflict with the naming rule.", edit.Reason));
+        Assert.NotNull(edit.Reason);
+        Assert.DoesNotContain("naming rule", edit.Reason);
     }
 
     private static EditScenarioServer CreateServerThatRefuses(long objectId, EditReply reply)

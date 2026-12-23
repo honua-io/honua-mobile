@@ -205,6 +205,116 @@ public sealed class OfflineDownloadTests
         Assert.Equal(LayerSize - 1, (await device.ReadCacheAsync()).Count);
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task Pull_KeepsTheFeatureThatADeleteMovesBetweenPages(OfflineSetup setup)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        await device.SyncAsync();
+        DuringTheNextDownload(server, () =>
+        {
+            server.Remove(1);
+            return Task.CompletedTask;
+        });
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Empty(server.Notes.Keys.Except((await device.ReadCacheAsync()).Select(row => row.ObjectId)));
+
+        await device.SyncAsync();
+        Assert.Equal(server.Notes.Keys.Order(), (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task EditDuringADownload_IsNotReportedAsDeletedOnTheServer(OfflineSetup setup)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        await device.SyncAsync();
+        DuringTheNextDownload(server, () => device.EditAsync("edit", 1, "mine"));
+
+        await device.SyncAsync();
+
+        Assert.False(Assert.Single(await device.Store.ListEditsAsync()).IsDeletedOnServer);
+        Assert.True(await device.Store.DiscardEditAsync("edit"));
+        Assert.Equal(LayerSize, (await device.ReadCacheAsync()).Count);
+
+        await device.SyncAsync();
+        Assert.Equal("from the server", await device.ReadNoteAsync(1));
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task EditsUploadedDuringADownload_StayInTheCache(OfflineSetup setup)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        await device.SyncAsync();
+        DuringTheNextDownload(server, async () =>
+        {
+            await device.EditAsync("edit", 1, "mine");
+            await device.PushWithEngineAsync();
+        });
+
+        await device.PullWithEngineAsync();
+
+        Assert.Equal("mine", server.Notes[1]);
+        Assert.Equal("mine", await device.ReadNoteAsync(1));
+        Assert.Equal(LayerSize, (await device.ReadCacheAsync()).Count);
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task Pull_RemovesNothing_WhenTheServerDoesNotConfirmTheDeletes(OfflineSetup setup)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        await device.SyncAsync();
+        server.Remove(1);
+        server.InterruptsQueriesById = true;
+
+        var unconfirmed = await device.SyncAsync();
+
+        Assert.True(Assert.Single(unconfirmed.Failures).Retryable);
+        Assert.Equal(LayerSize, (await device.ReadCacheAsync()).Count);
+
+        server.InterruptsQueriesById = false;
+        Assert.Empty((await device.SyncAsync()).Failures);
+        Assert.Equal(LayerSize - 1, (await device.ReadCacheAsync()).Count);
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task Pull_RemovesManyServerDeletesAtOnce(OfflineSetup setup)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        await device.SyncAsync();
+        for (var objectId = 1; objectId <= 250; objectId++)
+        {
+            server.Remove(objectId);
+        }
+
+        Assert.Empty((await device.SyncAsync()).Failures);
+
+        Assert.Equal(server.Notes.Keys.Order(), (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
     [Fact]
     public async Task StreamWithoutItsLastPage_RemovesNothing()
     {
@@ -239,6 +349,21 @@ public sealed class OfflineDownloadTests
         await device.SyncAsync();
 
         Assert.Equal([new(1, "mine")], await device.ReadCacheAsync());
+    }
+
+    /// <summary>Does something once, after the first pages of the next download have arrived.</summary>
+    private static void DuringTheNextDownload(EditScenarioServer server, Func<Task> act)
+    {
+        var hasActed = 0;
+        server.InterruptsDownloadAt = page =>
+        {
+            if (page == 3 && Interlocked.Exchange(ref hasActed, 1) == 0)
+            {
+                act().GetAwaiter().GetResult();
+            }
+
+            return false;
+        };
     }
 
     private static EditScenarioServer CreateServerWithLayer()

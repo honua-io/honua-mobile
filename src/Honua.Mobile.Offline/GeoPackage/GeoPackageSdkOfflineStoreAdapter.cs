@@ -424,7 +424,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     /// <inheritdoc />
     /// <remarks>
     /// Ends a download. When the sync engine has an <see cref="OfflineSyncQueryClient"/>, the features that the download
-    /// did not bring are removed from the cache first.
+    /// did not bring and that the server no longer has are removed from the cache first.
     /// </remarks>
     public async Task SaveCheckpointAsync(OfflineSyncCheckpoint checkpoint, CancellationToken ct = default)
     {
@@ -435,9 +435,10 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         await _downloadGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_downloads.GetValueOrDefault(layerKey) is { HasSavedLastPage: true, HasOverlap: false } download)
+            if (_downloads.GetValueOrDefault(layerKey) is { HasSavedLastPage: true, HasOverlap: false, FindOnServer: { } findOnServer } download)
             {
-                await _store.CompleteDownloadAsync(layerKey, download.Id, ct).ConfigureAwait(false);
+                await _store.CompleteDownloadAsync(
+                    layerKey, download.Id, (features, token) => ReadFoundFeaturesAsync(findOnServer(features, token)), ct).ConfigureAwait(false);
                 _downloads.Remove(layerKey);
             }
         }
@@ -450,6 +451,17 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             GetCheckpointKey(checkpoint.PackageId, checkpoint.SourceId),
             HonuaMobileOfflineJson.Serialize(checkpoint),
             ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<string>> ReadFoundFeaturesAsync(IAsyncEnumerable<FeatureQueryResult> pages)
+    {
+        var featureJsons = new List<string>();
+        await foreach (var page in pages.ConfigureAwait(false))
+        {
+            featureJsons.AddRange(page.Features.Select(feature => SerializeFeatureRecord(feature, page.ObjectIdFieldName, sourceCrs: null)));
+        }
+
+        return featureJsons;
     }
 
     /// <inheritdoc />
