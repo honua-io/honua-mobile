@@ -34,6 +34,52 @@ public sealed class MapLayerTests
         Assert.Empty(map.Errors);
     }
 
+    [Theory]
+    [InlineData(Grpc)]
+    [InlineData(GeoServicesRest)]
+    public async Task Viewport_LoadsAllPages(string transport)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
+        await using var map = await MapUnderTest.ShowAsync(server, transport);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        var drawn = await map.ReadDrawnFeaturesAsync();
+        Assert.Equal(5000, drawn.Select(feature => feature.Id).Distinct().Count());
+        Assert.Equal(5000, drawn.Count);
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 5000, IsPartial: false), Assert.Single(map.Loads));
+    }
+
+    [Theory]
+    [InlineData(Grpc)]
+    [InlineData(GeoServicesRest)]
+    public async Task Viewport_AtTheLimit_IsPartialAndSaysHowManyAreLoaded(string transport)
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
+        await using var map = await MapUnderTest.ShowAsync(server, transport, maxFeaturesPerLayer: 2000);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        var expected = new HonuaMapLayerLoad("hydrants", 2000, IsPartial: true);
+        Assert.Equal(expected, Assert.Single(map.Loads));
+        Assert.Equal(expected, map.Controller.GetLayerLoad("hydrants"));
+        Assert.Equal(2000, (await map.ReadDrawnFeaturesAsync()).Count);
+    }
+
+    [Fact]
+    public async Task LayerThatExactlyFillsTheLimit_IsComplete()
+    {
+        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 2000 });
+        await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest, maxFeaturesPerLayer: 2000);
+
+        await map.AddLayerAsync(CreateFeatureServerLayer());
+        await map.MoveCameraAsync();
+
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 2000, IsPartial: false), Assert.Single(map.Loads));
+    }
+
     [Fact]
     public async Task ProjectedLayer_DrawsInPlace()
     {
@@ -176,12 +222,14 @@ public sealed class MapLayerTests
         private readonly HonuaMapView _view = new();
         private readonly HonuaMapViewHandler _handler;
         private readonly ConcurrentQueue<HonuaMapErrorEventArgs> _errors = new();
+        private readonly ConcurrentQueue<HonuaMapLayerLoad> _loads = new();
         private bool _isConnected = true;
 
         private MapUnderTest(ServiceProvider services, FakeRendererFactory rendererFactory)
         {
             _services = services;
             _view.MapError += (_, error) => _errors.Enqueue(error);
+            _view.LayerLoaded += (_, load) => _loads.Enqueue(load);
             _handler = HonuaMapViewTests.ConnectHandler(_view, services);
             Renderer = rendererFactory.CreatedRenderers.Single();
         }
@@ -199,9 +247,15 @@ public sealed class MapLayerTests
 
         public IReadOnlyCollection<HonuaMapErrorEventArgs> Errors => _errors;
 
-        private HonuaMapController Controller => _handler.ActiveController!;
+        public IReadOnlyCollection<HonuaMapLayerLoad> Loads => _loads;
 
-        public static ServiceProvider CreateServices(MapFeatureServer server, string transport, FakeRendererFactory rendererFactory)
+        public HonuaMapController Controller => _handler.ActiveController!;
+
+        public static ServiceProvider CreateServices(
+            MapFeatureServer server,
+            string transport,
+            FakeRendererFactory rendererFactory,
+            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer)
             => new ServiceCollection()
                 .AddHonuaMobileSdk(new HonuaMobileClientOptions
                 {
@@ -210,13 +264,16 @@ public sealed class MapLayerTests
                     PreferGrpcForFeatureQueries = transport == Grpc,
                     AllowInsecureTransportForDevelopment = true,
                 })
-                .AddHonuaMapsServices(new HonuaMapsOptions().UseRendererFactory(rendererFactory))
+                .AddHonuaMapsServices(new HonuaMapsOptions { MaxFeaturesPerLayer = maxFeaturesPerLayer }.UseRendererFactory(rendererFactory))
                 .BuildServiceProvider();
 
-        public static async Task<MapUnderTest> ShowAsync(MapFeatureServer server, string transport)
+        public static async Task<MapUnderTest> ShowAsync(
+            MapFeatureServer server,
+            string transport,
+            int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer)
         {
             var rendererFactory = new FakeRendererFactory();
-            var map = new MapUnderTest(CreateServices(server, transport, rendererFactory), rendererFactory);
+            var map = new MapUnderTest(CreateServices(server, transport, rendererFactory, maxFeaturesPerLayer), rendererFactory);
             await WaitUntilAsync(() => map.Renderer.UserLocationCalls.Count > 0);
             return map;
         }
@@ -281,7 +338,7 @@ public sealed class MapLayerTests
             return _services.DisposeAsync();
         }
 
-        private int Settled => Renderer.FeatureLayerDataCalls.Count + _errors.Count;
+        private int Settled => _loads.Count + _errors.Count;
 
         private static async Task WaitUntilAsync(Func<bool> condition)
         {

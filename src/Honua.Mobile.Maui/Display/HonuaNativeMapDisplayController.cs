@@ -10,6 +10,15 @@ namespace Honua.Mobile.Maui.Display;
 /// </summary>
 public sealed class HonuaNativeMapDisplayController
 {
+    /// <summary>Largest number of features that one layer loads for a view, unless the app sets another limit.</summary>
+    public const int DefaultMaxFeaturesPerLayer = 10_000;
+
+    /// <summary>
+    /// OGC API Features servers choose a short page when the client asks for none, and the client follows a limited
+    /// number of pages.
+    /// </summary>
+    private const int OgcPageSize = 1000;
+
     private readonly IHonuaNativeMapAdapter _adapter;
     private readonly IHonuaFeatureQueryClient _featureQueryClient;
 
@@ -20,6 +29,12 @@ public sealed class HonuaNativeMapDisplayController
         _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
         _featureQueryClient = featureQueryClient ?? throw new ArgumentNullException(nameof(featureQueryClient));
     }
+
+    /// <summary>
+    /// Largest number of features that one layer loads for a view. At the limit, the result that the adapter receives
+    /// has <see cref="FeatureQueryResult.HasMoreResults"/> set.
+    /// </summary>
+    public int MaxFeaturesPerLayer { get; set; } = DefaultMaxFeaturesPerLayer;
 
     /// <summary>
     /// Applies the scene, sets the viewport, queries visible feature layers, and forwards results to the adapter.
@@ -45,12 +60,50 @@ public sealed class HonuaNativeMapDisplayController
             .Where(layer => layer.IsVisible && layer.Kind == HonuaNativeMapLayerKind.Feature)
             .OrderBy(layer => layer.ZIndex))
         {
-            var query = CreateFeatureQuery(layer, view);
-            var features = await _featureQueryClient.QueryAsync(query, ct).ConfigureAwait(false);
+            var features = await LoadLayerAsync(_featureQueryClient, layer, view, MaxFeaturesPerLayer, ct).ConfigureAwait(false);
             await _adapter.RenderFeaturesAsync(layer, features, ct).ConfigureAwait(false);
         }
 
         await _adapter.RenderAnnotationsAsync(scene.Annotations, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the pages of a feature layer until the layer is complete or <paramref name="maxFeatures"/> are loaded.
+    /// </summary>
+    /// <param name="client">Client that queries the layer.</param>
+    /// <param name="layer">Layer to load.</param>
+    /// <param name="view">Viewport bounds and output CRS.</param>
+    /// <param name="maxFeatures">Largest number of features to load.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// All loaded features in one result. <see cref="FeatureQueryResult.HasMoreResults"/> is <see langword="true"/>
+    /// when the server has more features in the view.
+    /// </returns>
+    public static async Task<FeatureQueryResult> LoadLayerAsync(
+        IHonuaFeatureQueryClient client,
+        HonuaNativeMapLayer layer,
+        HonuaNativeMapViewState view,
+        int maxFeatures = DefaultMaxFeaturesPerLayer,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFeatures);
+
+        var features = new List<FeatureRecord>();
+        var result = new FeatureQueryResult();
+        await foreach (var page in client.QueryPagesAsync(CreateFeatureQuery(layer, view), ct).ConfigureAwait(false))
+        {
+            result = page;
+            var remaining = maxFeatures - features.Count;
+            features.AddRange(page.Features.Take(remaining));
+            if (page.Features.Count > remaining)
+            {
+                result = page with { HasMoreResults = true };
+                break;
+            }
+        }
+
+        return result with { Features = features, NumberReturned = features.Count };
     }
 
     /// <summary>
@@ -69,15 +122,18 @@ public sealed class HonuaNativeMapDisplayController
         layer.Validate();
         view.Validate();
 
+        var source = layer.Source.ToFeatureSource();
+        var isOgcSource = !string.IsNullOrWhiteSpace(source.CollectionId);
         return new FeatureQueryRequest
         {
-            Source = layer.Source.ToFeatureSource(),
+            Source = source,
             Filter = layer.Filter,
             FilterLanguage = layer.FilterLanguage,
             Fields = layer.OutFields.ToArray(),
             IncludeGeometry = true,
             Bbox = view.Extent,
             OutputCrs = view.DisplayCrs,
+            Limit = isOgcSource ? OgcPageSize : null,
         };
     }
 }

@@ -37,7 +37,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
 
     private readonly Dictionary<string, HonuaMapLayerState> _layerStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HonuaAnnotationState> _pushedAnnotations = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (HonuaMapLayerState Layer, Uri? VirtualUri, string? InlineGeoJson)> _latestLayerPayloads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (HonuaMapLayerState Layer, HonuaMapLayerLoad Load, Uri? VirtualUri, string? InlineGeoJson)> _latestLayerPayloads = new(StringComparer.Ordinal);
     private List<string> _layerOrder = [];
 
     private IHonuaMapRenderer? _renderer;
@@ -86,10 +86,26 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     }
 
     internal static HonuaMapController Create(IServiceProvider? services)
-        => new(services?.GetService<IHonuaFeatureQueryClient>(), services?.GetService<IHonuaLocalResourceRegistry>());
+        => new(services?.GetService<IHonuaFeatureQueryClient>(), services?.GetService<IHonuaLocalResourceRegistry>())
+        {
+            MaxFeaturesPerLayer = services?.GetService<HonuaMapsOptions>()?.MaxFeaturesPerLayer
+                ?? HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer,
+        };
 
     /// <summary>Authoritative annotation layer owned by this controller.</summary>
     public HonuaAnnotationLayer Annotations { get; }
+
+    /// <summary>Largest number of features that one layer loads for a view. At the limit, the layer is partial.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The limit is not positive.</exception>
+    public int MaxFeaturesPerLayer
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            field = value;
+        }
+    } = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer;
 
     /// <summary>Base origin used when publishing dynamic feature GeoJSON into <see cref="IHonuaLocalResourceRegistry"/>.</summary>
     public Uri VirtualResourceOrigin { get; init; } = new("https://honua-local.invalid/");
@@ -207,6 +223,19 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
     /// <c>MapError</c> for it.
     /// </summary>
     public event EventHandler<HonuaMapErrorEventArgs>? QueryErrorOccurred;
+
+    /// <summary>Raised when a feature layer shows new features. It says whether the layer is complete.</summary>
+    public event EventHandler<HonuaMapLayerLoad>? LayerLoaded;
+
+    /// <summary>What a feature layer shows now, or <see langword="null"/> when it has not loaded.</summary>
+    public HonuaMapLayerLoad? GetLayerLoad(string layerId)
+    {
+        ArgumentNullException.ThrowIfNull(layerId);
+        lock (_stateGate)
+        {
+            return _latestLayerPayloads.TryGetValue(layerId, out var payload) ? payload.Load : null;
+        }
+    }
 
     /// <summary>
     /// Attaches an <see cref="IHonuaMapRenderer"/> and replays the full authoritative controller snapshot
@@ -695,8 +724,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         var sourceCrs = !string.IsNullOrWhiteSpace(features.Extent?.Crs)
             ? features.Extent.Crs
             : layer.Projection.SourceCrs;
-        var geoJson = SerializeFeatureQueryResultToGeoJson(features, sourceCrs);
-        await PublishLayerGeoJsonAsync(layer, geoJson, ct).ConfigureAwait(false);
+        await PublishLayerAsync(layer, features, sourceCrs, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -910,15 +938,15 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
-            var request = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, viewState);
-            var result = await _featureQueryClient!.QueryAsync(request, ct).ConfigureAwait(false);
+            var result = await HonuaNativeMapDisplayController
+                .LoadLayerAsync(_featureQueryClient!, layer, viewState, MaxFeaturesPerLayer, ct)
+                .ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             var sourceCrs = !string.IsNullOrWhiteSpace(result.Extent?.Crs)
                 ? result.Extent.Crs
-                : (!string.IsNullOrWhiteSpace(request.OutputCrs) ? request.OutputCrs : layer.Projection.SourceCrs);
-            var geoJson = SerializeFeatureQueryResultToGeoJson(result, sourceCrs);
-            await PublishLayerGeoJsonAsync(layer, geoJson, ct, viewportQuery: true).ConfigureAwait(false);
+                : viewState.DisplayCrs;
+            await PublishLayerAsync(layer, result, sourceCrs, ct, viewportQuery: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -947,8 +975,16 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
         }
     }
 
-    private Task PublishLayerGeoJsonAsync(HonuaNativeMapLayer layer, string geoJson, CancellationToken ct, bool viewportQuery = false)
+    private async Task PublishLayerAsync(
+        HonuaNativeMapLayer layer,
+        FeatureQueryResult result,
+        string? sourceCrs,
+        CancellationToken ct,
+        bool viewportQuery = false)
     {
+        var geoJson = SerializeFeatureQueryResultToGeoJson(result, sourceCrs);
+        var load = new HonuaMapLayerLoad(layer.Id, result.Features.Count, result.HasMoreResults);
+        Task dispatch;
         lock (_stateGate)
         {
             ct.ThrowIfCancellationRequested();
@@ -957,7 +993,7 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 || (_hasScene && (!_layerStates.TryGetValue(layer.Id, out var current)
                     || !current.HasSameFeatureQuery(snapshot))))
             {
-                return Task.CompletedTask;
+                return;
             }
 
             Uri? virtualUri = null;
@@ -973,9 +1009,12 @@ public sealed class HonuaMapController : IHonuaNativeMapAdapter, IDisposable
                 inlineGeoJson = geoJson;
             }
 
-            _latestLayerPayloads[layer.Id] = (snapshot, virtualUri, inlineGeoJson);
-            return _renderer?.SetFeatureLayerDataAsync(layer.Id, virtualUri, inlineGeoJson, ct) ?? Task.CompletedTask;
+            _latestLayerPayloads[layer.Id] = (snapshot, load, virtualUri, inlineGeoJson);
+            dispatch = _renderer?.SetFeatureLayerDataAsync(layer.Id, virtualUri, inlineGeoJson, ct) ?? Task.CompletedTask;
         }
+
+        await dispatch.ConfigureAwait(false);
+        LayerLoaded?.Invoke(this, load);
     }
 
     private void InvalidateFeatureDataLocked(string layerId)

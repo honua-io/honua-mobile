@@ -15,7 +15,10 @@ native map renderer:
 - `HonuaNativeMapProjection` declares source and display CRS values. The mobile
   renderer performs projection; this package does not add geometry transforms.
 - `HonuaNativeMapDisplayController` turns visible feature layers into SDK
-  `FeatureQueryRequest` instances using the current `FeatureBoundingBox`.
+  `FeatureQueryRequest` instances using the current `FeatureBoundingBox`. It
+  reads all pages of a layer up to `MaxFeaturesPerLayer` (10,000 by default).
+  The adapter gets one result; `HasMoreResults` is `true` when the layer is not
+  complete.
 - `IHonuaNativeMapAdapter` is the platform renderer boundary for Mapsui,
   platform maps, or a custom native view.
 
@@ -26,7 +29,6 @@ using Honua.Sdk.Abstractions.Features;
 
 builder.Services
     .AddHonuaMobileSdk(clientOptions)
-    .AddHonuaSdkGeoPackageOfflineSync(storeOptions, offlineManifest)
     .AddHonuaNativeDisplay();
 
 builder.Services.AddSingleton<IHonuaNativeMapAdapter>(mapAdapter);

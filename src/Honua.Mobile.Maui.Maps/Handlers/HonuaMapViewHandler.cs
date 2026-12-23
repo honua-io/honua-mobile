@@ -403,12 +403,14 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         if (_activeController is not null)
         {
             _activeController.QueryErrorOccurred -= OnControllerQueryErrorOccurred;
+            _activeController.LayerLoaded -= OnControllerLayerLoaded;
         }
 
         _activeController = controller;
         if (controller is not null)
         {
             controller.QueryErrorOccurred += OnControllerQueryErrorOccurred;
+            controller.LayerLoaded += OnControllerLayerLoaded;
         }
     }
 
@@ -708,11 +710,17 @@ public partial class HonuaMapViewHandler : ViewHandler<IHonuaMapView, MapPlatfor
         VirtualView?.NotifyMapError(e);
     });
 
-    private void OnControllerQueryErrorOccurred(object? sender, HonuaMapErrorEventArgs e) => DispatchRendererNotification(() =>
+    private void OnControllerQueryErrorOccurred(object? sender, HonuaMapErrorEventArgs e)
+        => NotifyViewOf(sender, view => view.NotifyMapError(e));
+
+    private void OnControllerLayerLoaded(object? sender, HonuaMapLayerLoad e)
+        => NotifyViewOf(sender, view => view.NotifyLayerLoaded(e));
+
+    private void NotifyViewOf(object? controller, Action<IHonuaMapView> notify) => DispatchRendererNotification(() =>
     {
-        if (ReferenceEquals(sender, _activeController))
+        if (ReferenceEquals(controller, _activeController) && VirtualView is { } view)
         {
-            VirtualView?.NotifyMapError(e);
+            notify(view);
         }
     });
 

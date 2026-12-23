@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Display;
 using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
@@ -28,6 +29,12 @@ public sealed class HonuaMapsOptions
     internal Action<IServiceCollection>? ProxyAuthorizerRegistration { get; private set; }
 
     internal Action<HonuaVirtualResourceRouterOptions>? RouterConfigurator { get; private set; }
+
+    /// <summary>
+    /// Largest number of features that one layer loads for a view. At the limit, the layer is partial and
+    /// <see cref="HonuaMapView.LayerLoaded"/> says so.
+    /// </summary>
+    public int MaxFeaturesPerLayer { get; set; } = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer;
 
     /// <summary>
     /// Replaces the default <see cref="IHonuaMapRendererFactory"/> with a custom DI-resolved implementation.
@@ -126,6 +133,7 @@ public static class HonuaMapsAppBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         options ??= new HonuaMapsOptions();
+        services.TryAddSingleton(options);
 
         if (options.RendererFactoryRegistration is not null)
         {

@@ -61,6 +61,26 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal("device", Assert.Single(adapter.Annotations).Id);
     }
 
+    [Theory]
+    [InlineData(5, 5, false)]
+    [InlineData(4, 4, true)]
+    [InlineData(3, 3, true)]
+    [InlineData(100, 5, false)]
+    public async Task RefreshAsync_RendersAllPagesUpToTheLimit(int limit, int expectedCount, bool isPartial)
+    {
+        var adapter = new RecordingNativeMapAdapter();
+        var featureClient = new RecordingFeatureQueryClient { PageSizes = [2, 2, 1] };
+        var controller = new HonuaNativeMapDisplayController(adapter, featureClient) { MaxFeaturesPerLayer = limit };
+        var layer = new HonuaNativeMapLayer { Id = "parks", Source = CreateSource("parks") };
+
+        await controller.RefreshAsync(new HonuaNativeMapScene { Layers = [layer] }, CreateView());
+
+        var rendered = Assert.Single(adapter.FeatureRenders).Features;
+        Assert.Equal(Enumerable.Range(1, expectedCount).Select(number => $"{number}"), rendered.Features.Select(feature => feature.Id));
+        Assert.Equal(expectedCount, rendered.NumberReturned);
+        Assert.Equal(isPartial, rendered.HasMoreResults);
+    }
+
     [Fact]
     public async Task RefreshAsync_RejectsDuplicateLayerIds()
     {
@@ -196,26 +216,33 @@ public sealed class HonuaNativeDisplayTests
     {
         public string ProviderName => "recording";
 
+        public int[] PageSizes { get; init; } = [0];
+
         public List<FeatureQueryRequest> Requests { get; } = [];
 
-        public Task<FeatureQueryResult> QueryAsync(
+        public async Task<FeatureQueryResult> QueryAsync(
             FeatureQueryRequest request,
             CancellationToken ct = default)
-        {
-            Requests.Add(request);
-            return Task.FromResult(new FeatureQueryResult
-            {
-                ProviderName = ProviderName,
-                NumberReturned = 0,
-                Features = [],
-            });
-        }
+            => await QueryPagesAsync(request, ct).FirstAsync(ct);
 
         public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
             FeatureQueryRequest request,
             [EnumeratorCancellation] CancellationToken ct = default)
         {
-            yield return await QueryAsync(request, ct);
+            Requests.Add(request);
+            var returned = 0;
+            for (var page = 0; page < PageSizes.Length; page++)
+            {
+                await Task.Yield();
+                yield return new FeatureQueryResult
+                {
+                    ProviderName = ProviderName,
+                    NumberReturned = PageSizes[page],
+                    Features = [.. Enumerable.Range(returned + 1, PageSizes[page]).Select(number => new FeatureRecord { Id = $"{number}" })],
+                    HasMoreResults = page < PageSizes.Length - 1,
+                };
+                returned += PageSizes[page];
+            }
         }
     }
 }

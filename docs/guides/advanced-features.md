@@ -87,6 +87,23 @@ public static async Task ConfigureInspectionSceneAsync(
 
 When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapController` computes minimal `HonuaMapLayerDiff` and `HonuaAnnotationDiff` updates and refreshes visible feature layers on debounced `CameraIdle` events.
 
+A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view:
+
+```csharp
+using Honua.Mobile.Maui.Controls;
+
+public static void ShowPartialLayers(HonuaMapView mapView, Action<string> showMessage)
+{
+    mapView.LayerLoaded += (_, layer) =>
+    {
+        if (layer.IsPartial)
+        {
+            showMessage($"Showing {layer.LoadedCount} features. Zoom in to see all of them.");
+        }
+    };
+}
+```
+
 A layer that cannot be loaded raises `MapError` on the view once for each failed query, with the code `QueryFailed`. The other layers still draw. Handle the event to tell the user that the map is incomplete:
 
 ```csharp
