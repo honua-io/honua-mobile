@@ -91,6 +91,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     /// <summary>The number of features on each page of a layer stream.</summary>
     public int StreamPageSize { get; set; } = 1000;
 
+    /// <summary>The number of pages after which a layer stream ends without its last page.</summary>
+    public int StreamPageLimit { get; set; } = int.MaxValue;
+
     /// <summary>Decides, from the zero-based number of the page, whether a download loses its connection there.</summary>
     public Func<int, bool> InterruptsDownloadAt { get; set; } = _ => false;
 
@@ -375,6 +378,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         var requestedCount = (int)request.ResultRecordCountLong;
         context.Response.ContentType = "application/grpc";
         var offset = 0;
+        var pageCount = 0;
         bool isLastPage;
         do
         {
@@ -390,7 +394,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             message.Features.Add(page.Rows.Select(ToGrpcFeature));
             await WriteGrpcFrameAsync(context, message.ToByteArray());
         }
-        while (!isLastPage);
+        while (!isLastPage && ++pageCount < StreamPageLimit);
 
         context.Response.AppendTrailer("grpc-status", "0");
     }

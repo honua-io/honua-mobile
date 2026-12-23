@@ -281,7 +281,8 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton<SdkOfflineSyncEngine>(sp => new SdkOfflineSyncEngine(
             new OfflineSyncQueryClient(
                 sp.GetRequiredService<IHonuaFeatureQueryClient>(),
-                sp.GetRequiredService<SdkFeatureClient>()),
+                sp.GetRequiredService<SdkFeatureClient>(),
+                sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>()),
             new OfflineSyncEditClient(
                 sp.GetRequiredService<IHonuaFeatureEditClient>(),
                 sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>()),

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Runtime.CompilerServices;
+using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Abstractions.Features;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 
@@ -19,10 +20,17 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     /// <summary>Initializes a new <see cref="OfflineSyncQueryClient"/>.</summary>
     /// <param name="inner">Client that runs the queries.</param>
     /// <param name="transport">Client that <paramref name="inner"/> sends its queries through. It can be the same one.</param>
-    public OfflineSyncQueryClient(IHonuaFeatureQueryClient inner, SdkFeatureClient transport)
+    /// <param name="store">
+    /// Store that the engine saves the downloads in. After each finished download it removes the features that the
+    /// server no longer has.
+    /// </param>
+    public OfflineSyncQueryClient(
+        IHonuaFeatureQueryClient inner, SdkFeatureClient transport, GeoPackageSdkOfflineStoreAdapter store)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        ArgumentNullException.ThrowIfNull(store);
+        store.DownloadsAreWhole = true;
     }
 
     /// <inheritdoc />

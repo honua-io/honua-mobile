@@ -220,10 +220,22 @@ public interface IGeoPackageSyncStore
     /// downloads replace edited features.
     /// </summary>
     /// <param name="layerKey">The layer identifier for the features.</param>
+    /// <param name="downloadId">Identifies the download that the features belong to. Every page of it has the same value.</param>
     /// <param name="featureJsons">The features as the server has them.</param>
     /// <param name="ct">Cancellation token.</param>
-    Task SaveDownloadedFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
+    Task SaveDownloadedFeaturesAsync(
+        string layerKey, string downloadId, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
         => UpsertFeaturesAsync(layerKey, featureJsons, ct);
+
+    /// <summary>
+    /// Finishes a download of the whole layer: removes, in one transaction, the features that no page of the download
+    /// had. Features with a queued edit stay. The default keeps every feature.
+    /// </summary>
+    /// <param name="layerKey">The layer that was downloaded.</param>
+    /// <param name="downloadId">The value that <see cref="SaveDownloadedFeaturesAsync"/> got for every page.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task CompleteDownloadAsync(string layerKey, string downloadId, CancellationToken ct = default)
+        => Task.CompletedTask;
 
     /// <summary>
     /// Deletes a replicated feature from the local cache.

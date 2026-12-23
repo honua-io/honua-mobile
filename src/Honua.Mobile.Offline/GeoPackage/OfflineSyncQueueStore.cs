@@ -820,9 +820,11 @@ WHERE operation_id IN ({idParameters});
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             var keys = ReadFeatureKeys(reader);
+            long? addedObjectId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
             edits.Add(new EditedFeature(
-                reader.IsDBNull(1) ? keys : [.. keys, reader.GetInt64(1).ToString(CultureInfo.InvariantCulture)],
-                IsDelete: reader.GetBoolean(0)));
+                addedObjectId is { } objectId ? [.. keys, objectId.ToString(CultureInfo.InvariantCulture)] : keys,
+                IsDelete: reader.GetBoolean(0),
+                addedObjectId));
         }
 
         return edits;

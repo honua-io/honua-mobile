@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS honua_features (
     geom BLOB,
     updated_at_utc TEXT NOT NULL,
     expires_at_utc TEXT,
+    download_id TEXT,
     min_x DOUBLE,
     min_y DOUBLE,
     max_x DOUBLE,
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS honua_server_features (
     layer_key TEXT NOT NULL,
     object_id INTEGER NOT NULL,
     feature_json TEXT,
+    download_id TEXT NOT NULL,
     PRIMARY KEY (layer_key, object_id)
 );
 
@@ -204,6 +206,7 @@ CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_feature_layers", "feature_table_name", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "download_id", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
@@ -349,7 +352,7 @@ LIMIT 1;
         try
         {
             await RunInWriteTransactionAsync(
-                connection => WriteFeaturesCoreAsync(connection, layerKey, features, ct), ct).ConfigureAwait(false);
+                connection => WriteFeaturesCoreAsync(connection, layerKey, features, downloadId: null, ct), ct).ConfigureAwait(false);
         }
         catch (SqliteException ex)
         {
@@ -992,6 +995,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
   geom = excluded.geom,
   updated_at_utc = excluded.updated_at_utc,
   expires_at_utc = excluded.expires_at_utc,
+  download_id = NULL,
   min_x = excluded.min_x,
   min_y = excluded.min_y,
   max_x = excluded.max_x,
@@ -2799,6 +2803,7 @@ ON CONFLICT(""fid"") DO UPDATE SET
         private readonly SqliteParameter _featureJsonParam;
         private readonly SqliteParameter _geomParam;
         private readonly SqliteParameter _updatedAtParam;
+        private readonly SqliteParameter _downloadIdParam;
         private readonly SqliteParameter _minXParam;
         private readonly SqliteParameter _minYParam;
         private readonly SqliteParameter _maxXParam;
@@ -2832,13 +2837,14 @@ ON CONFLICT(""fid"") DO UPDATE SET
 
             _upsertFeatureCmd = connection.CreateCommand();
             _upsertFeatureCmd.CommandText = @"
-INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, min_x, min_y, max_x, max_y)
-VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $min_x, $min_y, $max_x, $max_y)
+INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, download_id, min_x, min_y, max_x, max_y)
+VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $download_id, $min_x, $min_y, $max_x, $max_y)
 ON CONFLICT(layer_key, object_id) DO UPDATE SET
   feature_json = excluded.feature_json,
   geom = excluded.geom,
   updated_at_utc = excluded.updated_at_utc,
   expires_at_utc = excluded.expires_at_utc,
+  download_id = excluded.download_id,
   min_x = excluded.min_x,
   min_y = excluded.min_y,
   max_x = excluded.max_x,
@@ -2850,6 +2856,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
             _geomParam = _upsertFeatureCmd.Parameters.Add("$geom", SqliteType.Blob);
             _updatedAtParam = _upsertFeatureCmd.Parameters.Add("$updated_at_utc", SqliteType.Text);
             _upsertFeatureCmd.Parameters.AddWithValue("$expires_at_utc", OfflineSqliteConnectionFactory.ToDbValue(expiresAtUtc));
+            _downloadIdParam = _upsertFeatureCmd.Parameters.Add("$download_id", SqliteType.Text);
             _minXParam = _upsertFeatureCmd.Parameters.Add("$min_x", SqliteType.Real);
             _minYParam = _upsertFeatureCmd.Parameters.Add("$min_y", SqliteType.Real);
             _maxXParam = _upsertFeatureCmd.Parameters.Add("$max_x", SqliteType.Real);
@@ -2903,7 +2910,7 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
             _deleteIndexKeyCmd.Prepare();
         }
 
-        public async Task WriteAsync(FeatureCacheRecord feature, string featureJson, CancellationToken ct)
+        public async Task WriteAsync(FeatureCacheRecord feature, string featureJson, string? downloadId, CancellationToken ct)
         {
             var objectId = feature.ObjectId;
             var geometry = feature.Geometry;
@@ -2928,6 +2935,7 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
             _featureJsonParam.Value = featureJson;
             _geomParam.Value = gpkgGeometryBlob is not null ? gpkgGeometryBlob : DBNull.Value;
             _updatedAtParam.Value = _timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
+            _downloadIdParam.Value = OfflineSqliteConnectionFactory.ToDbValue(downloadId);
             _minXParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MinX);
             _minYParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MinY);
             _maxXParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MaxX);

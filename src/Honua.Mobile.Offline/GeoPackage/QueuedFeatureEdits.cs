@@ -14,10 +14,19 @@ internal sealed class QueuedFeatureEdits
 {
     private readonly HashSet<string> _editedKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _deletedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<long> _addedObjectIds = [];
 
     private QueuedFeatureEdits()
     {
     }
+
+    /// <summary>False when an edit names no feature, so that it is not known which cached row shows it.</summary>
+    public bool NameEveryFeature { get; private set; } = true;
+
+    /// <summary>The object IDs of the edited features that come from the server and were not added offline.</summary>
+    public IEnumerable<long> ServerObjectIds => EditedObjectIds.Where(objectId => !_addedObjectIds.Contains(objectId));
+
+    private IEnumerable<long> EditedObjectIds => _editedKeys.Select(ToObjectId).OfType<long>();
 
     private bool HasNamesThatAreNotObjectIds { get; set; }
 
@@ -39,10 +48,7 @@ internal sealed class QueuedFeatureEdits
     /// <summary>Lists the object IDs of the edited features that have a cached row.</summary>
     public async Task<IReadOnlySet<long>> ReadCachedObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
-        var objectIds = _editedKeys
-            .Select(key => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : (long?)null)
-            .OfType<long>()
-            .ToHashSet();
+        var objectIds = EditedObjectIds.ToHashSet();
         if (!HasNamesThatAreNotObjectIds)
         {
             return objectIds;
@@ -65,11 +71,16 @@ internal sealed class QueuedFeatureEdits
 
     private void Add(EditedFeature edit)
     {
+        NameEveryFeature &= edit.Keys.Count > 0;
+        if (edit.AddedObjectId is { } addedObjectId)
+        {
+            _addedObjectIds.Add(addedObjectId);
+        }
+
         foreach (var key in edit.Keys)
         {
-            var isObjectId = long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId);
-            var normalizedKey = isObjectId ? ToKey(objectId) : key;
-            HasNamesThatAreNotObjectIds |= !isObjectId;
+            var normalizedKey = ToObjectId(key) is { } objectId ? ToKey(objectId) : key;
+            HasNamesThatAreNotObjectIds |= ToObjectId(key) is null;
             _editedKeys.Add(normalizedKey);
             if (edit.IsDelete)
             {
@@ -82,8 +93,11 @@ internal sealed class QueuedFeatureEdits
         => keys.Contains(ToKey(objectId)) ||
            (HasNamesThatAreNotObjectIds && OfflineEditFeatureKeys.Read(featureJson).Any(keys.Contains));
 
+    private static long? ToObjectId(string key)
+        => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : null;
+
     private static string ToKey(long objectId) => objectId.ToString(CultureInfo.InvariantCulture);
 }
 
-/// <summary>The identifiers of the features that one queued edit changes.</summary>
-internal sealed record EditedFeature(IReadOnlyCollection<string> Keys, bool IsDelete);
+/// <summary>The identifiers of the features that one queued edit changes, and the local object ID of a feature that it adds.</summary>
+internal sealed record EditedFeature(IReadOnlyCollection<string> Keys, bool IsDelete, long? AddedObjectId);

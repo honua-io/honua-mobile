@@ -1,6 +1,7 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Runtime.CompilerServices;
@@ -25,6 +26,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     private readonly IGeoPackageSyncStore _store;
     private readonly string? _nativeJournalProtocol;
 
+    /// <summary>The download in progress for each layer. The sync engine reads the checkpoint, saves the pages and saves the checkpoint.</summary>
+    private readonly ConcurrentDictionary<string, string> _downloadIds = new(StringComparer.Ordinal);
+
     /// <summary>The operation ID of each claimed add. The sync engine sends the feature object that it got from the claim.</summary>
     private readonly ConditionalWeakTable<FeatureEditFeature, string> _claimedAdds = new();
 
@@ -46,6 +50,12 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                 System.Text.Encoding.UTF8.GetBytes(nativeJournalScope)));
     }
 
+    /// <summary>
+    /// Whether a saved checkpoint means that every feature of the source arrived. <see cref="OfflineSyncQueryClient"/>
+    /// makes sure of that. Without it a source can stop early, so a missing feature does not mean that it was deleted.
+    /// </summary>
+    internal bool DownloadsAreWhole { get; set; }
+
     /// <summary>Records claims and outcomes for the sync run in progress.</summary>
     internal OfflinePushLedger? PushLedger { get; set; }
 
@@ -62,7 +72,8 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         var featureJsons = page.Result.Features
             .Select(feature => SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs))
             .ToList();
-        await _store.SaveDownloadedFeaturesAsync(layerKey, featureJsons, ct).ConfigureAwait(false);
+        var downloadId = _downloadIds.GetOrAdd(layerKey, _ => Guid.NewGuid().ToString("N"));
+        await _store.SaveDownloadedFeaturesAsync(layerKey, downloadId, featureJsons, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -228,6 +239,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
+        _downloadIds.TryRemove(GetPackageSourceKey(packageId, sourceId), out _);
         var value = await _store.GetSyncCursorAsync(GetCheckpointKey(packageId, sourceId), ct).ConfigureAwait(false);
         return string.IsNullOrWhiteSpace(value)
             ? null
@@ -235,11 +247,21 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Ends a download. When the sync engine has an <see cref="OfflineSyncQueryClient"/>, the features that the download
+    /// did not bring are removed from the cache first.
+    /// </remarks>
     public async Task SaveCheckpointAsync(OfflineSyncCheckpoint checkpoint, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var layerKey = GetPackageSourceKey(checkpoint.PackageId, checkpoint.SourceId);
+        if (_downloadIds.TryRemove(layerKey, out var downloadId) && DownloadsAreWhole)
+        {
+            await _store.CompleteDownloadAsync(layerKey, downloadId, ct).ConfigureAwait(false);
+        }
+
         await _store.SetSyncCursorAsync(
             GetCheckpointKey(checkpoint.PackageId, checkpoint.SourceId),
             HonuaMobileOfflineJson.Serialize(checkpoint),
