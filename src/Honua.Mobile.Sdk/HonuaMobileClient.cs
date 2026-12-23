@@ -45,26 +45,42 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     private int _hasObservedBearerSession;
 
     /// <summary>
-    /// Initializes a new <see cref="HonuaMobileClient"/> with the supplied HTTP client and options.
+    /// Initializes a new <see cref="HonuaMobileClient"/> that owns its HTTP transport and enforces
+    /// <see cref="HonuaMobileClientOptions.CertificatePins"/> on it.
     /// </summary>
-    /// <param name="httpClient">The <see cref="HttpClient"/> used for REST requests.</param>
     /// <param name="options">Configuration controlling endpoints, authentication, and transport preferences.</param>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="httpClient"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
-    public HonuaMobileClient(HttpClient httpClient, HonuaMobileClientOptions options)
-        : this(httpClient, options, authTokenProvider: null)
+    /// <param name="authTokenProvider">Optional provider that resolves API-key or bearer-token credentials.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    public HonuaMobileClient(HonuaMobileClientOptions options, IAuthTokenProvider? authTokenProvider = null)
+        : this(
+            CreateHttpClient(HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(options), ownsTransport: true),
+            options,
+            authTokenProvider)
     {
     }
 
     /// <summary>
-    /// Initializes a new <see cref="HonuaMobileClient"/> with the supplied HTTP client, options, and auth token provider.
+    /// Initializes a new <see cref="HonuaMobileClient"/> that sends REST requests through <paramref name="transport"/>.
     /// </summary>
-    /// <param name="httpClient">The <see cref="HttpClient"/> used for REST requests.</param>
+    /// <param name="transport">
+    /// HTTP transport for REST requests. The client turns off its automatic redirects and follows redirects
+    /// itself, so credentials never leave the configured server. The caller keeps ownership and applies
+    /// <see cref="HonuaMobileClientOptions.CertificatePins"/> to it.
+    /// </param>
     /// <param name="options">Configuration controlling endpoints, authentication, and transport preferences.</param>
     /// <param name="authTokenProvider">Optional provider that resolves API-key or bearer-token credentials.</param>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="httpClient"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
-    public HonuaMobileClient(HttpClient httpClient, HonuaMobileClientOptions options, IAuthTokenProvider? authTokenProvider)
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="transport"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    public HonuaMobileClient(
+        HttpMessageHandler transport,
+        HonuaMobileClientOptions options,
+        IAuthTokenProvider? authTokenProvider = null)
+        : this(CreateHttpClient(transport, ownsTransport: false), options, authTokenProvider)
     {
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    }
+
+    internal HonuaMobileClient(HttpClient http, HonuaMobileClientOptions options, IAuthTokenProvider? authTokenProvider)
+    {
+        _http = http;
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _authTokenProvider = authTokenProvider ?? options.AuthTokenProvider;
         _baseUri = options.BaseUri;
@@ -113,9 +129,8 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
     /// clients) and map views can compose directly with mobile auth.
     /// </summary>
     /// <param name="innerHandler">
-    /// Optional inner <see cref="HttpMessageHandler"/>. When omitted, a new
-    /// <see cref="HttpClientHandler"/> is created with <see cref="HonuaMobileClientOptions.CertificatePins"/>
-    /// applied when configured.
+    /// Optional inner <see cref="HttpMessageHandler"/>. When omitted, a transport is created with
+    /// <see cref="HonuaMobileClientOptions.CertificatePins"/> applied when configured.
     /// </param>
     /// <returns>A configured <see cref="HonuaAuthHttpMessageHandler"/>.</returns>
     public HonuaAuthHttpMessageHandler CreateAuthenticatedHttpHandler(HttpMessageHandler? innerHandler = null)
@@ -132,8 +147,9 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             CredentialOrigins = GetHonuaOrigins(_options),
         };
 
-        var primary = innerHandler ?? HonuaCertificatePinning.CreatePinnedHttpClientHandler(_options.CertificatePins);
-        return new HonuaAuthHttpMessageHandler(handlerOptions, primary);
+        return new HonuaAuthHttpMessageHandler(
+            handlerOptions,
+            innerHandler ?? HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(_options));
     }
 
     /// <summary>
@@ -180,6 +196,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
         _streamingSdkHttp.Dispose();
         _sdkHttp.Dispose();
+        _http.Dispose();
     }
 
     /// <inheritdoc />
@@ -241,18 +258,22 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
     private CancellationTokenSource CreateStreamingRequestDeadline(CancellationToken ct)
     {
-        // HttpClient.Timeout ends at headers for streamed responses. Keep the shorter
-        // configured deadline active through the SDK's read of the response body.
-        var timeout = _requestTimeout;
-        var transportTimeout = _http.Timeout;
-        if (transportTimeout != Timeout.InfiniteTimeSpan && (timeout == Timeout.InfiniteTimeSpan || transportTimeout < timeout))
-        {
-            timeout = transportTimeout;
-        }
-
+        // HttpClient.Timeout ends at headers for streamed responses. Keep the configured
+        // deadline active through the SDK's read of the response body.
         var deadline = CreateLinkedDisposeCancellation(ct);
-        deadline.CancelAfter(timeout);
+        deadline.CancelAfter(_requestTimeout);
         return deadline;
+    }
+
+    private static HttpClient CreateHttpClient(HttpMessageHandler transport, bool ownsTransport)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+
+        // Every request already runs under HonuaMobileClientOptions.Timeout.
+        return new HttpClient(new HonuaCredentialSafeRedirectHandler(transport), disposeHandler: ownsTransport)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
     }
 
     private HttpClient CreateSdkHttpClient(HttpCompletionOption completionOption)

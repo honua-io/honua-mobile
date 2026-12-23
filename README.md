@@ -152,6 +152,7 @@ See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 ### Mobile Transport Security & Auth
 
 - **Endpoint security (`HonuaEndpointSecurity`)** -- requires HTTPS by default, with opt-in local-development loopback support including Android emulator `10.0.2.2`
+- **Credential-safe redirects (`HonuaCredentialSafeRedirectHandler`)** -- every client, hand-built or registered, sends credentials only to the configured server and drops them when a redirect leaves it
 - **SPKI certificate pinning (`HonuaCertificatePinning`)** -- opt-in RFC 7469 SubjectPublicKeyInfo SHA-256 pinning (strictly additive to platform TLS chain validation, fail-closed on chain errors) configurable via `HonuaMobileClientOptions.CertificatePins`
 - **Reusable authenticated middleware (`HonuaAuthHttpMessageHandler`)** -- attaches bearer or API-key credentials, enforces transport security, and fails closed when a bearer session expires (never downgrading to a fallback API key); compose directly with `Honua.Sdk.*` clients and map views via `AddHonuaMobileAuthHandler()` or `client.CreateAuthenticatedHttpHandler(...)`
 

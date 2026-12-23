@@ -51,8 +51,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
             server.BaseUri,
             Path.Combine(_rootDirectory, "evidence"));
 
-        using var http = new HttpClient();
-        using var client = CreateMobileClient(http, config);
+        using var client = CreateMobileClient(config);
         var result = await RunHarnessAsync(
             config,
             new HonuaMobileSdkFeatureClient(client),
@@ -204,8 +203,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
     internal static async Task RunCloudHarnessAsync(AcceptanceHarnessConfiguration config)
     {
-        using var http = new HttpClient();
-        using var client = CreateMobileClient(http, config);
+        using var client = CreateMobileClient(config);
         var fixture = new CloudFixtureRows(client, config);
         var result = await RunHarnessAsync(
             config,
@@ -1872,10 +1870,9 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
         }
     }
 
-    private static HonuaMobileClient CreateMobileClient(HttpClient http, AcceptanceHarnessConfiguration config)
+    private static HonuaMobileClient CreateMobileClient(AcceptanceHarnessConfiguration config)
     {
         return new HonuaMobileClient(
-            http,
             new HonuaMobileClientOptions
             {
                 BaseUri = config.BaseUri,

@@ -156,7 +156,8 @@ public static class HonuaCertificatePinning
 
     /// <summary>
     /// Creates an <see cref="HttpClientHandler"/> with SPKI certificate pinning attached when
-    /// <paramref name="pins"/> is non-empty, or default platform validation when empty.
+    /// <paramref name="pins"/> is non-empty, or default platform validation when empty. Automatic redirects are
+    /// off: wrap the handler in <see cref="HonuaCredentialSafeRedirectHandler"/> to follow them.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
     /// <returns>A configured <see cref="HttpClientHandler"/>.</returns>
@@ -166,7 +167,7 @@ public static class HonuaCertificatePinning
         ArgumentNullException.ThrowIfNull(pins);
 
         var callback = CreateValidationCallback(pins);
-        var handler = new HttpClientHandler();
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
         if (callback is not null)
         {
             handler.ServerCertificateCustomValidationCallback = callback;
@@ -178,7 +179,8 @@ public static class HonuaCertificatePinning
     /// <summary>
     /// Creates a <see cref="SocketsHttpHandler"/> configured with a bounded
     /// <see cref="SocketsHttpHandler.PooledConnectionLifetime"/> and SPKI certificate pinning when
-    /// <paramref name="pins"/> is non-empty.
+    /// <paramref name="pins"/> is non-empty. Automatic redirects are off: wrap the handler in
+    /// <see cref="HonuaCredentialSafeRedirectHandler"/> to follow them.
     /// </summary>
     /// <param name="pins">Configured Base64 SPKI SHA-256 pins.</param>
     /// <param name="pinnedHosts">
@@ -199,6 +201,7 @@ public static class HonuaCertificatePinning
         var callback = CreateRemoteCertificateValidationCallback(pins, pinnedHosts);
         var handler = new SocketsHttpHandler
         {
+            AllowAutoRedirect = false,
             PooledConnectionLifetime = pooledConnectionLifetime ?? DefaultPooledConnectionLifetime,
         };
 
@@ -208,6 +211,21 @@ public static class HonuaCertificatePinning
         }
 
         return handler;
+    }
+
+    /// <summary>
+    /// Creates the transport for <paramref name="options"/>: its certificate pins are enforced for its Honua
+    /// hosts, and other hosts keep normal platform validation.
+    /// </summary>
+    /// <param name="options">The client options holding the server addresses and pins.</param>
+    /// <returns>A configured <see cref="SocketsHttpHandler"/>.</returns>
+    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
+    public static SocketsHttpHandler CreatePinnedSocketsHttpHandler(HonuaMobileClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return CreatePinnedSocketsHttpHandler(
+            options.CertificatePins,
+            [.. HonuaMobileClient.GetHonuaOrigins(options).Select(origin => origin.Host)]);
     }
 
     internal static bool IsTrustedForHost(

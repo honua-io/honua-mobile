@@ -222,7 +222,6 @@ public sealed class OfflineServerIntegrationTests : IDisposable
     private static HonuaMobileClient CreateMobileClient(HonuaIntegrationServer server)
     {
         return new HonuaMobileClient(
-            new HttpClient(),
             new HonuaMobileClientOptions
             {
                 BaseUri = server.BaseUri,

@@ -476,7 +476,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
     {
         var recordedRequests = new List<(Uri Uri, string? Auth, string? ApiKey, string? Range)>();
 
-        using var httpClient = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        using var transport = new StubHttpMessageHandler((req, _) =>
         {
             recordedRequests.Add((
                 req.RequestUri!,
@@ -517,7 +517,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
             response.Headers.TryAddWithoutValidation("Authorization", "Bearer leaked-token");
             response.Headers.TryAddWithoutValidation("X-API-Key", "leaked-key");
             return Task.FromResult(response);
-        }));
+        });
 
         var tokenStore = new InMemoryAuthTokenStore();
         await tokenStore.WriteAsync(new HonuaAuthToken(
@@ -525,7 +525,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
             "honua-secret-bearer",
             refreshToken: null,
             expiresAtUtc: DateTimeOffset.UtcNow.AddHours(1)));
-        var tokenProvider = new RefreshingAuthTokenProvider(tokenStore, new HttpClient());
+        var tokenProvider = new RefreshingAuthTokenProvider(tokenStore);
         var authorizer = new AuthTokenProviderMapProxyAuthorizer(tokenProvider);
 
         var options = new HonuaVirtualResourceRouterOptions
@@ -538,7 +538,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
 
         using var archives = new FileSystemOfflineArchiveStore();
         var registry = new HonuaLocalResourceRegistry(archives);
-        using var router = new HonuaVirtualResourceRouter(registry, options, authorizer, httpClient);
+        using var router = new HonuaVirtualResourceRouter(registry, options, authorizer, transport);
 
         // 1. Honua server request attaches Bearer token, preserves 206 + Content-Range, strips Set-Cookie/auth, buffers seekably.
         using var serverResp = await router.HandleAsync(new HonuaVirtualRequest
@@ -645,7 +645,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
             "live-bearer",
             refreshToken: null,
             expiresAtUtc: DateTimeOffset.UtcNow.AddHours(1)));
-        var tokenProvider = new RefreshingAuthTokenProvider(tokenStore, new HttpClient());
+        var tokenProvider = new RefreshingAuthTokenProvider(tokenStore);
         var clientOptions = new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.example"),
@@ -840,7 +840,7 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         });
 
         using var mobileClient = new HonuaMobileClient(
-            new HttpClient(controlHandler),
+            controlHandler,
             new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://api.honua.test"),

@@ -156,12 +156,11 @@ public sealed class SdkServerIntegrationTests
             ObjectId = 42,
         };
         const string listPath = "/rest/services/assets/FeatureServer/0/42/attachments";
-        using var http = new HttpClient();
-        using var nativeClient = new HonuaMobileClient(http, new HonuaMobileClientOptions { BaseUri = server.BaseUri });
+        using var nativeClient = new HonuaMobileClient(new HonuaMobileClientOptions { BaseUri = server.BaseUri });
         await Assert.ThrowsAsync<Honua.Sdk.Grpc.HonuaGrpcException>(() => nativeClient.ListAttachmentsAsync(request));
         Assert.False(server.Received("GET", listPath));
 
-        using var compatibilityClient = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        using var compatibilityClient = new HonuaMobileClient(new HonuaMobileClientOptions
         {
             BaseUri = server.BaseUri,
             AllowRestFallbackOnGrpcFailure = true,
@@ -246,10 +245,8 @@ public sealed class SdkServerIntegrationTests
             "expired-access-token",
             "refresh-token",
             DateTimeOffset.UtcNow.AddMinutes(-5)));
-        using var http = new HttpClient { BaseAddress = server.BaseUri };
         var provider = new RefreshingAuthTokenProvider(
             store,
-            http,
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = server.Uri("/oauth/token"),
@@ -277,7 +274,7 @@ public sealed class SdkServerIntegrationTests
             PreferGrpcForFeatureEdits = false,
         };
 
-        return new HonuaMobileClient(new HttpClient(), options);
+        return new HonuaMobileClient(options);
     }
 
     private static JsonElement CreateOgcFeature(string id, string name)
