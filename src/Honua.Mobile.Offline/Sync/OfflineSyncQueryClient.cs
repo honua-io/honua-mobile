@@ -2,8 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 
@@ -117,23 +119,45 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     /// Asks for some features of a download again. A feature that left the area or the filter of the download does not
     /// come back either.
     /// </summary>
-    private async IAsyncEnumerable<FeatureQueryResult> FindFeaturesAsync(
-        FeatureQueryRequest request, IReadOnlyList<CachedFeatureKey> features, [EnumeratorCancellation] CancellationToken ct)
+    private async Task<IReadOnlyList<FeatureQueryResult>> FindFeaturesAsync(
+        FeatureQueryRequest request, IReadOnlyList<CachedFeatureKey> features, CancellationToken ct)
     {
-        var usesTextIds = !string.IsNullOrWhiteSpace(request.Source.CollectionId);
-        foreach (var chunk in features.Chunk(MaxFeaturesPerLookup))
+        var isCollection = !string.IsNullOrWhiteSpace(request.Source.CollectionId);
+        var ids = features.Select(feature =>
+            (isCollection ? feature.ServerId : null) ?? feature.ObjectId.ToString(CultureInfo.InvariantCulture));
+        var pages = new List<FeatureQueryResult>();
+        foreach (var chunk in ids.Chunk(MaxFeaturesPerLookup))
         {
-            var lookup = request with
-            {
-                FeatureIds = chunk
-                    .Select(feature => (usesTextIds ? feature.TextId : null) ?? feature.ObjectId.ToString(CultureInfo.InvariantCulture))
-                    .ToArray(),
-                Offset = null,
-                Limit = chunk.Length,
-            };
+            await FindFeaturesAsync(request, chunk, pages, ct).ConfigureAwait(false);
+        }
+
+        return pages;
+    }
+
+    /// <summary>
+    /// Adds the features with the given IDs to <paramref name="pages"/>. A collection refuses the whole query when one ID
+    /// does not have the format of its IDs, such as the local ID of a feature that was added offline. No feature of the
+    /// collection has such an ID, so the others are asked for without it.
+    /// </summary>
+    private async Task FindFeaturesAsync(
+        FeatureQueryRequest request, ArraySegment<string> ids, List<FeatureQueryResult> pages, CancellationToken ct)
+    {
+        try
+        {
+            var lookup = request with { FeatureIds = ids, Offset = null, Limit = ids.Count };
             await foreach (var (page, _) in ReadToTheEndAsync(lookup, ct).ConfigureAwait(false))
             {
-                yield return page;
+                pages.Add(page);
+            }
+        }
+        catch (HonuaException ex) when (
+            ex.HttpStatus == (int)HttpStatusCode.BadRequest && !string.IsNullOrWhiteSpace(request.Source.CollectionId))
+        {
+            if (ids.Count > 1)
+            {
+                var half = ids.Count / 2;
+                await FindFeaturesAsync(request, ids[..half], pages, ct).ConfigureAwait(false);
+                await FindFeaturesAsync(request, ids[half..], pages, ct).ConfigureAwait(false);
             }
         }
     }

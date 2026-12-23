@@ -17,7 +17,7 @@ internal sealed class OfflineDownload
     public FeatureQueryResult? LastPage { get; set; }
 
     /// <summary>Queries the source of the download for some of its features, or null when the download cannot be completed.</summary>
-    public Func<IReadOnlyList<CachedFeatureKey>, CancellationToken, IAsyncEnumerable<FeatureQueryResult>>? FindOnServer { get; init; }
+    public Func<IReadOnlyList<CachedFeatureKey>, CancellationToken, Task<IReadOnlyList<FeatureQueryResult>>>? FindOnServer { get; init; }
 
     public bool HasSavedPages { get; set; }
 

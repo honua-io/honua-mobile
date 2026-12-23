@@ -206,13 +206,16 @@ public sealed class OfflineDownloadTests
     }
 
     [Theory]
-    [InlineData(OfflineSetup.SdkOverGrpc)]
-    [InlineData(OfflineSetup.SdkOverRest)]
-    [InlineData(OfflineSetup.SdkOverOgc)]
-    public async Task Pull_KeepsTheFeatureThatADeleteMovesBetweenPages(OfflineSetup setup)
+    [InlineData(OfflineSetup.SdkOverGrpc, "")]
+    [InlineData(OfflineSetup.SdkOverRest, "")]
+    [InlineData(OfflineSetup.SdkOverOgc, "")]
+    [InlineData(OfflineSetup.SdkOverOgc, "9000")]
+    [InlineData(OfflineSetup.SdkOverOgc, "site-")]
+    public async Task Pull_KeepsTheFeatureThatADeleteMovesBetweenPages(OfflineSetup setup, string itemIdPrefix)
     {
         await using var server = CreateServerWithLayer();
         await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        server.ItemIdPrefix = itemIdPrefix;
         await server.StartAsync();
         await device.SyncAsync();
         DuringTheNextDownload(server, () =>
@@ -228,6 +231,25 @@ public sealed class OfflineDownloadTests
 
         await device.SyncAsync();
         Assert.Equal(server.Notes.Keys.Order(), (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
+    [Fact]
+    public async Task UploadedAdd_IsShownOnce_WhenTheServerRefusesItsLocalId()
+    {
+        await using var server = new EditScenarioServer { ItemIdPrefix = "site-" };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        server.Seed(1, "first");
+        server.Seed(2, "first");
+        await server.StartAsync();
+        await device.SyncAsync();
+        await device.AddAsync("add", -1, "mine");
+        server.Remove(1);
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(1, result.Succeeded);
+        Assert.Equal(["first", "mine"], (await device.ReadCacheAsync()).Select(row => row.Note).Order());
     }
 
     [Theory]

@@ -101,6 +101,12 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     /// <summary>Whether a query for features by their IDs gets an empty page, although more features follow.</summary>
     public bool HoldsBackFeaturesById { get; set; }
 
+    /// <summary>
+    /// What comes before the object ID in the ID of an OGC API Features item. When it is a text, a query for an ID in
+    /// another format is refused.
+    /// </summary>
+    public string ItemIdPrefix { get; set; } = string.Empty;
+
     public async Task StartAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -388,7 +394,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private async Task HandleRestQueryAsync(HttpContext context)
     {
-        var page = ReadPage(ReadCount(context, "resultOffset") ?? 0, ReadCount(context, "resultRecordCount"), ReadIds(context, "objectIds"));
+        var page = ReadPage(ReadCount(context, "resultOffset") ?? 0, ReadCount(context, "resultRecordCount"), ReadIds(context.Request.Query["objectIds"]));
         if (IsInterrupted(context, page))
         {
             return;
@@ -411,14 +417,23 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         }
 
         var limit = ReadCount(context, "limit");
-        var ids = ReadIds(context, "ids");
-        var page = ReadPage(ReadCount(context, "offset") ?? 0, limit, ids);
+        var ids = context.Request.Query["ids"].ToString();
+        if (!long.TryParse($"{ItemIdPrefix}0", out _) && ids.Length > 0 && !ids.Split(',').All(id => id.StartsWith(ItemIdPrefix, StringComparison.Ordinal)))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var objectIds = ids.Split(',').Where(id => id.StartsWith(ItemIdPrefix, StringComparison.Ordinal)).Select(id => id[ItemIdPrefix.Length..]);
+        var page = ids.Length > 0 && !objectIds.Any()
+            ? new DownloadPage([], 0, HasMore: false, IsQueryById: true)
+            : ReadPage(ReadCount(context, "offset") ?? 0, limit, ReadIds(string.Join(',', objectIds)));
         if (IsInterrupted(context, page))
         {
             return;
         }
 
-        var next = new { rel = "next", href = $"{RestUri}{context.Request.Path.Value!.TrimStart('/')}?limit={limit}&offset={page.NextOffset}&ids={string.Join(',', ids)}" };
+        var next = new { rel = "next", href = $"{RestUri}{context.Request.Path.Value!.TrimStart('/')}?limit={limit}&offset={page.NextOffset}&ids={ids}" };
         await context.Response.WriteAsJsonAsync(new
         {
             type = "FeatureCollection",
@@ -457,8 +472,8 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         return true;
     }
 
-    private static long[] ReadIds(HttpContext context, string parameter)
-        => context.Request.Query[parameter].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(ParseItemId).ToArray();
+    private static long[] ReadIds(StringValues ids)
+        => ids.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
 
     private static int? ReadCount(HttpContext context, string parameter) => ParseCount(context.Request.Query[parameter]);
 
@@ -473,11 +488,11 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         return feature;
     }
 
-    private static object ToOgcFeature(long objectId, string note)
+    private object ToOgcFeature(long objectId, string note)
         => new
         {
             type = "Feature",
-            id = objectId.ToString(CultureInfo.InvariantCulture),
+            id = $"{ItemIdPrefix}{objectId}",
             geometry = (object?)null,
             properties = new { objectid = objectId, note },
         };
@@ -531,7 +546,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private static string ReadNote(JsonElement feature) => ReadAttributes(feature).GetProperty("note").GetString()!;
 
-    private static long ParseItemId(string itemId) => long.Parse(itemId, CultureInfo.InvariantCulture);
+    private long ParseItemId(string itemId) => long.Parse(itemId[ItemIdPrefix.Length..], CultureInfo.InvariantCulture);
 
     private static EditResult ToGrpcResult(AppliedEdit edit) => new() { ObjectId = edit.ObjectId, Success = true };
 

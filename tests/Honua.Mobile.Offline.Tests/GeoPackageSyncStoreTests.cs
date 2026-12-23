@@ -506,6 +506,19 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ReleaseClaimAsync_KeepsTheOutcomeOfAnEditThatIsInConflict()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(CreateUpdate("edit", """{"objectId":1}"""));
+        await store.MarkConflictAsync("edit", "changed on the server", errorCode: 409);
+
+        await store.ReleaseClaimAsync("edit", TimeSpan.Zero);
+
+        Assert.Equal(OfflineEditState.Conflicted, Assert.Single(await store.ListEditsAsync()).State);
+    }
+
+    [Fact]
     public async Task CompleteDownloadAsync_RemovesOnlyTheMissingFeaturesThatTheServerDoesNotFind()
     {
         const string found = """{"id":"parcel-a","attributes":{"OBJECTID":1}}""";

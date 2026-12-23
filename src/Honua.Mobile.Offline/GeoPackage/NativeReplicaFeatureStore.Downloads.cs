@@ -110,21 +110,21 @@ public sealed partial class NativeReplicaFeatureStore
         command.Parameters.AddWithValue("$download_id", downloadId);
         command.Parameters.AddWithValue("$edited_object_ids", ToJsonArray(edited));
 
-        var textIds = new Dictionary<long, string?>();
+        var serverIds = new Dictionary<long, string?>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             var objectId = reader.GetInt64(0);
             if (reader.GetBoolean(2) || !edits.IsAdded(objectId))
             {
-                textIds[objectId] = textIds.GetValueOrDefault(objectId) ?? (reader.IsDBNull(1) ? null : ReadTextId(reader.GetString(1)));
+                serverIds[objectId] = serverIds.GetValueOrDefault(objectId) ?? (reader.IsDBNull(1) ? null : ReadServerId(reader.GetString(1)));
             }
         }
 
-        return textIds.Select(feature => new CachedFeatureKey(feature.Key, feature.Value)).ToArray();
+        return serverIds.Select(feature => new CachedFeatureKey(feature.Key, feature.Value)).ToArray();
     }
 
-    private static string? ReadTextId(string featureJson)
+    private static string? ReadServerId(string featureJson)
     {
         using var feature = JsonDocument.Parse(featureJson);
         return feature.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;

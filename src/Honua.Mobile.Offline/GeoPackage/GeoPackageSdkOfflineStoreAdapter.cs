@@ -448,7 +448,13 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             if (_downloads.GetValueOrDefault(layerKey) is { HasSavedLastPage: true, HasOverlap: false, FindOnServer: { } findOnServer } download)
             {
                 await _store.CompleteDownloadAsync(
-                    layerKey, download.Id, (features, token) => ReadFoundFeaturesAsync(findOnServer(features, token)), ct).ConfigureAwait(false);
+                    layerKey,
+                    download.Id,
+                    async (features, token) => (await findOnServer(features, token).ConfigureAwait(false))
+                        .SelectMany(page => page.Features.Select(
+                            feature => SerializeFeatureRecord(feature, page.ObjectIdFieldName, sourceCrs: null)))
+                        .ToArray(),
+                    ct).ConfigureAwait(false);
                 _downloads.Remove(layerKey);
             }
         }
@@ -461,17 +467,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             GetCheckpointKey(checkpoint.PackageId, checkpoint.SourceId),
             HonuaMobileOfflineJson.Serialize(checkpoint),
             ct).ConfigureAwait(false);
-    }
-
-    private static async Task<IReadOnlyList<string>> ReadFoundFeaturesAsync(IAsyncEnumerable<FeatureQueryResult> pages)
-    {
-        var featureJsons = new List<string>();
-        await foreach (var page in pages.ConfigureAwait(false))
-        {
-            featureJsons.AddRange(page.Features.Select(feature => SerializeFeatureRecord(feature, page.ObjectIdFieldName, sourceCrs: null)));
-        }
-
-        return featureJsons;
     }
 
     /// <inheritdoc />
@@ -759,14 +754,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             }
         }
 
-        // Edits can name the feature by this ID, so the cached row has to keep it.
-        var textId = long.TryParse(feature.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? null : feature.Id;
-        return SerializeCachedFeature(attributes, feature.Geometry, sourceCrs, cacheId, globalId: null, textId);
+        // Edits and queries can name the feature by this ID, so the cached row has to keep it.
+        var serverId = feature.Id == cacheId?.ToString(CultureInfo.InvariantCulture) ? null : feature.Id;
+        return SerializeCachedFeature(attributes, feature.Geometry, sourceCrs, cacheId, globalId: null, serverId);
     }
 
     internal static string SerializeCachedFeature(
         IReadOnlyDictionary<string, JsonElement> attributes, JsonElement? geometry, string? sourceCrs,
-        long? objectId, string? globalId, string? textId = null)
+        long? objectId, string? globalId, string? serverId = null)
     {
         return SerializeJson(writer =>
         {
@@ -779,9 +774,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             {
                 writer.WriteString("globalId", globalId);
             }
-            if (!string.IsNullOrEmpty(textId))
+            if (!string.IsNullOrEmpty(serverId))
             {
-                writer.WriteString("id", textId);
+                writer.WriteString("id", serverId);
             }
             writer.WritePropertyName("attributes");
             WriteJsonObject(writer, attributes);

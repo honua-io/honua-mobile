@@ -5,8 +5,8 @@ namespace Honua.Mobile.Offline.GeoPackage;
 
 /// <summary>Names a feature that a download did not bring.</summary>
 /// <param name="ObjectId">The object ID of the feature in the cache.</param>
-/// <param name="TextId">The identifier of the feature on a server that does not use object IDs, or null.</param>
-public readonly record struct CachedFeatureKey(long ObjectId, string? TextId);
+/// <param name="ServerId">The identifier of the feature on the server when that is not the object ID, or null.</param>
+public readonly record struct CachedFeatureKey(long ObjectId, string? ServerId);
 
 /// <summary>Asks the server for features and returns the JSON of each one that it still has.</summary>
 /// <param name="features">The features to look for.</param>

@@ -528,7 +528,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
 
     /// <summary>
     /// Returns a claimed operation to the queue without recording an outcome. The operation keeps its counts
-    /// and is not claimed again until <paramref name="delay"/> has passed.
+    /// and is not claimed again until <paramref name="delay"/> has passed. One that already has an outcome keeps it.
     /// </summary>
     public Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
         => UpdateOperationAsync(
@@ -539,6 +539,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             claimed_at_utc = NULL
             """,
             ct,
+            condition: "status = 'in_progress'",
             ("$next_attempt_at_utc", delay <= TimeSpan.Zero ? DBNull.Value : ToDbTimestamp(Now + AddJitter(delay))));
 
     /// <summary>
