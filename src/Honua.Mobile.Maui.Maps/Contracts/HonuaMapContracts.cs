@@ -783,7 +783,15 @@ public sealed class HonuaMapTappedEventArgs : EventArgs
     public HonuaScreenPoint ScreenPoint { get; }
 }
 
-/// <summary>Event payload emitted when the map renderer encounters an error.</summary>
+/// <summary>What a feature layer shows for the current view.</summary>
+/// <param name="LayerId">Identifier of the layer.</param>
+/// <param name="LoadedCount">Number of features that are loaded.</param>
+/// <param name="IsPartial">
+/// <see langword="true"/> when the server has more features in the view than the layer loaded.
+/// </param>
+public sealed record HonuaMapLayerLoad(string LayerId, int LoadedCount, bool IsPartial);
+
+/// <summary>Event payload emitted when the map renderer or a feature layer query fails.</summary>
 public sealed class HonuaMapErrorEventArgs : EventArgs
 {
     /// <summary>Initializes a new <see cref="HonuaMapErrorEventArgs"/>.</summary>

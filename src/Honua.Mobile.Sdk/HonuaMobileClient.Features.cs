@@ -17,6 +17,8 @@ public sealed partial class HonuaMobileClient
     /// Queries features through the SDK provider-neutral feature contract.
     /// OGC collection sources are handled by <see cref="HonuaOgcFeaturesClient"/>;
     /// FeatureServer sources prefer gRPC when configured and otherwise use <see cref="HonuaFeatureServerClient"/>.
+    /// When an OGC server answers in another coordinate system than <see cref="FeatureQueryRequest.OutputCrs"/>, each
+    /// geometry has a <c>crs</c> member with the identifier that the server states.
     /// </summary>
     /// <param name="request">SDK feature query request.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -27,7 +29,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            return await SendAsync(() => _ogcFeaturesClient.QueryAsync(request, ct), ct).ConfigureAwait(false);
+            return await SendAsync(() => QueryOgcAsync(request, ct), ct).ConfigureAwait(false);
         }
 
         if (HasFeatureServerSource(request.Source))
@@ -39,11 +41,15 @@ public sealed partial class HonuaMobileClient
     }
 
     /// <summary>
-    /// Streams feature query pages through the SDK provider-neutral feature contract.
+    /// Streams feature query pages through the SDK provider-neutral feature contract. Geometries state an unrequested
+    /// coordinate system as they do for <see cref="QueryAsync"/>.
     /// </summary>
     /// <param name="request">SDK feature query request.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>An async sequence of provider-neutral feature query pages.</returns>
+    /// <exception cref="HonuaIncompletePagesException">
+    /// A REST server has more features than the pages before this exception, and paging cannot reach them.
+    /// </exception>
     public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
         FeatureQueryRequest request,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -52,7 +58,7 @@ public sealed partial class HonuaMobileClient
 
         if (HasOgcSource(request.Source))
         {
-            await foreach (var page in SendPagesAsync(_ogcFeaturesClient.QueryPagesAsync(request, ct), ct).ConfigureAwait(false))
+            await foreach (var page in SendPagesAsync(QueryOgcPagesAsync(request, ct), ct).ConfigureAwait(false))
             {
                 yield return page;
             }
@@ -196,12 +202,6 @@ public sealed partial class HonuaMobileClient
                 : null,
             token => QueryFeatureServerSdkRestPagesAsync(request, token),
             ct);
-
-    private IAsyncEnumerable<FeatureQueryResult> QueryFeatureServerSdkRestPagesAsync(FeatureQueryRequest request, CancellationToken ct)
-    {
-        EnsureFeatureQueryRestAllowed();
-        return _featureServerClient.QueryPagesAsync(request, ct);
-    }
 
     private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(
         FeatureEditRequest request, string? idempotencyKey, CancellationToken ct)

@@ -291,7 +291,7 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
 
     private HttpClient CreateSdkHttpClient(HttpCompletionOption completionOption)
     {
-        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, SendAsync, completionOption, _requestTimeout))
+        var client = new HttpClient(new AuthenticatedSdkHttpMessageHandler(_http, PrepareSdkRequestAsync, KeepRestAnswer, SendAsync, completionOption, _requestTimeout))
         {
             BaseAddress = _baseUri,
             Timeout = Timeout.InfiniteTimeSpan,
@@ -305,18 +305,21 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
         private readonly HttpClient _inner;
         private readonly HttpCompletionOption _completionOption;
         private readonly Func<HttpRequestMessage, CancellationToken, ValueTask> _authenticate;
+        private readonly Action<HttpResponseMessage> _inspectResponse;
         private readonly Func<Func<Task<HttpResponseMessage>>, CancellationToken, Task<HttpResponseMessage>> _describeFailure;
         private readonly TimeSpan _timeout;
 
         public AuthenticatedSdkHttpMessageHandler(
             HttpClient inner,
             Func<HttpRequestMessage, CancellationToken, ValueTask> authenticate,
+            Action<HttpResponseMessage> inspectResponse,
             Func<Func<Task<HttpResponseMessage>>, CancellationToken, Task<HttpResponseMessage>> describeFailure,
             HttpCompletionOption completionOption,
             TimeSpan timeout)
         {
             _inner = inner;
             _authenticate = authenticate;
+            _inspectResponse = inspectResponse;
             _describeFailure = describeFailure;
             _completionOption = completionOption;
             _timeout = timeout;
@@ -329,13 +332,15 @@ public sealed partial class HonuaMobileClient : IDisposable, IAsyncDisposable
             using var forwarded = CloneRequestForForwarding(request);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(_timeout);
-            return await _describeFailure(
+            var response = await _describeFailure(
                 async () =>
                 {
                     await _authenticate(forwarded, deadline.Token).ConfigureAwait(false);
                     return await _inner.SendAsync(forwarded, _completionOption, deadline.Token).ConfigureAwait(false);
                 },
                 cancellationToken).ConfigureAwait(false);
+            _inspectResponse(response);
+            return response;
         }
 
         private static HttpRequestMessage CloneRequestForForwarding(HttpRequestMessage request)

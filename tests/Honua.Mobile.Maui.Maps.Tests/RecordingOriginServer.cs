@@ -41,7 +41,9 @@ internal sealed class RecordingOriginServer : IAsyncDisposable
         var app = builder.Build();
         app.Run(async context =>
         {
+            context.Request.EnableBuffering();
             receivedRequests.Enqueue(await DescribeAsync(context.Request));
+            context.Request.Body.Position = 0;
             await respond(context);
         });
 
@@ -59,7 +61,7 @@ internal sealed class RecordingOriginServer : IAsyncDisposable
             description.AppendLine($"{header.Key}: {header.Value}");
         }
 
-        using var body = new StreamReader(request.Body);
+        using var body = new StreamReader(request.Body, leaveOpen: true);
         return description.Append(await body.ReadToEndAsync()).ToString();
     }
 }

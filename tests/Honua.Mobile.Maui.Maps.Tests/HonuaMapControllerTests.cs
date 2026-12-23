@@ -18,7 +18,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task SetSceneAndAnnotations_EmitMinimalDiffsAndSkipNoOpUpdates()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
 
@@ -81,7 +81,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task AttachDetachReattach_ReplaysFullAuthoritativeSnapshotToNewRenderer()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var style = HonuaMapStyleSource.FromUri(new Uri("https://app.honua.local/styles/streets.json"));
         await controller.SetStyleAsync(style);
         await controller.SetCameraAsync(new HonuaCameraUpdate { Center = new HonuaMapCoordinate(21.3, -157.8), Zoom = 11 });
@@ -117,7 +117,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task AttachRenderer_ReplaysTheCurrentSceneAfterPendingSetup()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         await controller.SetSceneAsync(new HonuaNativeMapScene { Layers = [CreateLayer("previous", zIndex: 1)] });
         var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renderer = new FakeHonuaMapRenderer { InteractionOptionsCompletion = pending.Task };
@@ -197,7 +197,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task FirstScene_ReconcilesStagedDataBeforeANewerSceneRemovesALayer()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
         var changed = CreateLayer("changed", zIndex: 1) with { Filter = "old" };
@@ -267,7 +267,7 @@ public sealed class HonuaMapControllerTests
         var latest = queryClient.Requests.Last();
         Assert.Equal("new", latest.Filter);
         Assert.Equal(["name"], latest.Fields);
-        Assert.Equal(bounds, latest.Bbox);
+        Assert.Equal(bounds with { Crs = HonuaNativeMapProjection.Crs84 }, latest.Bbox);
         slowQuery.SetResult(Result("superseded"));
         await pending;
         await controller.RenderFeaturesAsync(layer, Result("late-legacy"));
@@ -357,7 +357,7 @@ public sealed class HonuaMapControllerTests
     [Fact]
     public async Task SetSceneAsync_OrderOnlyChangeWithSameZIndex_DispatchesNonEmptyDiff()
     {
-        using var controller = new HonuaMapController();
+        using var controller = new HonuaMapController(new FakeFeatureQueryClient());
         var renderer = new FakeHonuaMapRenderer();
         await controller.AttachRendererAsync(renderer);
 
@@ -378,6 +378,27 @@ public sealed class HonuaMapControllerTests
         Assert.Empty(orderDiff.RemovedIds);
         Assert.Equal(["beta", "alpha"], orderDiff.LayerOrder);
         Assert.True(HonuaMapLayerDiff.Empty.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("007")]
+    [InlineData("9007199254740993123")]
+    [InlineData("0d4b7f8e-93c1-4a53-8f0e-2f4d9f8a7c11")]
+    public async Task RenderFeaturesAsync_CarriesTheExactIdInAProperty(string id)
+    {
+        using var controller = new HonuaMapController();
+        var renderer = new FakeHonuaMapRenderer();
+        await controller.AttachRendererAsync(renderer);
+
+        await controller.RenderFeaturesAsync(CreateLayer("poi", zIndex: 1), new FeatureQueryResult
+        {
+            Features = [new FeatureRecord { Id = id, Attributes = new Dictionary<string, JsonElement> { ["honua:id"] = JsonSerializer.SerializeToElement("from the data") } }],
+        });
+
+        using var collection = JsonDocument.Parse(Assert.Single(renderer.FeatureLayerDataCalls).InlineGeoJson!);
+        var property = Assert.Single(collection.RootElement.GetProperty("features")[0].GetProperty("properties").EnumerateObject());
+        Assert.Equal("honua:id", property.Name);
+        Assert.Equal(id, property.Value.GetString());
     }
 
     [Fact]

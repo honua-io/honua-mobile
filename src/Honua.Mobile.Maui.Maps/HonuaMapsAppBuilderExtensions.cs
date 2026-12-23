@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Honua.Mobile.Maui.Controls;
+using Honua.Mobile.Maui.Display;
 using Honua.Mobile.Maui.Location;
 using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
@@ -28,6 +29,12 @@ public sealed class HonuaMapsOptions
     internal Action<IServiceCollection>? ProxyAuthorizerRegistration { get; private set; }
 
     internal Action<HonuaVirtualResourceRouterOptions>? RouterConfigurator { get; private set; }
+
+    /// <summary>
+    /// Largest number of features that one layer loads for a view. At the limit, the layer is partial and
+    /// <see cref="HonuaMapView.LayerLoaded"/> says so.
+    /// </summary>
+    public int MaxFeaturesPerLayer { get; set; } = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer;
 
     /// <summary>
     /// Replaces the default <see cref="IHonuaMapRendererFactory"/> with a custom DI-resolved implementation.
@@ -93,7 +100,9 @@ public static class HonuaMapsAppBuilderExtensions
 {
     /// <summary>
     /// Registers <see cref="HonuaMapView"/> with <see cref="HonuaMapViewHandler"/> along with default
-    /// renderer factory, local resource registry, archive store, proxy authorizer, and virtual resource router services.
+    /// renderer factory, local resource registry, archive store, proxy authorizer, virtual resource router services,
+    /// and a <see cref="Func{TResult}"/> that creates a <see cref="HonuaMapController"/>. The app disposes the controllers
+    /// that it creates.
     /// </summary>
     /// <param name="builder">The MAUI application builder.</param>
     /// <param name="configure">Optional configuration callback.</param>
@@ -125,6 +134,7 @@ public static class HonuaMapsAppBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         options ??= new HonuaMapsOptions();
+        services.TryAddSingleton(options);
 
         if (options.RendererFactoryRegistration is not null)
         {
@@ -185,6 +195,9 @@ public static class HonuaMapsAppBuilderExtensions
                 sp.GetRequiredService<IHonuaLocalResourceRegistry>(),
                 sp.GetRequiredService<HonuaVirtualResourceRouterOptions>(),
                 sp.GetService<IHonuaMapProxyAuthorizer>()));
+
+        // The container keeps every disposable that it resolves until it is disposed itself, so it hands out the factory.
+        services.TryAddSingleton<Func<HonuaMapController>>(sp => () => HonuaMapController.Create(sp));
 
         return services;
     }

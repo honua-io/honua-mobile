@@ -268,7 +268,7 @@ var terrainUrl = scene.TerrainUrl;
 | Unit | ✅ | every PR | Across the SDK, Offline, and MAUI .NET projects |
 | Integration (in-process loopback) | ✅ | every PR | `Honua.Mobile.ServerIntegration.Tests` against a real ASP.NET Core loopback server |
 | Smoke | ✅ | every PR | `Honua.Mobile.Smoke.Tests` (`quality-gates` job) |
-| Map host | ✅ | every PR | Bridge and wire-contract suites under `src/Honua.Mobile.MapHost/tests/`, plus a Chromium render of the built host |
+| Map host | ✅ | every PR | Bridge and wire-contract suites under `src/Honua.Mobile.MapHost/tests/`, plus touch, id, sprite and render tests of the built host in Chromium and WebKit at scale 1, 2 and 3 |
 | Live server (Docker image) | Required | every PR via the `Live Server Integration` workflow (hard gate) | `LiveHonuaServerInteractionTests` (incl. unary + server-streaming live gRPC); Testcontainers spins up `honuaio/honua-server:nightly` + PostGIS with the vendored seed at `tests/seed/mobile-offline-demo-v1.sql` |
 | Cloud acceptance (staging) | 🟡 | manual `workflow_dispatch` | `DisconnectedFieldWorkflowAcceptanceTests`; production promotion blocked on honua-server#965 |
 | Installed Android app | Passed on emulator | Field Android end-to-end workflow | Field captures an inspection photo offline, reopens the outbox after a restart, syncs with Honua Server, and compares the downloaded photo with the device copy. [Device test coverage](docs/guides/validation-strategy.md#installed-field-app) |

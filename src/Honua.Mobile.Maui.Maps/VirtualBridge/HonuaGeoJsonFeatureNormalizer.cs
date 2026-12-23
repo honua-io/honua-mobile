@@ -14,6 +14,12 @@ namespace Honua.Mobile.Maui.Maps.VirtualBridge;
 /// </summary>
 public sealed class HonuaGeoJsonFeatureNormalizer
 {
+    /// <summary>
+    /// The feature property that carries the exact id to the map host, which reads the same name. The map engine turns
+    /// GeoJSON ids into numbers.
+    /// </summary>
+    internal const string ExactIdProperty = "honua:id";
+
     private static readonly HonuaFeatureReprojector DefaultReprojector = new();
     private readonly HonuaFeatureReprojector _reprojector;
 
@@ -105,22 +111,22 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         writer.WritePropertyName("properties");
-        if (featureRoot.TryGetProperty("properties", out var propertiesElement)
-            && propertiesElement.ValueKind == JsonValueKind.Object)
+        writer.WriteStartObject();
+        if ((featureRoot.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+            || (featureRoot.TryGetProperty("attributes", out properties) && properties.ValueKind == JsonValueKind.Object))
         {
-            propertiesElement.WriteTo(writer);
-        }
-        else if (featureRoot.TryGetProperty("attributes", out var attributesElement)
-            && attributesElement.ValueKind == JsonValueKind.Object)
-        {
-            attributesElement.WriteTo(writer);
-        }
-        else
-        {
-            writer.WriteStartObject();
-            writer.WriteEndObject();
+            foreach (var property in properties.EnumerateObject().Where(property => !property.NameEquals(ExactIdProperty)))
+            {
+                property.WriteTo(writer);
+            }
         }
 
+        if (idElement.ValueKind != JsonValueKind.Undefined)
+        {
+            writer.WriteString(ExactIdProperty, idElement.ToString());
+        }
+
+        writer.WriteEndObject();
         writer.WriteEndObject();
     }
 
@@ -135,6 +141,11 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         if (geometryElement.ValueKind != JsonValueKind.Object)
         {
             return null;
+        }
+
+        if (TryGetStatedCrs(geometryElement) is { } crs && ResolveSpatialReference(crs) is null)
+        {
+            throw new NotSupportedException($"The coordinate system '{crs}' is not supported.");
         }
 
         var sourceSr = TryExtractSpatialReference(geometryElement)
@@ -153,6 +164,10 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         if (geometryElement.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String)
         {
             ntsGeometry = GeoJsonGeometryConverter.ReadGeometry(geometryElement);
+            if (HasLatitudeFirst(geometryElement))
+            {
+                ntsGeometry?.Apply(new AxisOrderSwap());
+            }
         }
         else
         {
@@ -219,13 +234,26 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             }
         }
 
-        if (element.TryGetProperty("crs", out var crsProp) && crsProp.ValueKind == JsonValueKind.String)
-        {
-            return ResolveSpatialReference(crsProp.GetString());
-        }
-
-        return null;
+        return ResolveSpatialReference(TryGetStatedCrs(element));
     }
+
+    private static string? TryGetStatedCrs(JsonElement element)
+        => element.TryGetProperty("crs", out var crs) && crs.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(crs.GetString())
+            ? crs.GetString()
+            : null;
+
+    /// <summary>
+    /// The OGC identifier of EPSG code 4326 has the axis order of the registry, which is latitude first. The short form
+    /// means longitude first here. The device cannot convert other geographic coordinate systems.
+    /// </summary>
+    private static bool HasLatitudeFirst(JsonElement geometry)
+        => TryGetStatedCrs(geometry)?.Trim() is { } crs
+            && (crs.StartsWith("http", StringComparison.OrdinalIgnoreCase) || crs.StartsWith("urn:", StringComparison.OrdinalIgnoreCase))
+            && ResolveSpatialReference(crs) is { Code: 4326 }
+            && !IsCrs84(crs);
+
+    /// <summary>CRS84h is CRS84 with a height.</summary>
+    private static bool IsCrs84(string crs) => crs[(crs.LastIndexOfAny(['/', ':']) + 1)..].ToUpperInvariant() is "CRS84" or "CRS84H";
 
     internal static HonuaSpatialReference? ResolveSpatialReference(string? crs)
     {
@@ -235,9 +263,7 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         var trimmed = crs.Trim();
-        if (trimmed.Equals("CRS84", StringComparison.OrdinalIgnoreCase)
-            || trimmed.EndsWith("/CRS84", StringComparison.OrdinalIgnoreCase)
-            || trimmed.EndsWith(":CRS84", StringComparison.OrdinalIgnoreCase))
+        if (IsCrs84(trimmed))
         {
             return HonuaSpatialReference.Wgs84;
         }
@@ -248,5 +274,19 @@ public sealed class HonuaGeoJsonFeatureNormalizer
         }
 
         return HonuaSpatialReference.TryParse(trimmed, out var parsed) ? parsed : null;
+    }
+
+    private sealed class AxisOrderSwap : ICoordinateSequenceFilter
+    {
+        public bool Done => false;
+
+        public bool GeometryChanged => true;
+
+        public void Filter(CoordinateSequence sequence, int index)
+        {
+            var x = sequence.GetX(index);
+            sequence.SetX(index, sequence.GetY(index));
+            sequence.SetY(index, x);
+        }
     }
 }

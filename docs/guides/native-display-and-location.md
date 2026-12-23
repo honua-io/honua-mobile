@@ -13,9 +13,21 @@ native map renderer:
 - `HonuaNativeMapLayer` wraps an SDK `SourceDescriptor` with mobile rendering
   state such as visibility, z-index, filter, output fields, and projection.
 - `HonuaNativeMapProjection` declares source and display CRS values. The mobile
-  renderer performs projection; this package does not add geometry transforms.
+  renderer performs projection. `RenderFeaturesAsync` receives the coordinate
+  system of the geometries. OGC API Features sources are always asked for
+  `CRS84`, which is longitude first. The view stays in its own coordinate system
+  when the device cannot convert it. A geometry with a `crs` member or a
+  `spatialReference` states its own coordinate system.
 - `HonuaNativeMapDisplayController` turns visible feature layers into SDK
-  `FeatureQueryRequest` instances using the current `FeatureBoundingBox`.
+  `FeatureQueryRequest` instances using the current `FeatureBoundingBox`. It
+  reads all pages of a layer up to `MaxFeaturesPerLayer` (10,000 by default).
+  The adapter gets one result; `HasMoreResults` is `true` when the layer is not
+  complete.
+  A view in WGS 84, NAD83, NZGD2000 or Web Mercator that crosses the
+  antimeridian is read on both sides of it. A custom
+  `IHonuaFeatureQueryClient` that cannot read further pages throws
+  `HonuaIncompletePagesException` after the last good page; the controller keeps
+  the loaded features. Any other exception fails the layer.
 - `IHonuaNativeMapAdapter` is the platform renderer boundary for Mapsui,
   platform maps, or a custom native view.
 
@@ -26,7 +38,6 @@ using Honua.Sdk.Abstractions.Features;
 
 builder.Services
     .AddHonuaMobileSdk(clientOptions)
-    .AddHonuaSdkGeoPackageOfflineSync(storeOptions, offlineManifest)
     .AddHonuaNativeDisplay();
 
 builder.Services.AddSingleton<IHonuaNativeMapAdapter>(mapAdapter);

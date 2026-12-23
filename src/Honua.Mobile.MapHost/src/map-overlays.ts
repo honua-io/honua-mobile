@@ -4,6 +4,8 @@ import { position, type Annotation, type Diff, type LayerDescriptor } from './ma
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
 const annotationSource = 'honua:annotations';
+// The map engine turns feature ids into numbers, so the exact id travels as a property. The native side writes the same name.
+const exactIdProperty = 'honua:id';
 
 function sourceId(id: string) { return 'honua:source:' + id; }
 function layerId(id: string, kind: string) { return 'honua:' + kind + ':' + id; }
@@ -72,9 +74,11 @@ export class MapOverlays {
 
   selection(feature: MapGeoJSONFeature) {
     const layer = this.drawn.get(feature.layer.id);
-    return { layerId: layer?.id ?? feature.layer.id, id: feature.id == null ? undefined : String(feature.id),
+    const { [exactIdProperty]: exactId, ...properties } = feature.properties ?? {};
+    const id = exactId ?? feature.id;
+    return { layerId: layer?.id ?? feature.layer.id, id: id == null ? undefined : String(id),
       sourceId: layer?.sourceId ?? feature.source, sourceLayer: feature.sourceLayer,
-      geometryType: feature.geometry.type, geometry: feature.geometry, properties: feature.properties };
+      geometryType: feature.geometry.type, geometry: feature.geometry, properties };
   }
 
   styleLayerIds(ids: string[]) {
@@ -161,7 +165,7 @@ export class MapOverlays {
         case 'Polyline': geometry = { type: 'LineString', coordinates: coords }; break;
         case 'Polygon': geometry = { type: 'Polygon', coordinates: [[...coords, coords[0]]] }; break;
       }
-      features.push({ type: 'Feature', id: item.id, geometry, properties: { ...item.metadata, ...item.style } });
+      features.push({ type: 'Feature', id: item.id, geometry, properties: { ...item.metadata, ...item.style, [exactIdProperty]: item.id } });
     }
     const data: FeatureCollection = { type: 'FeatureCollection', features };
     const source = this.map.getSource<GeoJSONSource>(annotationSource);
