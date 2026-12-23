@@ -13,4 +13,4 @@ permissions:
 
 jobs:
   repo-hygiene:
-    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@3818ed9f9287df73993caac150ea1bcf5259ad95 # three-ticket bundle rule
+    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@7c92f8ef2a61fc50ae669aaf69dc17cc6255b84d # three-ticket bundle rule
