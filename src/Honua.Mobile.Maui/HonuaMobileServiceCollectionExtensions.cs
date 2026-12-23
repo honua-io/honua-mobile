@@ -277,14 +277,18 @@ public static class HonuaMobileServiceCollectionExtensions
 
         services.AddSingleton<SdkOfflineSyncEngine>(sp => new SdkOfflineSyncEngine(
             sp.GetRequiredService<IHonuaFeatureQueryClient>(),
-            sp.GetRequiredService<IHonuaFeatureEditClient>(),
+            new OfflineSyncEditClient(sp.GetRequiredService<IHonuaFeatureEditClient>()),
             sp.GetRequiredService<SdkOfflineFeatureStore>(),
             sp.GetRequiredService<SdkOfflineChangeJournal>(),
             sp.GetRequiredService<SdkOfflineCheckpointStore>(),
             sp.GetRequiredService<SdkOfflineSyncEngineOptions>(),
             sp.GetRequiredService<SdkOfflineStateStore>()));
 
-        services.AddSingleton<SdkOfflineSyncRunner>();
+        services.AddSingleton(sp => new SdkOfflineSyncRunner(
+            sp.GetRequiredService<SdkOfflineSyncEngine>(),
+            manifest,
+            sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>(),
+            sp.GetRequiredService<SdkOfflineSyncEngineOptions>()));
         services.AddSingleton<IOfflineSyncRunner>(sp => sp.GetRequiredService<SdkOfflineSyncRunner>());
 
         return services;
@@ -318,10 +322,12 @@ public static class HonuaMobileServiceCollectionExtensions
         services.Replace(ServiceDescriptor.Singleton<IOfflineSyncRunner>(sp => new NativeSdkOfflineSyncRunner(
             sp.GetRequiredService<SdkOfflineSyncEngine>(),
             manifest,
+            sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>(),
             sp.GetRequiredService<SdkFeatureClient>(),
             sp.GetService<IGeoPackageSyncStore>() as GeoPackageSyncStore
                 ?? sp.GetRequiredService<GeoPackageSyncStore>(),
-            GetScope(sp))));
+            GetScope(sp),
+            sp.GetRequiredService<SdkOfflineSyncEngineOptions>())));
         return services;
 
         string GetScope(IServiceProvider sp)

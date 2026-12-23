@@ -2,8 +2,11 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Net;
+using Grpc.Core;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.Grpc;
 
 namespace Honua.Mobile.Offline.Sync;
 
@@ -58,6 +61,8 @@ public enum MobileSyncProblemCategory
     InvalidOperation,
     /// <summary>Unclassified failure.</summary>
     Unknown,
+    /// <summary>The server gave no answer: the device is offline, the host is unreachable or the request timed out.</summary>
+    Unreachable,
 }
 
 /// <summary>
@@ -66,7 +71,13 @@ public enum MobileSyncProblemCategory
 /// <param name="Category">Failure category.</param>
 /// <param name="Message">Safe user-facing message.</param>
 /// <param name="Retryable">Whether the failed operation can be retried.</param>
-public sealed record MobileSyncProblem(MobileSyncProblemCategory Category, string Message, bool Retryable);
+public sealed record MobileSyncProblem(MobileSyncProblemCategory Category, string Message, bool Retryable)
+{
+    /// <summary>
+    /// Whether the problem affects every queued edit, so that sync stops and leaves the queue unchanged.
+    /// </summary>
+    public bool PausesSync => Category is MobileSyncProblemCategory.Unreachable;
+}
 
 /// <summary>
 /// Exception raised when sync cannot continue, with provider-specific exception details redacted from the public message.
@@ -124,14 +135,19 @@ public static class MobileSyncProblemHelper
             return FromStatusCode(apiException.StatusCode, apiException.Message);
         }
 
-        if (exception is HttpRequestException)
+        if (exception is HttpRequestException { StatusCode: { } answeredStatus })
         {
-            return new MobileSyncProblem(MobileSyncProblemCategory.Transport, TransportRetryMessage, Retryable: true);
+            return FromStatusCode(answeredStatus, message: null);
         }
 
-        if (exception is TaskCanceledException)
+        if (exception is HttpRequestException or HonuaTransportException or HonuaGrpcException { StatusCode: StatusCode.Unavailable })
         {
-            return new MobileSyncProblem(MobileSyncProblemCategory.Transport, TransportTimeoutMessage, Retryable: true);
+            return new MobileSyncProblem(MobileSyncProblemCategory.Unreachable, TransportRetryMessage, Retryable: true);
+        }
+
+        if (exception is OperationCanceledException or TimeoutException or HonuaGrpcException { StatusCode: StatusCode.DeadlineExceeded or StatusCode.Cancelled })
+        {
+            return new MobileSyncProblem(MobileSyncProblemCategory.Unreachable, TransportTimeoutMessage, Retryable: true);
         }
 
         if (IsGrpcException(exception))

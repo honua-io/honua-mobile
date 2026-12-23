@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     claimed_at_utc TEXT,
     first_geogrpc_attempt_at_utc TEXT,
     attempt_count INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at_utc TEXT,
     last_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
 );
@@ -47,6 +49,9 @@ CREATE TABLE IF NOT EXISTS honua_upload_acknowledgements (
 INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description)
 VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledgements', 'Durable upload results');
 ";
+
+    private static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromMinutes(15);
+    private const double MaximumJitterFraction = 0.2;
 
     private readonly OfflineSqliteConnectionFactory _connectionFactory;
     private readonly bool _ownsConnectionFactory;
@@ -104,6 +109,10 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
             connection, "honua_sync_queue", "claimed_at_utc", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "first_geogrpc_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "retry_count", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "next_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
     }
 
     /// <summary>Enqueues an offline edit operation for later upload.</summary>
@@ -142,6 +151,8 @@ ON CONFLICT(operation_id) DO UPDATE SET
   created_at_utc = excluded.created_at_utc,
   claimed_at_utc = NULL,
   attempt_count = excluded.attempt_count,
+  retry_count = 0,
+  next_attempt_at_utc = NULL,
   status = 'pending',
   last_error = NULL
 WHERE NOT EXISTS (
@@ -279,43 +290,132 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         };
     }
 
-    /// <summary>Resets an operation back to pending status, clearing its claim and error state.</summary>
-    public async Task MarkPendingAsync(string operationId, CancellationToken ct = default)
+    /// <summary>
+    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait and attempt count.
+    /// </summary>
+    public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
+        => UpdateOperationAsync(
+            operationId,
+            """
+            status = 'pending',
+            attempt_count = 0,
+            retry_count = 0,
+            next_attempt_at_utc = NULL,
+            claimed_at_utc = NULL,
+            last_error = NULL
+            """,
+            ct);
+
+    /// <summary>
+    /// Returns a claimed operation to the queue without recording an outcome. The operation keeps its counts
+    /// and is not claimed again until <paramref name="delay"/> has passed.
+    /// </summary>
+    public Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
+        => UpdateOperationAsync(
+            operationId,
+            """
+            status = CASE WHEN retry_count > 0 THEN 'retry' ELSE 'pending' END,
+            next_attempt_at_utc = $next_attempt_at_utc,
+            claimed_at_utc = NULL
+            """,
+            ct,
+            ("$next_attempt_at_utc", delay <= TimeSpan.Zero ? DBNull.Value : ToDbTimestamp(Now + AddJitter(delay))));
+
+    /// <summary>
+    /// Records a failure for an operation. A permanent failure counts as an attempt; a retryable one is queued
+    /// again at once without using an attempt.
+    /// </summary>
+    public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
+        => retryable
+            ? MarkRetryAsync(operationId, failureReason, Now, ct)
+            : UpdateOperationAsync(
+                operationId,
+                """
+                status = 'failed',
+                attempt_count = attempt_count + 1,
+                next_attempt_at_utc = NULL,
+                claimed_at_utc = NULL,
+                last_error = $last_error
+                """,
+                ct,
+                ("$last_error", failureReason));
+
+    /// <summary>
+    /// Schedules another attempt no earlier than <paramref name="retryAfterUtc"/>. Repeated retries wait
+    /// longer each time, with some randomness, and do not use up the operation's attempts.
+    /// </summary>
+    public async Task MarkRetryAsync(
+        string operationId,
+        string failureReason,
+        DateTimeOffset retryAfterUtc,
+        CancellationToken ct = default)
     {
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
+        using var transaction = connection.BeginTransaction(deferred: false);
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-UPDATE honua_sync_queue
-SET status = 'pending',
-    claimed_at_utc = NULL,
-    last_error = NULL
-WHERE operation_id = $operation_id;
-";
-        command.Parameters.AddWithValue("$operation_id", operationId);
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await using var read = connection.CreateCommand();
+        read.Transaction = transaction;
+        read.CommandText = "SELECT retry_count FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        read.Parameters.AddWithValue("$operation_id", operationId);
+        var previousRetries = Convert.ToInt32(
+            await read.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0,
+            CultureInfo.InvariantCulture);
+
+        await using var update = connection.CreateCommand();
+        update.Transaction = transaction;
+        update.CommandText = """
+            UPDATE honua_sync_queue
+            SET status = 'retry',
+                retry_count = retry_count + 1,
+                next_attempt_at_utc = $next_attempt_at_utc,
+                claimed_at_utc = NULL,
+                last_error = $last_error
+            WHERE operation_id = $operation_id;
+            """;
+        update.Parameters.AddWithValue("$operation_id", operationId);
+        update.Parameters.AddWithValue("$last_error", failureReason);
+        update.Parameters.AddWithValue(
+            "$next_attempt_at_utc",
+            ToDbTimestamp(Now + BackOff(retryAfterUtc - Now, previousRetries)));
+        await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Records a failure for an operation, incrementing its attempt count.</summary>
-    public async Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
+    private DateTimeOffset Now => _connectionFactory.Options.TimeProvider.GetUtcNow();
+
+    private static TimeSpan BackOff(TimeSpan requestedDelay, int previousRetries)
+    {
+        if (requestedDelay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var ceiling = requestedDelay > MaximumRetryDelay ? requestedDelay : MaximumRetryDelay;
+        var grown = requestedDelay.TotalMilliseconds * Math.Pow(2, previousRetries);
+        return AddJitter(TimeSpan.FromMilliseconds(Math.Min(grown, ceiling.TotalMilliseconds)));
+    }
+
+    private static TimeSpan AddJitter(TimeSpan delay)
+        => delay * (1 + (Random.Shared.NextDouble() * MaximumJitterFraction));
+
+    private static string ToDbTimestamp(DateTimeOffset value)
+        => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+
+    private async Task UpdateOperationAsync(
+        string operationId,
+        string assignments,
+        CancellationToken ct,
+        params (string Name, object Value)[] parameters)
     {
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-UPDATE honua_sync_queue
-SET status = $status,
-    attempt_count = attempt_count + 1,
-    claimed_at_utc = NULL,
-    last_error = $last_error
-WHERE operation_id = $operation_id;
-";
-
-        command.Parameters.AddWithValue("$status", retryable ? "retry" : "failed");
-        command.Parameters.AddWithValue("$last_error", failureReason);
+        await using var command = lease.Connection.CreateCommand();
+        command.CommandText = $"UPDATE honua_sync_queue SET {assignments} WHERE operation_id = $operation_id;";
         command.Parameters.AddWithValue("$operation_id", operationId);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
 
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
@@ -344,6 +444,7 @@ WHERE operation_id = $operation_id;
                 connection,
                 maxCount,
                 staleClaimCutoffUtc,
+                Now,
                 layerKeyPrefix,
                 ct).ConfigureAwait(false);
             if (claimedOperationIds.Count == 0)
@@ -405,6 +506,7 @@ ORDER BY priority ASC, created_at_utc ASC;
         SqliteConnection connection,
         int maxCount,
         DateTimeOffset staleClaimCutoffUtc,
+        DateTimeOffset nowUtc,
         string? layerKeyPrefix,
         CancellationToken ct)
     {
@@ -414,7 +516,10 @@ SELECT operation_id
 FROM honua_sync_queue
 WHERE ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
   AND (
-    status IN ('pending', 'retry')
+    (
+        status IN ('pending', 'retry')
+        AND (next_attempt_at_utc IS NULL OR next_attempt_at_utc <= $now_utc)
+    )
     OR (
         status = 'in_progress'
         AND (
@@ -428,6 +533,7 @@ LIMIT $limit;
 ";
         command.Parameters.AddWithValue("$limit", maxCount);
         command.Parameters.AddWithValue("$stale_claim_cutoff_utc", staleClaimCutoffUtc.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$now_utc", ToDbTimestamp(nowUtc));
         command.Parameters.AddWithValue("$layer_key_prefix", OfflineSqliteConnectionFactory.ToDbValue(layerKeyPrefix));
         command.Parameters.AddWithValue("$layer_key_prefix_like", layerKeyPrefix is null ? DBNull.Value : EscapeLikePattern(layerKeyPrefix) + "%");
 

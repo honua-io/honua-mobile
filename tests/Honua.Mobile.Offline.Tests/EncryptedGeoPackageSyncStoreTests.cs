@@ -81,11 +81,13 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
         var firstAdapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore("persisted-key"));
         var firstRun = await new SdkOfflineSyncRunner(
             new SdkOfflineSyncEngine(featureClient, featureClient, firstAdapter, firstAdapter, firstAdapter, null, firstAdapter),
-            manifest).SyncAsync();
+            manifest,
+            firstAdapter).SyncAsync();
         var secondAdapter = new GeoPackageSdkOfflineStoreAdapter(CreateStore("persisted-key"));
         var secondRun = await new SdkOfflineSyncRunner(
             new SdkOfflineSyncEngine(featureClient, featureClient, secondAdapter, secondAdapter, secondAdapter, null, secondAdapter),
-            manifest).SyncAsync();
+            manifest,
+            secondAdapter).SyncAsync();
 
         Assert.Equal(1, firstRun.Succeeded);
         Assert.Equal(0, firstRun.Failed);

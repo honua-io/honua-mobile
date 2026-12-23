@@ -101,7 +101,7 @@ public interface IBackgroundPrefetchWorkItem
 public sealed class SyncRunResult
 {
     /// <summary>
-    /// Total number of operations loaded from the queue.
+    /// Number of queued operations that were sent and reached an outcome.
     /// </summary>
     public int Loaded { get; init; }
 
@@ -119,6 +119,12 @@ public sealed class SyncRunResult
     /// Details of each failed operation.
     /// </summary>
     public IReadOnlyList<SyncFailure> Failures { get; init; } = [];
+
+    /// <summary>
+    /// The problem that stopped the run before every edit was sent, or <see langword="null"/>.
+    /// All unsent edits stay queued.
+    /// </summary>
+    public MobileSyncProblem? PausedBy { get; init; }
 }
 
 /// <summary>
@@ -126,7 +132,8 @@ public sealed class SyncRunResult
 /// </summary>
 /// <param name="OperationId">The ID of the failed operation.</param>
 /// <param name="Reason">A human-readable description of the failure.</param>
-public sealed record SyncFailure(string OperationId, string Reason);
+/// <param name="Retryable">Whether the operation stays queued for another automatic attempt.</param>
+public sealed record SyncFailure(string OperationId, string Reason, bool Retryable = false);
 
 /// <summary>
 /// Deserialized payload from an <see cref="OfflineEditOperation.PayloadJson"/>,

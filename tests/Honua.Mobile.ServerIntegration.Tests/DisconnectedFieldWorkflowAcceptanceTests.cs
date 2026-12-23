@@ -411,7 +411,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                 adapter,
                 adapter,
                 adapter,
-                new SdkOfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3 },
+                new SdkOfflineSyncEngineOptions { BatchSize = 10, MaxAttempts = 3, RetryDelay = TimeSpan.Zero },
                 adapter);
             var firstResult = await firstSync.PushAsync(config.PackageId);
             var retryRows = await ReadSyncQueueRowsAsync(config.DatabasePath);
@@ -426,7 +426,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             Assert.Single(firstResult.Failures);
             Assert.Equal("retry", retry.Status);
-            Assert.Equal(1, retry.AttemptCount);
+            Assert.Equal(0, retry.AttemptCount);
             Assert.Contains("Connection refused", retry.LastError, StringComparison.Ordinal);
         });
 
@@ -705,7 +705,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
                     },
                     adapter);
 
-                var result = await new SdkOfflineSyncRunner(engine, manifest).SyncAsync();
+                var result = await new SdkOfflineSyncRunner(engine, manifest, adapter).SyncAsync();
                 phase.Details["loaded"] = result.Loaded.ToString();
                 phase.Details["succeeded"] = result.Succeeded.ToString();
                 phase.Details["failed"] = result.Failed.ToString();

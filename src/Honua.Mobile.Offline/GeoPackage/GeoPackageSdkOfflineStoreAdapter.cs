@@ -42,6 +42,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                 System.Text.Encoding.UTF8.GetBytes(nativeJournalScope)));
     }
 
+    /// <summary>Records claims and outcomes for the sync run in progress.</summary>
+    internal OfflinePushLedger? PushLedger { get; set; }
+
     /// <inheritdoc />
     public async Task SaveFeaturesAsync(OfflineFeaturePage page, CancellationToken ct = default)
     {
@@ -112,13 +115,15 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                 throw new InvalidOperationException("The queue contains edits from a different sync transport. Verify their server outcomes before changing transports.");
             }
 
-            return pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
+            var entries = pending.Select(operation => ToSdkEntry(packageId, operation)).ToArray();
+            PushLedger?.RecordClaims(entries.Select(entry => entry.OperationId));
+            return entries;
         }
         catch
         {
             foreach (var operation in pending)
             {
-                await _store.MarkPendingAsync(operation.OperationId, CancellationToken.None).ConfigureAwait(false);
+                await _store.ReleaseClaimAsync(operation.OperationId, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
             }
 
             throw;
@@ -126,13 +131,16 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <inheritdoc />
-    public Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
-        => _store.MarkSucceededAsync(operationId, ct);
+    public async Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
+    {
+        await _store.MarkSucceededAsync(operationId, ct).ConfigureAwait(false);
+        PushLedger?.RecordSuccess(operationId);
+    }
 
     /// <summary>
     /// Stores provider-assigned feature identifiers before clearing a successful upload from the queue.
     /// </summary>
-    public Task MarkUploadedAsync(string operationId, FeatureEditResponse response, CancellationToken ct = default)
+    public async Task MarkUploadedAsync(string operationId, FeatureEditResponse response, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(response);
         if (!response.Succeeded)
@@ -147,33 +155,46 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                 : result.Id)
             .OfType<string>()
             .ToArray();
-        return _store.MarkUploadedAsync(operationId, serverFeatureIds, ct);
+        await _store.MarkUploadedAsync(operationId, serverFeatureIds, ct).ConfigureAwait(false);
+        PushLedger?.RecordSuccess(operationId);
     }
 
     /// <inheritdoc />
+    /// <remarks>The edit keeps its attempt count. Use the store's own method for a manual retry.</remarks>
     public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
-        => _store.MarkPendingAsync(operationId, ct);
+        => ReleaseClaimAsync(operationId, TimeSpan.Zero, ct);
+
+    internal async Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct)
+    {
+        await _store.ReleaseClaimAsync(operationId, delay, ct).ConfigureAwait(false);
+        PushLedger?.RecordRelease(operationId);
+    }
 
     /// <inheritdoc />
-    public Task MarkRetryAsync(OfflineRetryCheckpoint checkpoint, CancellationToken ct = default)
+    public async Task MarkRetryAsync(OfflineRetryCheckpoint checkpoint, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
-        return _store.MarkFailedAsync(checkpoint.OperationId, checkpoint.Reason ?? "retryable sync failure", retryable: true, ct);
+        var reason = checkpoint.Reason ?? "retryable sync failure";
+        await _store.MarkRetryAsync(
+            checkpoint.OperationId,
+            reason,
+            checkpoint.RetryAfterUtc ?? DateTimeOffset.UtcNow,
+            ct).ConfigureAwait(false);
+        PushLedger?.RecordFailure(new SyncFailure(checkpoint.OperationId, reason, Retryable: true));
     }
 
     /// <inheritdoc />
-    public Task MarkFailedAsync(string operationId, string reason, CancellationToken ct = default)
-        => _store.MarkFailedAsync(operationId, reason, retryable: false, ct);
+    public async Task MarkFailedAsync(string operationId, string reason, CancellationToken ct = default)
+    {
+        await _store.MarkFailedAsync(operationId, reason, retryable: false, ct).ConfigureAwait(false);
+        PushLedger?.RecordFailure(new SyncFailure(operationId, reason));
+    }
 
     /// <inheritdoc />
     public Task MarkConflictAsync(OfflineConflictEnvelope conflict, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(conflict);
-        return _store.MarkFailedAsync(
-            conflict.OperationId,
-            conflict.Reason ?? "conflict requires manual review",
-            retryable: false,
-            ct);
+        return MarkFailedAsync(conflict.OperationId, conflict.Reason ?? "conflict requires manual review", ct);
     }
 
     /// <inheritdoc />

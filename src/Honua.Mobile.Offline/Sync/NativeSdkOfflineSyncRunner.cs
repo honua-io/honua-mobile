@@ -8,6 +8,7 @@ using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Grpc.Models;
 using SdkOfflineSyncEngine = Honua.Sdk.Offline.OfflineSyncEngine;
+using SdkOfflineSyncEngineOptions = Honua.Sdk.Offline.OfflineSyncEngineOptions;
 using Honua.Sdk.Offline.Abstractions;
 
 namespace Honua.Mobile.Offline.Sync;
@@ -15,17 +16,25 @@ namespace Honua.Mobile.Offline.Sync;
 /// <summary>Runs a mobile package against the native feature edit and replica endpoints.</summary>
 public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
 {
-    private readonly SdkOfflineSyncEngine _engine;
+    private readonly OfflineSyncCycle _cycle;
     private readonly OfflinePackageManifest _manifest;
     private readonly SdkFeatureClient _client;
     private readonly GeoPackageSyncStore _store;
     private readonly string _scope;
 
     /// <summary>Creates a runner for a package scoped to one server and account.</summary>
+    /// <param name="engine">SDK offline sync engine. Build it with an <see cref="OfflineSyncEditClient"/>.</param>
+    /// <param name="manifest">Offline package manifest to sync.</param>
+    /// <param name="journal">Change journal that the engine reads.</param>
+    /// <param name="client">Client that downloads replica pages.</param>
+    /// <param name="store">Store that keeps the replica.</param>
+    /// <param name="scope">Key of the server and account that own the replica.</param>
+    /// <param name="options">Options that the engine uses; defaults are used when <see langword="null"/>.</param>
     public NativeSdkOfflineSyncRunner(SdkOfflineSyncEngine engine, OfflinePackageManifest manifest,
-        SdkFeatureClient client, GeoPackageSyncStore store, string scope)
+        GeoPackageSdkOfflineStoreAdapter journal, SdkFeatureClient client, GeoPackageSyncStore store, string scope,
+        SdkOfflineSyncEngineOptions? options = null)
     {
-        _engine = engine;
+        _cycle = new OfflineSyncCycle(engine, journal, manifest.PackageId, options);
         _manifest = manifest;
         _client = client;
         _store = store;
@@ -44,23 +53,12 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
     }
 
     /// <inheritdoc />
-    public async Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
+    public Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
+        => _cycle.RunAsync(DownloadAsync, ct);
+
+    private async Task<IReadOnlyList<SyncFailure>> DownloadAsync(CancellationToken ct)
     {
-        OfflinePushResult push;
-        try
-        {
-            push = await _engine.PushAsync(_manifest.PackageId, ct).ConfigureAwait(false);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return new SyncRunResult
-            {
-                Failed = 1,
-                Failures = [new SyncFailure(_manifest.PackageId, ex.Message)],
-            };
-        }
-        var failures = push.Failures.Select(failure =>
-            new SyncFailure(failure.OperationId ?? failure.SourceId ?? _manifest.PackageId, failure.Reason)).ToList();
+        var failures = new List<SyncFailure>();
         foreach (var source in _manifest.Sources)
         {
             var serviceId = source.Source.Locator.ServiceId!;
@@ -78,13 +76,7 @@ public sealed class NativeSdkOfflineSyncRunner : IOfflineSyncRunner
             }
         }
 
-        return new SyncRunResult
-        {
-            Loaded = push.Loaded,
-            Succeeded = push.Succeeded,
-            Failed = failures.Count,
-            Failures = failures,
-        };
+        return failures;
     }
 
     private async Task<NativeReplicaCachePage> DownloadPageAsync(

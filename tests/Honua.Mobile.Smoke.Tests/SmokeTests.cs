@@ -69,7 +69,7 @@ public sealed class SmokeTests : IDisposable
             adapter,
             null,
             adapter);
-        var runner = new SdkOfflineSyncRunner(engine, manifest);
+        var runner = new SdkOfflineSyncRunner(engine, manifest, adapter);
 
         var result = await runner.SyncAsync();
 

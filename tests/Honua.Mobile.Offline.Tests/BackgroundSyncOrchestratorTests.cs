@@ -137,22 +137,25 @@ public sealed class BackgroundSyncOrchestratorTests
                 });
             }
 
-            var connectivity = new ToggleConnectivityProvider { IsOnline = false };
-            var offlineAdapter = new GeoPackageSdkOfflineStoreAdapter(new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath }));
-            var offlineRunner = CreateSdkRunner(offlineAdapter, manifest, batchSize: 100);
-            await using (var offlineOrchestrator = new BackgroundSyncOrchestrator(offlineRunner, connectivity))
+            var connectivity = new ToggleConnectivityProvider { IsOnline = true };
+            var featureClient = new StubSdkFeatureClient { IsReachable = false };
+            await using (var outageOrchestrator = new BackgroundSyncOrchestrator(
+                CreateSdkRunner(adapter, manifest, featureClient), connectivity))
             {
-                var offlineResult = await offlineOrchestrator.RunOnceIfOnlineAsync();
-                Assert.Null(offlineResult);
+                for (var cycle = 0; cycle < 20; cycle++)
+                {
+                    var outageResult = await outageOrchestrator.RunOnceIfOnlineAsync();
+                    Assert.Equal(MobileSyncProblemCategory.Unreachable, outageResult?.PausedBy?.Category);
+                }
             }
 
             var restartedStore = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = databasePath });
             await restartedStore.InitializeAsync();
             Assert.Equal(100, await restartedStore.CountPendingAsync());
 
-            connectivity.IsOnline = true;
+            featureClient.IsReachable = true;
             var resumedAdapter = new GeoPackageSdkOfflineStoreAdapter(restartedStore);
-            var resumedRunner = CreateSdkRunner(resumedAdapter, manifest, batchSize: 100);
+            var resumedRunner = CreateSdkRunner(resumedAdapter, manifest, featureClient);
             await using var resumedOrchestrator = new BackgroundSyncOrchestrator(resumedRunner, connectivity);
 
             var resumedResult = await resumedOrchestrator.RunOnceIfOnlineAsync();
@@ -253,18 +256,18 @@ public sealed class BackgroundSyncOrchestratorTests
     private static SdkOfflineSyncRunner CreateSdkRunner(
         GeoPackageSdkOfflineStoreAdapter adapter,
         OfflinePackageManifest manifest,
-        int batchSize)
+        StubSdkFeatureClient featureClient)
     {
-        var featureClient = new StubSdkFeatureClient();
+        var options = new SdkOfflineSyncEngineOptions { BatchSize = 100, RetryDelay = TimeSpan.Zero };
         var engine = new SdkOfflineSyncEngine(
             featureClient,
-            featureClient,
+            new OfflineSyncEditClient(featureClient),
             adapter,
             adapter,
             adapter,
-            new SdkOfflineSyncEngineOptions { BatchSize = batchSize },
+            options,
             adapter);
-        return new SdkOfflineSyncRunner(engine, manifest);
+        return new SdkOfflineSyncRunner(engine, manifest, adapter, options);
     }
 
     private sealed class FakeSyncRunner : MobileOfflineSyncRunner
@@ -295,6 +298,8 @@ public sealed class BackgroundSyncOrchestratorTests
     {
         public string ProviderName => "stub";
 
+        public bool IsReachable { get; set; } = true;
+
         public FeatureEditCapabilities EditCapabilities => new() { SupportsAdds = true, SupportsUpdates = true, SupportsDeletes = true };
 
         public Task<FeatureQueryResult> QueryAsync(FeatureQueryRequest request, CancellationToken cancellationToken = default)
@@ -309,11 +314,13 @@ public sealed class BackgroundSyncOrchestratorTests
         }
 
         public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
-            => Task.FromResult(new FeatureEditResponse
-            {
-                ProviderName = "stub",
-                UpdateResults = [new FeatureEditResult { Succeeded = true, ObjectId = 1 }],
-            });
+            => IsReachable
+                ? Task.FromResult(new FeatureEditResponse
+                {
+                    ProviderName = "stub",
+                    UpdateResults = [new FeatureEditResult { Succeeded = true, ObjectId = 1 }],
+                })
+                : throw new HttpRequestException("Connection refused");
     }
 
     private sealed class ToggleConnectivityProvider : IConnectivityStateProvider

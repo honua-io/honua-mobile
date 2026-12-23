@@ -819,7 +819,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             adapter,
             new SdkOfflineSyncEngineOptions(),
             adapter);
-        var runner = new SdkOfflineSyncRunner(engine, manifest);
+        var runner = new SdkOfflineSyncRunner(engine, manifest, adapter);
         await using var orchestrator = new BackgroundSyncOrchestrator(
             runner,
             new AlwaysOnlineConnectivity(),
