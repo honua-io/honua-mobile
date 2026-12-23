@@ -308,7 +308,7 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
     }
 
     [Fact]
-    public async Task ManualConflictReviewScenario_LeavesFailedOperationAndEmitsEvidence()
+    public async Task ManualConflictReviewScenario_LeavesConflictAndEmitsEvidence()
     {
         var config = AcceptanceHarnessConfiguration.Loopback(
             new Uri("http://127.0.0.1:5000"),
@@ -344,22 +344,22 @@ public sealed class DisconnectedFieldWorkflowAcceptanceTests : IDisposable
 
             var result = await sync.PushAsync(config.PackageId);
             var rows = await ReadSyncQueueRowsAsync(config.DatabasePath);
-            var failed = Assert.Single(rows);
+            var conflict = Assert.Single(rows);
 
             phase.Details["loaded"] = result.Loaded.ToString();
             phase.Details["succeeded"] = result.Succeeded.ToString();
             phase.Details["failed"] = result.Failures.Count.ToString();
-            phase.Details["queueStatus"] = failed.Status;
-            phase.Details["lastError"] = failed.LastError ?? string.Empty;
-            evidence.FinalState.ManualReviewCount = rows.Count(row => row.Status == "failed");
+            phase.Details["queueStatus"] = conflict.Status;
+            phase.Details["lastError"] = conflict.LastError ?? string.Empty;
+            evidence.FinalState.ManualReviewCount = rows.Count(row => row.Status == "conflict");
             evidence.FinalState.PendingOperationCount = await store.CountPendingAsync();
             evidence.FinalState.LocalVerification = "manual-review conflict remains available in the GeoPackage sync queue";
 
             Assert.Equal(1, result.Loaded);
             Assert.Equal(0, result.Succeeded);
             Assert.Single(result.Failures);
-            Assert.Equal("failed", failed.Status);
-            Assert.Contains("conflict", failed.LastError, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("conflict", conflict.Status);
+            Assert.Contains("conflict", conflict.LastError, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(0, evidence.FinalState.PendingOperationCount);
         });
 

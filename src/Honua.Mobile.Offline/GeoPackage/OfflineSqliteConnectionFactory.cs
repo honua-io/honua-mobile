@@ -81,7 +81,7 @@ public sealed class OfflineSqliteConnectionFactory : IDisposable, IAsyncDisposab
     private int _walInitialized;
     private int _cipherVerified;
     private int _disposed;
-    internal const string CoreGeoPackageSchemaSql = @"
+    internal static readonly string CoreGeoPackageSchemaSql = @"
 PRAGMA application_id = 1196444487;
 PRAGMA user_version = 10300;
 

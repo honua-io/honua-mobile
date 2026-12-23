@@ -8,6 +8,7 @@ using Honua.Mobile.Sdk.Features;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -31,19 +32,24 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"honua-offline-edits-{Guid.NewGuid():N}.gpkg");
     private readonly FeatureSource _source;
-    private readonly ServiceProvider _services;
+    private readonly ServiceCollection _registrations = [];
+    private ServiceProvider _services;
 
     public OfflineEditDevice(
         EditScenarioServer server,
         OfflineSetup setup,
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
-        IAuthTokenProvider? tokenProvider = null)
+        IAuthTokenProvider? tokenProvider = null,
+        int? pageSize = null,
+        int? maxFeatureCount = null,
+        TimeSpan? cacheTtl = null,
+        TimeSpan? timeout = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
             ? new FeatureSource { CollectionId = "field" }
             : new FeatureSource { ServiceId = "field", LayerId = 0 };
-        var services = new ServiceCollection()
+        var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
             .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
@@ -53,20 +59,27 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 PreferGrpcForFeatureQueries = !overHttp,
                 PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
+                Timeout = timeout ?? TimeSpan.FromSeconds(30),
             });
         if (tokenProvider is not null)
         {
             services.AddSingleton(tokenProvider);
         }
 
-        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock, AllowUnencryptedStore = true };
+        var storeOptions = new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = _databasePath,
+            TimeProvider = Clock,
+            AllowUnencryptedStore = true,
+            DefaultFeatureCacheTtl = cacheTtl,
+        };
         var syncOptions = new OfflineSyncEngineOptions { ConflictStrategy = conflictStrategy };
         var manifest = CreateManifest(setup switch
         {
             OfflineSetup.SdkOverRest => FeatureProtocolIds.GeoServicesFeatureService,
             OfflineSetup.SdkOverOgc => FeatureProtocolIds.OgcFeatures,
             _ => FeatureProtocolIds.Grpc,
-        });
+        }, pageSize, maxFeatureCount);
         if (setup == OfflineSetup.NativeReplica)
         {
             services.AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, accountScope: "field-user", syncOptions);
@@ -78,6 +91,13 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
         services.AddHonuaBackgroundSync();
         _services = services.BuildServiceProvider();
+    }
+
+    /// <summary>Ends the app and starts it again with the same database.</summary>
+    public async Task RestartAsync()
+    {
+        await _services.DisposeAsync();
+        _services = _registrations.BuildServiceProvider();
     }
 
     public AdjustableClock Clock { get; } = new();
@@ -94,6 +114,10 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public IOfflineChangeJournal Journal => _services.GetRequiredService<IOfflineChangeJournal>();
 
+    public Task<IReadOnlyList<OfflineConflictEnvelope>> ListSdkConflictsAsync() => ConflictStore.ListConflictsAsync(PackageId);
+
+    public IOfflineConflictStore ConflictStore => _services.GetRequiredService<IOfflineConflictStore>();
+
     public FeatureSource Source => _source;
 
     public Task QueueAddAsync(string operationId, string note)
@@ -101,6 +125,26 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
         => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
+
+    /// <summary>Adds a feature the way an app does: the cache shows it at once under a local object ID.</summary>
+    public async Task AddAsync(string operationId, long localObjectId, string note)
+    {
+        await ShowAsync(CreateFeature(localObjectId, note));
+        await QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Add) with { Feature = CreateFeature(localObjectId, note) });
+    }
+
+    /// <summary>Changes a feature the way an app does: the cache shows the edit at once and the queue sends it later.</summary>
+    public async Task EditAsync(string operationId, long objectId, string note)
+    {
+        await ShowAsync(CreateFeature(objectId, note));
+        await QueueUpdateAsync(operationId, objectId, note);
+    }
+
+    public async Task DeleteAsync(string operationId, long objectId)
+    {
+        await HideAsync(objectId);
+        await QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Delete) with { DeleteObjectIds = [objectId] });
+    }
 
     public Task QueueAsync(OfflineChangeJournalEntry entry) => Journal.EnqueueAsync(entry);
 
@@ -130,6 +174,20 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     public Task ShowAsync(FeatureEditFeature feature)
         => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
 
+    public Task HideAsync(long objectId) => Store.DeleteFeatureAsync(LayerKey, objectId);
+
+    /// <summary>Changes a stored column of one queued edit, the way a damaged file or an older app version would.</summary>
+    public async Task DamageQueueRowAsync(string operationId, string column, string value)
+    {
+        await using var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"UPDATE honua_sync_queue SET {column} = $value WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$value", value);
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
+
     public async Task<IReadOnlyList<ReceivedEdit>> ReadCacheAsync()
         => (await Store.GetFeaturesAsync(LayerKey)).Select(json =>
         {
@@ -138,10 +196,19 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             return new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
         }).ToArray();
 
+    public async Task<string> ReadNoteAsync(long objectId) => (await ReadCacheAsync()).Single(row => row.ObjectId == objectId).Note;
+
     public Task<SyncRunResult> SyncAsync() => _services.GetRequiredService<IOfflineSyncRunner>().SyncAsync();
 
     /// <summary>Uploads with the sync engine alone, as an app does that has its own schedule.</summary>
     public Task<OfflinePushResult> PushWithEngineAsync() => _services.GetRequiredService<OfflineSyncEngine>().PushAsync(PackageId);
+
+    /// <summary>Downloads with the sync engine alone, as an app does that has its own schedule.</summary>
+    public Task PullWithEngineAsync()
+        => _services.GetRequiredService<OfflineSyncEngine>().PullAsync(_services.GetRequiredService<OfflinePackageManifest>());
+
+    public Task ReadCheckpointAsync()
+        => _services.GetRequiredService<IOfflineSyncCheckpointStore>().GetCheckpointAsync(PackageId, SourceId);
 
     /// <summary>Runs one sync cycle and moves the clock on, whether or not the cycle throws.</summary>
     public async Task RunScheduledCycleAsync(TimeSpan interval)
@@ -163,7 +230,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         File.Delete(_databasePath);
     }
 
-    private OfflinePackageManifest CreateManifest(string protocol)
+    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount)
         => new()
         {
             PackageId = PackageId,
@@ -174,6 +241,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 new OfflineSourceDescriptor
                 {
                     SourceId = SourceId,
+                    PageSize = pageSize,
+                    MaxFeatureCount = maxFeatureCount,
                     Source = new SourceDescriptor
                     {
                         Id = SourceId,

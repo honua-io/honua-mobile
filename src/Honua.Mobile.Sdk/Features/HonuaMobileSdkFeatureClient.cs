@@ -28,6 +28,13 @@ public sealed class HonuaMobileSdkFeatureClient :
     /// <inheritdoc />
     public string ProviderName => "honua-mobile";
 
+    /// <summary>
+    /// Whether queries of the source go over gRPC, where <see cref="QueryPagesAsync"/> is one call and the limit of a
+    /// request counts for all its pages. On the other transports each page is a call and the limit is its size.
+    /// </summary>
+    internal bool QueriesOverGrpc(FeatureSource source)
+        => string.IsNullOrWhiteSpace(source.CollectionId) && _client.CanUseGrpcForQueries;
+
     /// <inheritdoc />
     public FeatureEditCapabilities EditCapabilities { get; } = new()
     {

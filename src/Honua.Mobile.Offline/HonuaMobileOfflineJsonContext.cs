@@ -12,7 +12,7 @@ using BoundingBox = Honua.Sdk.Geometry.GeographicBoundingBox;
 
 namespace Honua.Mobile.Offline;
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(BoundingBox))]
 [JsonSerializable(typeof(HonuaSceneBounds))]
 [JsonSerializable(typeof(OfflineOperationPayload))]
@@ -21,6 +21,7 @@ namespace Honua.Mobile.Offline;
 [JsonSerializable(typeof(string[]))]
 internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerContext;
 
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(NativeReplicaCursor))]
 [JsonSerializable(typeof(NativeReplicaScope))]
 [JsonSerializable(typeof(object))]
@@ -41,7 +42,7 @@ internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerCont
 [JsonSerializable(typeof(IReadOnlyDictionary<string, object?>))]
 internal sealed partial class HonuaMobileNativeReplicaJsonContext : JsonSerializerContext;
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(HonuaScenePackageAsset))]
 [JsonSerializable(typeof(HonuaScenePackageByteBudget))]
 [JsonSerializable(typeof(HonuaScenePackageLod))]

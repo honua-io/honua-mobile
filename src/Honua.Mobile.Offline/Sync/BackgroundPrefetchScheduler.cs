@@ -16,7 +16,9 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
     private readonly SemaphoreSlim _concurrency;
     private readonly object _sync = new();
     private readonly List<Task> _runningTasks = [];
+    private readonly SharedDisposal _disposal = new();
     private CancellationTokenSource _lifetimeCts = new();
+    private bool _isDisposed;
 
     /// <summary>
     /// Initializes a new <see cref="BackgroundPrefetchScheduler"/>.
@@ -72,22 +74,19 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(workItem);
 
-        CancellationTokenSource linkedCts;
+        Task task;
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
             PruneCompletedTasks();
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
-        }
-
-        var task = Task.Run(async () =>
-        {
-            using (linkedCts)
+            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            task = Task.Run(async () =>
             {
-                await RunWorkItemAsync(workItem, linkedCts.Token).ConfigureAwait(false);
-            }
-        }, CancellationToken.None);
-        lock (_sync)
-        {
+                using (linkedCts)
+                {
+                    await RunWorkItemAsync(workItem, linkedCts.Token).ConfigureAwait(false);
+                }
+            }, CancellationToken.None);
             _runningTasks.Add(task);
         }
 
@@ -99,13 +98,29 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
     /// </summary>
     /// <param name="reason">Lifecycle reason for cancellation.</param>
     /// <param name="ct">Cancellation token used while waiting for work to observe cancellation.</param>
-    public async Task CancelForLifecycleEventAsync(PrefetchLifecycleEvent reason, CancellationToken ct = default)
+    public Task CancelForLifecycleEventAsync(PrefetchLifecycleEvent reason, CancellationToken ct = default)
+        => CancelRunningTasksAsync(reason, isFinal: false, ct);
+
+    /// <inheritdoc />
+    /// <remarks>Every call returns after the running work has ended.</remarks>
+    public ValueTask DisposeAsync()
+        => _disposal.RunAsync(() => CancelRunningTasksAsync(PrefetchLifecycleEvent.Shutdown, isFinal: true, CancellationToken.None));
+
+    private async Task CancelRunningTasksAsync(PrefetchLifecycleEvent reason, bool isFinal, CancellationToken ct)
     {
         Task[] tasks;
+        CancellationTokenSource cancelledCts;
         lock (_sync)
         {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = isFinal;
             _logger.LogInformation("Cancelling mobile prefetch work because of lifecycle event {LifecycleEvent}.", reason);
-            _lifetimeCts.Cancel();
+            cancelledCts = _lifetimeCts;
+            cancelledCts.Cancel();
             tasks = _runningTasks.ToArray();
         }
 
@@ -125,19 +140,15 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
         {
             lock (_sync)
             {
-                _lifetimeCts.Dispose();
-                _lifetimeCts = new CancellationTokenSource();
+                cancelledCts.Dispose();
+                if (!_isDisposed && _lifetimeCts == cancelledCts)
+                {
+                    _lifetimeCts = new CancellationTokenSource();
+                }
+
                 PruneCompletedTasks();
             }
         }
-    }
-
-    /// <inheritdoc />
-    public async ValueTask DisposeAsync()
-    {
-        await CancelForLifecycleEventAsync(PrefetchLifecycleEvent.Shutdown).ConfigureAwait(false);
-        _lifetimeCts.Dispose();
-        _concurrency.Dispose();
     }
 
     private async Task RunWorkItemAsync(IBackgroundPrefetchWorkItem workItem, CancellationToken ct)

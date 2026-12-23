@@ -14,7 +14,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 /// </summary>
 public sealed class OfflineCatalogStore : IDisposable, IAsyncDisposable
 {
-    internal const string SchemaSql = @"
+    internal static readonly string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_state (
     cursor_key TEXT PRIMARY KEY,
     cursor_value TEXT NOT NULL,

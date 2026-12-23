@@ -13,14 +13,14 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
     public async Task MarkRetryAsync_WaitsUntilTheRequestedTimeAndKeepsAttempts()
     {
         var store = await CreateStoreWithEditAsync("edit");
-        await store.GetPendingAsync(1);
+        await store.ClaimEditsAsync(1);
 
         await store.MarkRetryAsync("edit", "busy", _clock.GetUtcNow() + RetryDelay);
 
         _clock.Advance(RetryDelay - TimeSpan.FromSeconds(1));
-        Assert.Empty(await store.GetPendingAsync(1));
+        Assert.Empty(await store.ClaimEditsAsync(1));
         _clock.Advance(RetryDelay);
-        Assert.Equal(0, Assert.Single(await store.GetPendingAsync(1)).AttemptCount);
+        Assert.Equal(0, Assert.Single(await store.ClaimEditsAsync(1)).AttemptCount);
     }
 
     [Fact]
@@ -56,20 +56,20 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
         }
 
         _clock.Advance(RetryDelay * 1.1);
-        Assert.InRange((await store.GetPendingAsync(20)).Count, 1, 19);
+        Assert.InRange((await store.ClaimEditsAsync(20)).Count, 1, 19);
     }
 
     [Fact]
-    public async Task MarkPendingAsync_ManualRetryResetsAttemptsAndWait()
+    public async Task RetryEditAsync_ManualRetryResetsAttemptsAndWait()
     {
         var store = await CreateStoreWithEditAsync("edit");
         await store.MarkRetryAsync("edit", "busy", _clock.GetUtcNow() + RetryDelay);
         await store.MarkFailedAsync("edit", "rejected", retryable: false);
-        Assert.Empty(await store.GetPendingAsync(1));
+        Assert.Empty(await store.ClaimEditsAsync(1));
 
-        await store.MarkPendingAsync("edit");
+        await store.RetryEditAsync("edit");
 
-        Assert.Equal(0, Assert.Single(await store.GetPendingAsync(1)).AttemptCount);
+        Assert.Equal(0, Assert.Single(await store.ClaimEditsAsync(1)).AttemptCount);
         await store.MarkRetryAsync("edit", "busy", _clock.GetUtcNow() + RetryDelay);
         Assert.InRange(await WaitUntilClaimableAsync(store), RetryDelay, RetryDelay * 1.3);
     }
@@ -78,11 +78,11 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
     public async Task ReleaseClaimAsync_KeepsAttemptsOfARejectedEdit()
     {
         var store = await CreateStoreWithEditAsync("edit", attemptCount: 3);
-        await store.GetPendingAsync(1);
+        await store.ClaimEditsAsync(1);
 
         await store.ReleaseClaimAsync("edit", TimeSpan.Zero);
 
-        Assert.Equal(3, Assert.Single(await store.GetPendingAsync(1)).AttemptCount);
+        Assert.Equal(3, Assert.Single(await store.ClaimEditsAsync(1)).AttemptCount);
     }
 
     public void Dispose()
@@ -95,7 +95,7 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
     {
         var step = TimeSpan.FromSeconds(5);
         var waited = TimeSpan.Zero;
-        while ((await store.GetPendingAsync(1)).Count == 0)
+        while ((await store.ClaimEditsAsync(1)).Count == 0)
         {
             Assert.True(waited < TimeSpan.FromHours(1), "The edit was never offered again.");
             _clock.Advance(step);

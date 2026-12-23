@@ -296,6 +296,44 @@ public sealed class BackgroundSyncOrchestratorTests
         Assert.Equal(1, runner.CallCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingDisposeAsync_WaitsForTheRunningCycle(bool isDisposedFirst)
+    {
+        var enteredSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var orchestrator = new BackgroundSyncOrchestrator(
+            new GatedSyncRunner(enteredSync, releaseSync), new ToggleConnectivityProvider { IsOnline = true });
+        var inFlightRun = orchestrator.RunOnceIfOnlineAsync();
+        await enteredSync.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (isDisposedFirst)
+        {
+            orchestrator.Dispose();
+        }
+
+        var disposals = Enumerable.Range(0, 2).Select(_ => orchestrator.DisposeAsync().AsTask()).ToArray();
+
+        Assert.All(disposals, disposal => Assert.False(disposal.IsCompleted));
+        releaseSync.SetResult();
+        await inFlightRun;
+        await Task.WhenAll(disposals).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task OverlappingDisposeAsync_OfARunningLoop_DoesNotThrow()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var orchestrator = new BackgroundSyncOrchestrator(new FakeSyncRunner(), new ToggleConnectivityProvider { IsOnline = true });
+            await orchestrator.StartAsync();
+
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(async () => await orchestrator.DisposeAsync())))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static SdkOfflineSyncRunner CreateSdkRunner(
         GeoPackageSdkOfflineStoreAdapter adapter,
         OfflinePackageManifest manifest,

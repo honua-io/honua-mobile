@@ -87,7 +87,7 @@ public sealed class SmokeTests : IDisposable
     // ---------------------------------------------------------------
 
     [Fact]
-    public async Task OfflineEdit_RoundTrip_EnqueueGetPendingMarkSucceeded()
+    public async Task OfflineEdit_RoundTrip_EnqueueListMarkSucceeded()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -104,7 +104,7 @@ public sealed class SmokeTests : IDisposable
 
         await store.EnqueueAsync(operation);
 
-        var pending = await store.GetPendingAsync(10);
+        var pending = await store.ListEditsAsync();
         Assert.Single(pending);
         Assert.Equal("smoke-roundtrip-1", pending[0].OperationId);
         Assert.Equal("assets", pending[0].LayerKey);

@@ -166,7 +166,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeReplicaDownload_ExpiredCheckpointKeepsQueueAndCacheUntilNewBaselineSucceeds()
+    public async Task NativeReplicaDownload_ExpiredCheckpointKeepsQueueAndEditedRowWhenNewBaselineSucceeds()
     {
         const string old = """{"attributes":{"OBJECTID":1}}""";
         const string fresh = """{"attributes":{"OBJECTID":2}}""";
@@ -189,7 +189,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             throw new HonuaGrpcException(StatusCode.Unauthenticated, "sign in");
         }));
         var requests = new List<string?>();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Run((checkpoint, token, _) =>
+        await Run((checkpoint, token, _) =>
         {
             requests.Add(checkpoint ?? token);
             if (checkpoint is not null)
@@ -199,24 +199,18 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             return Task.FromResult(token is null
                 ? new NativeReplicaCachePage([fresh], [], "second", null)
                 : new NativeReplicaCachePage([], [], null, "new-checkpoint"));
-        }));
+        });
         Assert.Equal(["old-checkpoint", null, "second"], requests);
-        Assert.Equal([old], await store.GetFeaturesAsync("assets"));
-        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        Assert.Equal([old, fresh], await store.GetFeaturesAsync("assets"));
+        Assert.Equal(operation.OperationId, Assert.Single(await store.ClaimEditsAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
         await Run((checkpoint, token, _) =>
         {
             Assert.Null(checkpoint);
-            Assert.Equal("second", token);
-            return Task.FromResult(new NativeReplicaCachePage([], [], null, "new-checkpoint"));
+            Assert.Null(token);
+            return Task.FromResult(new NativeReplicaCachePage([fresh], [], null, "next-checkpoint"));
         });
         Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
-        await Run((checkpoint, token, _) =>
-        {
-            Assert.Equal("new-checkpoint", checkpoint);
-            Assert.Null(token);
-            return Task.FromResult(new NativeReplicaCachePage([], [], null, "next-checkpoint"));
-        });
     }
 
     [Fact]
@@ -240,10 +234,13 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             PayloadJson = old,
         };
         await store.EnqueueAsync(operation);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
-        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        await store.CommitNativeReplicaPageAsync(
+            scope, layer, checkpoint, new NativeReplicaCursor("checkpoint-1b", null), [], [1], default);
+        checkpoint = new NativeReplicaCursor("checkpoint-1b", null);
+        Assert.Equal([old], await store.GetFeaturesAsync(layer));
+        Assert.Equal(operation.OperationId, Assert.Single(await store.ClaimEditsAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
+        await store.CommitNativeReplicaPageAsync(scope, layer, new NativeReplicaCursor(null, null), checkpoint, [old], [], default);
 
         await ExecuteNonQueryAsync("""
             CREATE TRIGGER reject_replica_checkpoint BEFORE UPDATE ON honua_sync_state
@@ -312,7 +309,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await Assert.ThrowsAsync<SqliteException>(() => store.MarkUploadedAsync("retry-42", ["42"]));
 
         var reopened = CreateStore();
-        Assert.Equal("retry-42", Assert.Single(await reopened.GetPendingAsync(10)).OperationId);
+        Assert.Equal("retry-42", Assert.Single(await reopened.ClaimEditsAsync(10)).OperationId);
         Assert.Null(await reopened.GetUploadAcknowledgementAsync("retry-42"));
     }
 
@@ -335,10 +332,332 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
 
         var reopened = CreateStore();
         Assert.Equal(feature, Assert.Single(await reopened.GetFeaturesAsync("assets")));
-        var pending = Assert.Single(await reopened.GetPendingAsync(10));
+        var pending = Assert.Single(await reopened.ClaimEditsAsync(10));
         Assert.Equal(operation.OperationId, pending.OperationId);
         Assert.Equal(feature, pending.PayloadJson);
     }
+
+    [Fact]
+    public async Task DiscardEditAsync_WithoutAConnectionShowsTheDownloadedFeatureAgain()
+    {
+        const string downloaded = """{"attributes":{"OBJECTID":42,"name":"server"}}""";
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", [downloaded]);
+        foreach (var operationId in new[] { "first", "second" })
+        {
+            await store.UpsertFeatureAndEnqueueAsync(
+                new OfflineEditOperation
+                {
+                    OperationId = operationId,
+                    LayerKey = "assets",
+                    TargetCollection = "assets",
+                    OperationType = OfflineOperationType.Update,
+                    PayloadJson = edited,
+                },
+                edited);
+        }
+
+        Assert.All(await store.ListEditsAsync(), edit => Assert.Equal((edited, downloaded), (edit.LocalFeatureJson, edit.ServerFeatureJson)));
+        await store.DiscardEditAsync("first");
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+        await store.DiscardEditAsync("second");
+
+        Assert.Equal([downloaded], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task DiscardEditAsync_ForAStateThatHasPassedKeepsTheEdit()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(CreateUpdate("edit", """{"objectId":1}"""));
+        await store.MarkConflictAsync("edit", "changed on the server", errorCode: 409);
+        await store.RetryEditAsync("edit");
+
+        Assert.False(await store.DiscardEditAsync("edit", OfflineEditState.Conflicted));
+
+        Assert.Equal(OfflineEditState.Pending, Assert.Single(await store.ListEditsAsync()).State);
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_RemembersTheMissingFeatureOfAnEditThatNamesItByText()
+    {
+        const string feature = """{"id":"parcel-a","attributes":{"OBJECTID":42}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAsync("assets", feature);
+        await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""));
+        await store.EnqueueAsync(CreateUpdate("other", """{"featureId":"parcel-b"}"""));
+
+        await store.CompleteDownloadAsync("assets", "download-1", FindNothing);
+        await store.MarkSucceededAsync("other");
+
+        var edit = Assert.Single(await store.ListEditsAsync());
+        Assert.True(edit.IsDeletedOnServer);
+        Assert.Equal(feature, edit.LocalFeatureJson);
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_KeepsAnEditedRowWithoutTheTextThatItsEditNames()
+    {
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", ["""{"id":"parcel-a","attributes":{"OBJECTID":42}}"""]);
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""), edited);
+
+        await store.CompleteDownloadAsync("assets", "download-2", FindNothing);
+        await store.CompleteDownloadAsync("assets", "download-3", FindNothing);
+
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+        var edit = Assert.Single(await store.ListEditsAsync());
+        Assert.True(edit.IsDeletedOnServer);
+        Assert.Null(edit.ServerFeatureJson);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    public async Task DiscardEditAsync_OfAnAddFindsALaterEditWithDamagedKeys(string damagedKeys)
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAndEnqueueAsync(
+            new OfflineEditOperation
+            {
+                OperationId = "add",
+                LayerKey = "assets",
+                TargetCollection = "assets",
+                OperationType = OfflineOperationType.Add,
+                PayloadJson = """{"objectId":-1}""",
+            },
+            """{"attributes":{"OBJECTID":-1}}""");
+        await store.EnqueueAsync(CreateUpdate("later", """{"featureId":"-1"}"""));
+        await ExecuteNonQueryAsync($"UPDATE honua_sync_queue SET feature_keys_json = '{damagedKeys}' WHERE operation_id = 'later';");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.DiscardEditAsync("add"));
+
+        Assert.Equal(2, (await store.ListEditsAsync()).Count);
+    }
+
+    [Fact]
+    public async Task DiscardEditAsync_KeepsTheRowOfAnotherEditThatNamesTheFeatureByText()
+    {
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", ["""{"id":"parcel-a","attributes":{"OBJECTID":42}}"""]);
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("by-number", """{"featureId":"42"}"""), edited);
+        await store.EnqueueAsync(CreateUpdate("by-text", """{"featureId":"parcel-a"}"""));
+
+        await store.DiscardEditAsync("by-number");
+
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task NativeReplicaBaseline_KeepsTheCoordinateSystemOfTheServerWithAnEditedRow()
+    {
+        const string edited = """{"attributes":{"OBJECTID":1,"name":"mine"}}""";
+        const string fresh = """{"attributes":{"OBJECTID":2},"geometry":{"x":100,"y":200,"spatialReference":{"wkid":3857}}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"1"}"""), edited);
+
+        await NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets",
+            (_, _, _) => Task.FromResult(new NativeReplicaCachePage([fresh], [], null, "checkpoint")), default);
+
+        Assert.Equal(3857, (await store.GetFeatureLayerMetadataAsync("assets"))!.SrsId);
+        Assert.Equal([edited, fresh], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeReplicaDownload_RemovesAServerDeleteAfterTheUploadOfAnEditThatNamesNoFeature(bool isBaseline)
+    {
+        const string deleted = """{"attributes":{"OBJECTID":7}}""";
+        const string remaining = """{"attributes":{"OBJECTID":8}}""";
+        var store = CreateStore();
+        Task Run(Func<string?, NativeReplicaCachePage> read) => NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets", (checkpoint, _, _) => Task.FromResult(read(checkpoint)), default);
+        await Run(_ => new NativeReplicaCachePage([deleted, remaining], [], null, "first"));
+        await ExecuteNonQueryAsync("UPDATE honua_features SET download_id = NULL;");
+        await store.EnqueueAsync(CreateUpdate("unnamed", "{}"));
+        await store.EnqueueAsync(CreateUpdate("named", """{"featureId":"8"}"""));
+        await Run(checkpoint => (isBaseline, checkpoint) switch
+        {
+            (false, _) => new NativeReplicaCachePage([], [7], null, "second"),
+            (true, null) => new NativeReplicaCachePage([remaining], [], null, "second"),
+            _ => throw new HonuaGrpcException(StatusCode.FailedPrecondition, "expired checkpoint"),
+        });
+        Assert.Equal([deleted, remaining], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("named", ["8"]);
+        await store.MarkUploadedAsync("unnamed", ["9"]);
+        await Run(checkpoint => checkpoint is null
+            ? new NativeReplicaCachePage([remaining], [], null, "third")
+            : new NativeReplicaCachePage([], [], null, "third"));
+
+        Assert.Equal([remaining], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task InitializeAsync_OpensAStoreThatWasWrittenWithoutTheDownloadColumns()
+    {
+        const string cached = """{"attributes":{"OBJECTID":1}}""";
+        const string downloaded = """{"id":"90002","attributes":{"OBJECTID":2}}""";
+        var earlier = CreateStore();
+        await earlier.InitializeAsync();
+        await earlier.UpsertFeatureAsync("assets", cached);
+        await using (var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DROP INDEX idx_honua_features_server_id;
+                ALTER TABLE honua_features DROP COLUMN server_id;
+                ALTER TABLE honua_features DROP COLUMN download_id;
+                DROP TABLE honua_server_features;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var store = CreateStore();
+        await store.InitializeAsync();
+        Assert.Equal([cached], await store.GetFeaturesAsync("assets"));
+
+        await store.SaveDownloadedFeaturesAsync("assets", "download", [downloaded]);
+        await store.CompleteDownloadAsync("assets", "download", FindNothing);
+
+        Assert.Equal([downloaded], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task ReleaseClaimAsync_KeepsTheOutcomeOfAnEditThatIsInConflict()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(CreateUpdate("edit", """{"objectId":1}"""));
+        await store.MarkConflictAsync("edit", "changed on the server", errorCode: 409);
+
+        await store.ReleaseClaimAsync("edit", TimeSpan.Zero);
+
+        Assert.Equal(OfflineEditState.Conflicted, Assert.Single(await store.ListEditsAsync()).State);
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_RemovesOnlyTheMissingFeaturesThatTheServerDoesNotFind()
+    {
+        const string found = """{"id":"parcel-a","attributes":{"OBJECTID":1}}""";
+        const string brought = """{"attributes":{"OBJECTID":3}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "first", [found, """{"attributes":{"OBJECTID":2}}""", brought]);
+        await store.SaveDownloadedFeaturesAsync("assets", "second", [brought]);
+        IReadOnlyList<CachedFeatureKey> asked = [];
+
+        await store.CompleteDownloadAsync("assets", "second", (features, _) =>
+        {
+            asked = features;
+            return Task.FromResult<IReadOnlyList<string>>([found]);
+        });
+
+        Assert.Equal([new(1, "parcel-a"), new(2, null)], asked.OrderBy(feature => feature.ObjectId));
+        Assert.Equal([found, brought], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_DoesNotReportAFeatureAsDeletedThatTheDownloadBroughtBeforeItsEdit()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download", ["""{"attributes":{"OBJECTID":42}}"""]);
+        await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"42"}"""));
+
+        await store.CompleteDownloadAsync("assets", "download", FindNothing);
+
+        Assert.False(Assert.Single(await store.ListEditsAsync()).IsDeletedOnServer);
+    }
+
+    [Theory]
+    [InlineData("""{"attributes":{"OBJECTID":7,"name":"theirs"}}""", true)]
+    [InlineData(null, true)]
+    [InlineData("""{"attributes":{"OBJECTID":7,"name":"first"}}""", false)]
+    public async Task NativeReplicaDownload_ShowsAServerChangeThatArrivedBeforeTheEditWasConfirmed(string? onServer, bool startsAgain)
+    {
+        const string first = """{"attributes":{"OBJECTID":7,"name":"first"}}""";
+        const string mine = """{"attributes":{"OBJECTID":7,"name":"mine"}}""";
+        var store = CreateStore();
+        IReadOnlyList<string> serverFeatures = onServer is null ? [] : [onServer];
+        Task Run(Func<string?, NativeReplicaCachePage> read) => NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets", (checkpoint, _, _) => Task.FromResult(read(checkpoint)), default);
+        await Run(_ => new NativeReplicaCachePage([first], [], null, "before"));
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"7"}"""), mine);
+        await Run(_ => new NativeReplicaCachePage(serverFeatures, onServer is null ? [7] : [], null, "after"));
+        Assert.Equal([mine], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("edit", ["7"]);
+        Assert.Equal([mine], await store.GetFeaturesAsync("assets"));
+        await Run(checkpoint =>
+        {
+            Assert.Equal(startsAgain ? null : "after", checkpoint);
+            return new NativeReplicaCachePage(startsAgain ? serverFeatures : [], [], null, "last");
+        });
+
+        Assert.Equal(startsAgain ? serverFeatures : [mine], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Download_KeepsTheRowOfAnEditWhosePayloadHasNoKnownIdentifier(bool isAtomic, bool isReplica)
+    {
+        const string mine = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        const string theirs = """{"attributes":{"OBJECTID":42,"name":"theirs"}}""";
+        const string other = """{"attributes":{"OBJECTID":43,"name":"theirs"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        var edit = CreateUpdate("edit", """{"attributes":{"asset_key":42}}""");
+        if (isAtomic)
+        {
+            await store.UpsertFeatureAndEnqueueAsync(edit, mine);
+        }
+        else
+        {
+            await store.UpsertFeatureAsync("assets", mine);
+            await store.EnqueueAsync(edit);
+        }
+
+        Task DownloadAsync() => isReplica
+            ? NativeReplicaDownload.RunAsync(
+                CreateStore(), "account", "demo", 1, "assets",
+                (_, _, _) => Task.FromResult(new NativeReplicaCachePage([theirs, other], [], null, "checkpoint")), default)
+            : store.SaveDownloadedFeaturesAsync("assets", Guid.NewGuid().ToString("N"), [theirs, other]);
+        await DownloadAsync();
+
+        Assert.Equal([mine, other], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("edit", ["42"]);
+        await DownloadAsync();
+
+        Assert.Equal([theirs, other], await store.GetFeaturesAsync("assets"));
+    }
+
+    private static OfflineEditOperation CreateUpdate(string operationId, string payloadJson)
+        => new()
+        {
+            OperationId = operationId,
+            LayerKey = "assets",
+            TargetCollection = "assets",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = payloadJson,
+        };
 
     [Fact]
     public async Task UpsertFeatureAndEnqueueAsync_QueueFailureRollsBackFeatureAndSpatialIndex()
@@ -442,7 +761,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     };
 
     [Fact]
-    public async Task EnqueueAndGetPending_UsesPriorityOrdering()
+    public async Task ClaimEditsAsync_UsesPriorityOrdering()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -469,7 +788,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
         });
 
-        var pending = await store.GetPendingAsync(10);
+        var pending = await store.ClaimEditsAsync(10);
 
         Assert.Equal(2, pending.Count);
         Assert.Equal("op-1", pending[0].OperationId);
@@ -477,7 +796,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task GetPendingAsync_ClaimsRowsToPreventDuplicateProcessing()
+    public async Task ClaimEditsAsync_ClaimsRowsToPreventDuplicateProcessing()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -493,8 +812,8 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var firstClaim = store.GetPendingAsync(1);
-        var secondClaim = store.GetPendingAsync(1);
+        var firstClaim = store.ClaimEditsAsync(1);
+        var secondClaim = store.ClaimEditsAsync(1);
         await Task.WhenAll(firstClaim, secondClaim);
         var firstClaimResult = await firstClaim;
         var secondClaimResult = await secondClaim;
@@ -503,7 +822,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task GetPendingAsync_ReclaimsStaleInProgressOperations()
+    public async Task ClaimEditsAsync_ReclaimsStaleInProgressOperations()
     {
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
@@ -524,22 +843,22 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var firstClaim = await store.GetPendingAsync(1);
+        var firstClaim = await store.ClaimEditsAsync(1);
         Assert.Single(firstClaim);
         Assert.Equal("stale-op", firstClaim[0].OperationId);
 
-        var immediateClaim = await store.GetPendingAsync(1);
+        var immediateClaim = await store.ClaimEditsAsync(1);
         Assert.Empty(immediateClaim);
 
         await SetClaimedAtUtcAsync("stale-op", DateTimeOffset.UtcNow.AddMinutes(-10));
 
-        var reclaimed = await store.GetPendingAsync(1);
+        var reclaimed = await store.ClaimEditsAsync(1);
         Assert.Single(reclaimed);
         Assert.Equal("stale-op", reclaimed[0].OperationId);
     }
 
     [Fact]
-    public async Task GetPendingByLayerKeyPrefixAsync_ClaimsOnlyMatchingLayerKeys()
+    public async Task ClaimEditsAsync_WithLayerKeyPrefix_ClaimsOnlyMatchingLayerKeys()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -566,8 +885,8 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var area1Pending = await store.GetPendingByLayerKeyPrefixAsync("sdk-package:area-1:", 10);
-        var area2Pending = await store.GetPendingByLayerKeyPrefixAsync("sdk-package:area-2:", 10);
+        var area1Pending = await store.ClaimEditsAsync(10, "sdk-package:area-1:");
+        var area2Pending = await store.ClaimEditsAsync(10, "sdk-package:area-2:");
 
         Assert.Collection(area1Pending, operation => Assert.Equal("area-1-op", operation.OperationId));
         Assert.Collection(area2Pending, operation => Assert.Equal("area-2-op", operation.OperationId));
@@ -592,7 +911,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
 
         var restartedStore = CreateStore();
         await restartedStore.InitializeAsync();
-        var pending = await restartedStore.GetPendingAsync(10);
+        var pending = await restartedStore.ClaimEditsAsync(10);
 
         Assert.Single(pending);
         Assert.Equal("restart-op", pending[0].OperationId);
@@ -1334,6 +1653,9 @@ DELETE FROM gpkg_contents WHERE table_name = 'features_mixed';
             File.Delete(_databasePath);
         }
     }
+
+    private static Task<IReadOnlyList<string>> FindNothing(IReadOnlyList<CachedFeatureKey> features, CancellationToken ct)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 
     private GeoPackageSyncStore CreateStore()
     {

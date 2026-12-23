@@ -314,7 +314,7 @@ public sealed class ViewportFeaturePrefetchItem(
 
 ### Offline Conflict Strategies
 
-Configure `Honua.Sdk.Offline.OfflineSyncEngineOptions` with `OfflineConflictStrategy` (`ClientWins`, `ServerWins`, or `ManualReview`) and register an `Honua.Sdk.Offline.Abstractions.IOfflineConflictStore` to persist `Honua.Sdk.Offline.Abstractions.OfflineConflictEnvelope` records for operator review when registering `AddHonuaSdkGeoPackageOfflineSync` or `AddHonuaNativeGeoPackageOfflineSync`.
+Configure `Honua.Sdk.Offline.OfflineSyncEngineOptions` with `OfflineConflictStrategy` (`ClientWins`, `ServerWins`, or `ManualReview`) when you register `AddHonuaSdkGeoPackageOfflineSync` or `AddHonuaNativeGeoPackageOfflineSync`. Both keep the conflicts of `ManualReview` in the edit queue. List them with `IGeoPackageSyncStore.ListEditsAsync(OfflineEditState.Conflicted)` and resolve each one with `RetryEditAsync` or `DiscardEditAsync`. See [Conflict Resolution](offline-sync.md#conflict-resolution).
 
 ## Sanitized Diagnostics and Exception Reporting
 

@@ -33,7 +33,7 @@ public enum OfflineOperationDisposition
 /// </summary>
 public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
 {
-    internal const string SchemaSql = """
+    internal static readonly string SchemaSql = """
         CREATE TABLE IF NOT EXISTS honua_local_documents (
             collection TEXT NOT NULL,
             document_id TEXT NOT NULL,

@@ -360,8 +360,33 @@ var syncOptions = new OfflineSyncEngineOptions
 ```
 
 - `ClientWins` sends the local edit again and overwrites the server version.
-- `ServerWins` drops the local edit and accepts the server version.
+- `ServerWins` drops the local edit and shows the server version again.
 - `ManualReview` keeps the edit for a person to resolve.
+
+Both registrations keep conflicts in the edit queue, so a conflict is still listed after
+the app restarts. Show it and let the user choose:
+
+```csharp
+foreach (var edit in await store.ListEditsAsync(OfflineEditState.Conflicted))
+{
+    // Show edit.Reason, edit.LocalFeatureJson and edit.ServerFeatureJson.
+    if (await UserKeepsTheirVersionAsync(edit))
+    {
+        await store.RetryEditAsync(edit.OperationId);   // Sent again by the next sync.
+    }
+    else
+    {
+        await store.DiscardEditAsync(edit.OperationId); // Shows the server's version again.
+    }
+}
+```
+
+`ServerFeatureJson` is the version from the last download. It is null until a download has
+brought one, and `IsDeletedOnServer` tells that the server no longer has the feature,
+or that the feature has left the area or the filter of the download.
+`IOfflineConflictStore` lists the same conflicts as SDK envelopes, and its
+`ResolveConflictAsync` accepts the server's version. Register your own
+`IOfflineConflictStore` before offline sync to get a copy of each conflict.
 
 ## Pending Queue And Connectivity
 
@@ -375,20 +400,44 @@ operations. What happens to the other edits depends on the answer from the serve
 | None: no connection, or the request timed out | The run stops, every edit stays pending and the next run tries again. `SyncRunResult.PausedBy` has the category `Unreachable`. |
 | Sign-in needed (401) | The run stops and every edit stays pending. Sync resumes with the first run after the user signs in. `SyncRunResult.PausedBy` has the category `Authentication`. |
 | Temporary failure (408, 425, 429, 5xx) | That edit waits, with a longer and slightly random wait after each failure, up to about 15 minutes. Other edits continue. |
-| Rejection (for example 400 or 403) | That edit is marked `failed` with its reason. Other edits continue and the download runs. |
+| Rejection (for example 400 or 403) | That edit is marked `failed` with its reason. Edits to other features continue and the download runs. |
+| Not sent: the queued row is damaged | That edit is marked `failed` with its reason. Every other edit continues. |
+| Conflict (409 or 412) with `ManualReview` | That edit is marked as in conflict with its reason. Edits to other features continue and the download runs. |
 
 Only a rejection counts as an attempt, so an outage never uses up an edit's attempts
 and `OfflineSyncEngineOptions.MaxAttempts` does not limit temporary failures. To send
-a failed edit again, call `IGeoPackageSyncStore.MarkPendingAsync(operationId)`. It
-resets the attempt count and the wait.
+a failed edit again, call `IGeoPackageSyncStore.RetryEditAsync(operationId)`. It resets the
+attempt count and the wait. To give it up, call `DiscardEditAsync(operationId)`. Each acts on
+one edit and returns `false` when that edit is not in the queue or is being sent right now.
 
-A failed edit stays in the queue with its content, but the next download replaces the
-local feature with the server's version. Tell the user about the rejection from
-`SyncRunResult.Failures`.
+`ListEditsAsync()` lists every edit in the queue with its state (`Pending`, `Retrying`,
+`Failed` or `Conflicted`) and reason. It changes nothing, so you can call it at any time.
+Only the sync engine takes edits out of the queue for sending.
+
+A download or an expired cache never removes unsent work. A feature with an edit in the
+queue, failed edits included, keeps its local row, and every other feature is refreshed.
+The first download after the edit has left the queue brings the server's version.
+
+A finished download also removes the cached features that the server no longer has. It asks
+the server for each feature that no page had, and removes only the ones that the server does
+not find. When that question gets no answer, or the download was interrupted or stopped at the
+source's `MaxFeatureCount`, nothing is removed. A feature that is new to the device can be
+missed when another one is deleted on the server during the download. The next download brings it.
+Each page has its own request, so `HonuaMobileClientOptions.Timeout` limits one page and not the layer.
+The server refuses pages that start after its largest offset, which is 1,000,000 features by default. The
+download of a larger layer fails and removes nothing, so give such a source a smaller area. This needs an `OfflineSyncQueryClient` in the sync
+engine, which the registration methods add. Because of it, a row that your app writes to a
+downloaded layer without queueing an edit is gone after the next download.
+
+A store that decorates `IGeoPackageSyncStore` must forward `SaveDownloadedFeaturesAsync` and
+`CompleteDownloadAsync`, or downloads replace edited features and keep deleted ones.
+It must also forward `ListEditsAsync`, `DiscardEditAsync` and `MarkConflictAsync`, or
+conflicts cannot be listed and resolved. If you create `GeoPackageSdkOfflineStoreAdapter`
+yourself, pass the decorated `GeoPackageSyncStore` as `queue`.
 
 Edits to one feature are sent in the order they were queued. While an edit waits,
-later edits to the same feature wait too, and edits to other features continue. A
-failed edit does not hold back later edits.
+later edits to the same feature wait too, and edits to other features continue. A failed
+or conflicted edit holds back later edits to its feature until you retry or discard it.
 
 ### Background sync
 
@@ -523,7 +572,8 @@ feature therefore appears once after the next download, and all its edits reach 
 the feature from the cache again after a sync before you queue another edit of it.
 
 This works when the server returns a numeric ID. A layer with text IDs keeps the local
-cached feature, and the app removes it with `DeleteFeatureAsync`. An add that was written
+cached feature until the next finished download removes it. A native replica downloads only
+changes, so there the app removes it with `DeleteFeatureAsync`. An add that was written
 with `UpsertFeatureAndEnqueueAsync` is matched to its cached feature even when the upload
 payload has no ID.
 
@@ -560,11 +610,12 @@ key that is made from its operation ID, and a retry sends the same key.
 | Transport | Repeat of an edit whose answer was lost |
 | --- | --- |
 | GeoServices REST, gRPC | The server recognises the key and answers with the result of the first attempt. |
-| OGC API Features update, patch or delete | The key is sent. The server ignores it, but repeating the edit gives the same result. |
+| OGC API Features update or patch | The key is sent. The server ignores it, but repeating the edit gives the same result. |
+| OGC API Features delete | The server answers that the feature is missing. The sync counts the edit as applied. |
 | OGC API Features add | The server would save a second feature, so the client does not repeat it. The next sync marks the edit `failed` with the message of `HonuaIdempotencyNotSupportedException`. |
 
 After such a failure, ask the user to check whether the feature is on the server. If it is
-missing, `IGeoPackageSyncStore.MarkPendingAsync(operationId)` sends the add again. Adds that
+missing, `IGeoPackageSyncStore.RetryEditAsync(operationId)` sends the add again. Adds that
 never left the device, or that the server refused, are not affected.
 
 To use keys with online edits, pass `idempotencyKey` to the edit, item and attachment methods
@@ -574,4 +625,4 @@ REST attachment with a key is refused as well, because the server ignores the ke
 upload over gRPC accepts one.
 
 A store that decorates `IGeoPackageSyncStore` must forward `TryBeginUnrepeatableSendAsync` and
-`EndUnrepeatableSendAsync`, or adds to OGC API Features collections fail.
+`EndUnrepeatableSendAsync`, or adds and deletes on OGC API Features collections fail.

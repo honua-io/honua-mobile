@@ -15,7 +15,7 @@ namespace Honua.Mobile.Offline.GeoPackage;
 public sealed class OfflineSyncQueueStore : IDisposable, IAsyncDisposable
 {
     private const long UnassignedObjectId = 0;
-    internal const string SchemaSql = @"
+    internal static readonly string SchemaSql = @"
 CREATE TABLE IF NOT EXISTS honua_sync_queue (
     operation_id TEXT PRIMARY KEY,
     layer_key TEXT NOT NULL,
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS honua_sync_queue (
     added_object_id INTEGER,
     unconfirmed_send_at_utc TEXT,
     last_error TEXT,
+    last_error_code INTEGER,
+    refused_at_utc TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
 );
 
@@ -121,6 +123,10 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
             connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
             connection, "honua_sync_queue", "unconfirmed_send_at_utc", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "last_error_code", "INTEGER", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+            connection, "honua_sync_queue", "refused_at_utc", "TEXT", ct).ConfigureAwait(false);
         if (!await HasAddedObjectIdsAsync(connection, ct).ConfigureAwait(false))
         {
             await AddAddedObjectIdsAsync(connection, ct).ConfigureAwait(false);
@@ -176,16 +182,17 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
                 WHERE operation_id = $operation_id;
                 """;
             update.Parameters.AddWithValue("$operation_id", operationId);
-            AddFeatureParameters(update, payloadJson, isAdd ? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null);
+            AddFeatureParameters(update, payloadJson, isAdd, cachedObjectId: null);
             await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    /// <summary>An added feature is also known by the object ID of its cached row, which its payload may not have.</summary>
-    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, long? addedObjectId)
+    /// <summary>A feature is also known by the object ID of its cached row, which the payload may not have.</summary>
+    private static void AddFeatureParameters(SqliteCommand command, string payloadJson, bool isAdd, long? cachedObjectId)
     {
         IEnumerable<string> featureKeys = OfflineEditFeatureKeys.Read(payloadJson);
-        if (addedObjectId is { } objectId)
+        var addedObjectId = isAdd ? cachedObjectId ?? OfflineEditFeatureKeys.ReadObjectId(payloadJson) : null;
+        if ((addedObjectId ?? cachedObjectId) is { } objectId)
         {
             featureKeys = featureKeys.Append(objectId.ToString(CultureInfo.InvariantCulture)).Distinct(StringComparer.OrdinalIgnoreCase);
         }
@@ -240,7 +247,9 @@ ON CONFLICT(operation_id) DO UPDATE SET
   retry_count = 0,
   next_attempt_at_utc = NULL,
   status = 'pending',
-  last_error = NULL
+  last_error = NULL,
+  last_error_code = NULL,
+  refused_at_utc = NULL
 WHERE NOT EXISTS (
     SELECT 1
     FROM json_each(CASE WHEN json_valid(honua_sync_queue.payload_json) THEN honua_sync_queue.payload_json ELSE '{}' END)
@@ -261,33 +270,13 @@ AND NOT EXISTS (
         command.Parameters.AddWithValue("$priority", operation.Priority);
         command.Parameters.AddWithValue("$created_at_utc", operation.CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$attempt_count", operation.AttemptCount);
-        AddFeatureParameters(
-            command,
-            operation.PayloadJson,
-            operation.OperationType == OfflineOperationType.Add
-                ? cachedObjectId is { } objectId and not UnassignedObjectId
-                    ? objectId
-                    : OfflineEditFeatureKeys.ReadObjectId(operation.PayloadJson)
-                : null);
+        var rowId = cachedObjectId == UnassignedObjectId ? null : cachedObjectId;
+        AddFeatureParameters(command, operation.PayloadJson, operation.OperationType == OfflineOperationType.Add, rowId);
 
         if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
         {
             throw new InvalidOperationException("A queued operation cannot be replaced when either payload uses geogrpc.");
         }
-    }
-
-    /// <summary>Claims up to <paramref name="maxCount"/> pending operations, marking them as in-progress.</summary>
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default)
-        => GetPendingCoreAsync(maxCount, layerKeyPrefix: null, ct);
-
-    /// <summary>Claims pending operations whose layer keys start with <paramref name="layerKeyPrefix"/>.</summary>
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingByLayerKeyPrefixAsync(
-        string layerKeyPrefix,
-        int maxCount,
-        CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(layerKeyPrefix);
-        return GetPendingCoreAsync(maxCount, layerKeyPrefix, ct);
     }
 
     /// <summary>Returns the number of operations in pending or retry status.</summary>
@@ -406,7 +395,8 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
                 """;
             update.Parameters.AddWithValue("$operation_id", laterOperationId);
             update.Parameters.AddWithValue("$payload_json", assignedPayload);
-            update.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(OfflineEditFeatureKeys.Read(assignedPayload)));
+            update.Parameters.AddWithValue("$feature_keys_json", ToNonBlankIdsJson(
+                OfflineEditFeatureKeys.Read(assignedPayload).Append(serverFeatureIds[0]).Distinct(StringComparer.OrdinalIgnoreCase)));
             await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
@@ -417,7 +407,7 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
     /// Reads the edits queued after an add that change the added feature. A later add with the same local
     /// object ID starts another feature, so the edits from there on do not belong to this one.
     /// </summary>
-    private static async Task<IReadOnlyList<(string OperationId, string PayloadJson)>> ReadLaterEditsAsync(
+    internal static async Task<IReadOnlyList<(string OperationId, string PayloadJson)>> ReadLaterEditsAsync(
         SqliteConnection connection, string addOperationId, long localObjectId, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
@@ -431,21 +421,29 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
                   AND queue.rowid > added.position
                   AND queue.added_object_id = $local_object_id
             )
-            SELECT later.operation_id, later.payload_json
+            SELECT later.operation_id, later.added_object_id, later.feature_keys_json, later.payload_json
             FROM honua_sync_queue later, added, next_add
             WHERE later.layer_key = added.layer_key
               AND later.rowid > added.position
               AND (next_add.position IS NULL OR later.rowid < next_add.position)
-              AND EXISTS (SELECT 1 FROM json_each(later.feature_keys_json) WHERE value = $local_key);
+              AND CASE WHEN json_valid(later.feature_keys_json)
+                  THEN json_type(later.feature_keys_json) <> 'array'
+                      OR EXISTS (SELECT 1 FROM json_each(later.feature_keys_json) WHERE value = $local_key)
+                  ELSE TRUE
+              END;
             """;
         command.Parameters.AddWithValue("$operation_id", addOperationId);
         command.Parameters.AddWithValue("$local_object_id", localObjectId);
-        command.Parameters.AddWithValue("$local_key", localObjectId.ToString(CultureInfo.InvariantCulture));
+        var localKey = localObjectId.ToString(CultureInfo.InvariantCulture);
+        command.Parameters.AddWithValue("$local_key", localKey);
         var edits = new List<(string OperationId, string PayloadJson)>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            edits.Add((reader.GetString(0), reader.GetString(1)));
+            if (ReadFeatureKeys(reader).Contains(localKey))
+            {
+                edits.Add((reader.GetString(0), reader.GetString(3)));
+            }
         }
 
         return edits;
@@ -490,11 +488,12 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     }
 
     /// <summary>
-    /// Queues an operation for a manual retry: clears its claim, error, scheduled wait, attempt count and the record
-    /// of an unconfirmed send.
+    /// Queues one edit for a manual retry: clears its claim, error, scheduled wait, attempt count and the record of an
+    /// unconfirmed send. A delete keeps that record, so that a missing feature still counts as its result.
     /// </summary>
-    public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
-        => UpdateOperationAsync(
+    /// <returns><see langword="false"/> when the edit is not in the queue or is being sent right now.</returns>
+    public async Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default)
+        => await UpdateOperationAsync(
             operationId,
             """
             status = 'pending',
@@ -502,10 +501,14 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             retry_count = 0,
             next_attempt_at_utc = NULL,
             claimed_at_utc = NULL,
-            unconfirmed_send_at_utc = NULL,
-            last_error = NULL
+            unconfirmed_send_at_utc = CASE WHEN operation_type = 'delete' THEN unconfirmed_send_at_utc END,
+            last_error = NULL,
+            last_error_code = NULL,
+            refused_at_utc = NULL
             """,
-            ct);
+            ct,
+            condition: "(status <> 'in_progress' OR claimed_at_utc IS NULL OR claimed_at_utc <= $stale_claim_cutoff_utc)",
+            ("$stale_claim_cutoff_utc", ToDbTimestamp(StaleClaimCutoffUtc))).ConfigureAwait(false) > 0;
 
     /// <summary>
     /// Records that an edit is about to go to a server that cannot recognise a repeat of it.
@@ -525,7 +528,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
 
     /// <summary>
     /// Returns a claimed operation to the queue without recording an outcome. The operation keeps its counts
-    /// and is not claimed again until <paramref name="delay"/> has passed.
+    /// and is not claimed again until <paramref name="delay"/> has passed. One that already has an outcome keeps it.
     /// </summary>
     public Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
         => UpdateOperationAsync(
@@ -536,6 +539,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             claimed_at_utc = NULL
             """,
             ct,
+            condition: "status = 'in_progress'",
             ("$next_attempt_at_utc", delay <= TimeSpan.Zero ? DBNull.Value : ToDbTimestamp(Now + AddJitter(delay))));
 
     /// <summary>
@@ -545,17 +549,29 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default)
         => retryable
             ? MarkRetryAsync(operationId, failureReason, Now, ct)
-            : UpdateOperationAsync(
-                operationId,
-                """
-                status = 'failed',
-                attempt_count = attempt_count + 1,
-                next_attempt_at_utc = NULL,
-                claimed_at_utc = NULL,
-                last_error = $last_error
-                """,
-                ct,
-                ("$last_error", failureReason));
+            : RefuseAsync(operationId, "failed", failureReason, errorCode: null, ct);
+
+    /// <summary>Records that the server has a different version of the edited feature. The edit is not sent again by itself.</summary>
+    public Task MarkConflictAsync(string operationId, string reason, int? errorCode, CancellationToken ct = default)
+        => RefuseAsync(operationId, "conflict", reason, errorCode, ct);
+
+    private Task RefuseAsync(string operationId, string status, string reason, int? errorCode, CancellationToken ct)
+        => UpdateOperationAsync(
+            operationId,
+            """
+            status = $status,
+            attempt_count = attempt_count + 1,
+            next_attempt_at_utc = NULL,
+            claimed_at_utc = NULL,
+            last_error = $last_error,
+            last_error_code = $last_error_code,
+            refused_at_utc = $refused_at_utc
+            """,
+            ct,
+            ("$status", status),
+            ("$last_error", reason),
+            ("$last_error_code", OfflineSqliteConnectionFactory.ToDbValue((long?)errorCode)),
+            ("$refused_at_utc", ToDbTimestamp(Now)));
 
     /// <summary>
     /// Schedules another attempt no earlier than <paramref name="retryAfterUtc"/>. Repeated retries wait
@@ -599,6 +615,12 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>A claim from before this time belongs to a sync that stopped, so its edit can be claimed again.</summary>
+    internal DateTimeOffset StaleClaimCutoffUtc
+        => DateTimeOffset.UtcNow - (_connectionFactory.Options.InProgressLeaseTimeout < TimeSpan.Zero
+            ? TimeSpan.Zero
+            : _connectionFactory.Options.InProgressLeaseTimeout);
+
     private DateTimeOffset Now => _connectionFactory.Options.TimeProvider.GetUtcNow();
 
     private static TimeSpan BackOff(TimeSpan requestedDelay, int previousRetries)
@@ -616,7 +638,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     private static TimeSpan AddJitter(TimeSpan delay)
         => delay * (1 + (Random.Shared.NextDouble() * MaximumJitterFraction));
 
-    private static string ToDbTimestamp(DateTimeOffset value)
+    internal static string ToDbTimestamp(DateTimeOffset value)
         => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
     private Task<int> UpdateOperationAsync(
@@ -645,10 +667,17 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task<IReadOnlyList<OfflineEditOperation>> GetPendingCoreAsync(
+    /// <summary>
+    /// Claims up to <paramref name="maxCount"/> edits for sending, optionally only of the layers whose keys start with
+    /// <paramref name="layerKeyPrefix"/>. No other sync gets them until they have an outcome, are released or their
+    /// claim is older than the lease timeout.
+    /// </summary>
+    /// <remarks>A claimed row that is damaged goes to <paramref name="damagedEdits"/>. The caller must mark it as failed.</remarks>
+    internal async Task<IReadOnlyList<OfflineEditOperation>> ClaimEditsAsync(
         int maxCount,
-        string? layerKeyPrefix,
-        CancellationToken ct)
+        string? layerKeyPrefix = null,
+        ICollection<DamagedEdit>? damagedEdits = null,
+        CancellationToken ct = default)
     {
         if (maxCount <= 0)
         {
@@ -661,14 +690,10 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
-            var leaseTimeout = _connectionFactory.Options.InProgressLeaseTimeout < TimeSpan.Zero
-                ? TimeSpan.Zero
-                : _connectionFactory.Options.InProgressLeaseTimeout;
-            var staleClaimCutoffUtc = DateTimeOffset.UtcNow - leaseTimeout;
             var claimedOperationIds = await ReadPendingOperationIdsAsync(
                 connection,
                 maxCount,
-                staleClaimCutoffUtc,
+                StaleClaimCutoffUtc,
                 Now,
                 layerKeyPrefix,
                 ct).ConfigureAwait(false);
@@ -712,13 +737,19 @@ WHERE operation_id IN ({idParameters});
                 await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var operation = ReadOfflineEditOperation(reader);
-                    items.Add(operation.OperationId, operation);
+                    try
+                    {
+                        items.Add(reader.GetString(0), ReadOfflineEditOperation(reader));
+                    }
+                    catch (Exception ex) when (DamagedEdit.IsDamage(ex))
+                    {
+                        damagedEdits?.Add(new DamagedEdit(reader.GetString(0), ex));
+                    }
                 }
             }
 
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
-            return claimedOperationIds.Select(operationId => items[operationId]).ToArray();
+            return claimedOperationIds.Where(items.ContainsKey).Select(operationId => items[operationId]).ToArray();
         }
         catch
         {
@@ -728,9 +759,9 @@ WHERE operation_id IN ({idParameters});
     }
 
     /// <summary>
-    /// Selects the operations to claim. Only the oldest unfinished edit of a feature qualifies, so a waiting or
-    /// claimed edit holds back every later edit of the same feature. Edits that already had to wait come last, so
-    /// an edit that always breaks the connection cannot keep the others from being sent.
+    /// Selects the operations to claim. Only the oldest edit of a feature qualifies, so an edit that is waiting, claimed,
+    /// failed or in conflict holds back every later edit of the same feature, and of no other feature. Edits that already
+    /// had to wait come last, so an edit that always breaks the connection cannot keep the others from being sent.
     /// </summary>
     private static async Task<IReadOnlyList<string>> ReadPendingOperationIdsAsync(
         SqliteConnection connection,
@@ -745,17 +776,18 @@ WHERE operation_id IN ({idParameters});
             SELECT operation_id,
                    layer_key,
                    feature_keys_json,
-                   CASE WHEN feature_keys_json IS NULL THEN payload_json END,
+                   CASE WHEN json_valid(feature_keys_json) THEN IIF(json_type(feature_keys_json) = 'array', NULL, payload_json) ELSE payload_json END,
                    priority,
                    next_attempt_at_utc,
                    created_at_utc,
-                   CASE WHEN status = 'in_progress'
-                       THEN claimed_at_utc IS NULL OR claimed_at_utc <= $stale_claim_cutoff_utc
+                   CASE status
+                       WHEN 'failed' THEN FALSE
+                       WHEN 'conflict' THEN FALSE
+                       WHEN 'in_progress' THEN claimed_at_utc IS NULL OR claimed_at_utc <= $stale_claim_cutoff_utc
                        ELSE next_attempt_at_utc IS NULL OR next_attempt_at_utc <= $now_utc
                    END
             FROM honua_sync_queue
-            WHERE status IN ('pending', 'retry', 'in_progress')
-              AND ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
+            WHERE ($layer_key_prefix IS NULL OR layer_key LIKE $layer_key_prefix_like ESCAPE '\')
             ORDER BY rowid;
             """;
         command.Parameters.AddWithValue("$stale_claim_cutoff_utc", ToDbTimestamp(staleClaimCutoffUtc));
@@ -794,15 +826,70 @@ WHERE operation_id IN ({idParameters});
             .ToArray();
     }
 
-    private static IEnumerable<string> ReadFeatureKeys(SqliteDataReader reader)
+    internal static async Task<string?> ReadLayerKeyAsync(SqliteConnection connection, string operationId, CancellationToken ct)
     {
-        if (reader.IsDBNull(2))
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT layer_key FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<EditedFeature>> ReadEditedFeaturesAsync(
+        SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT operation_type,
+                   added_object_id,
+                   feature_keys_json,
+                   CASE WHEN json_valid(feature_keys_json) THEN IIF(json_type(feature_keys_json) = 'array', NULL, payload_json) ELSE payload_json END
+            FROM honua_sync_queue
+            WHERE layer_key = $layer_key;
+            """;
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        var edits = new List<EditedFeature>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            return OfflineEditFeatureKeys.Read(reader.GetString(3));
+            edits.Add(ReadEditedFeature(reader, ReadOperationType(reader, ordinal: 0)));
         }
 
-        using var keys = JsonDocument.Parse(reader.GetString(2));
-        return keys.RootElement.EnumerateArray().Select(key => key.GetString()!).ToArray();
+        return edits;
+    }
+
+    /// <summary>Reads the added object ID in column 1, the stored keys in column 2 and the payload in column 3.</summary>
+    internal static EditedFeature ReadEditedFeature(SqliteDataReader reader, OfflineOperationType? operationType)
+    {
+        var keys = ReadFeatureKeys(reader);
+        long? addedObjectId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+        return new EditedFeature(
+            addedObjectId is { } objectId ? [.. keys, objectId.ToString(CultureInfo.InvariantCulture)] : keys,
+            IsAdd: operationType == OfflineOperationType.Add,
+            IsDelete: operationType == OfflineOperationType.Delete,
+            addedObjectId);
+    }
+
+    /// <summary>Reads the kind of an edit, or null when it is damaged.</summary>
+    internal static OfflineOperationType? ReadOperationType(SqliteDataReader reader, int ordinal)
+        => Enum.TryParse<OfflineOperationType>(reader.GetString(ordinal), ignoreCase: true, out var operationType) ? operationType : null;
+
+    /// <summary>Reads the stored keys in column 2, or the payload in column 3 when those are missing or damaged.</summary>
+    private static IReadOnlyCollection<string> ReadFeatureKeys(SqliteDataReader reader)
+    {
+        if (!reader.IsDBNull(2))
+        {
+            try
+            {
+                using var keys = JsonDocument.Parse(reader.GetString(2));
+                return keys.RootElement.EnumerateArray().Select(key => key.GetString()).OfType<string>().ToArray();
+            }
+            catch (Exception ex) when (DamagedEdit.IsDamage(ex))
+            {
+                // The payload names the features too.
+            }
+        }
+
+        return reader.IsDBNull(3) ? [] : OfflineEditFeatureKeys.Read(reader.GetString(3));
     }
 
     private static string EscapeLikePattern(string value)
@@ -860,7 +947,7 @@ WHERE operation_id IN ({idParameters});
         return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
     }
 
-    private static async Task DeleteQueuedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
+    internal static async Task DeleteQueuedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";

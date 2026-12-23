@@ -1,3 +1,4 @@
+using System.Globalization;
 using Honua.Sdk.Offline.Abstractions;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -32,5 +33,30 @@ public sealed class OfflineAddIdentityTests
         Assert.Equal("edited", note);
         Assert.Equal([new ReceivedEdit(serverObjectId, "edited")], await device.ReadCacheAsync());
         Assert.Equal(0, await device.Store.CountPendingAsync());
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    [InlineData(OfflineSetup.NativeReplica)]
+    public async Task OfflineAdds_CanBeSentAndDiscarded_InALanguageWithItsOwnMinusSign(OfflineSetup setup)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
+        Assert.NotEqual("-1", (-1L).ToString(CultureInfo.CurrentCulture));
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, setup);
+        await device.Store.InitializeAsync();
+        await device.AddAsync("sent", -1, "sent");
+        await device.AddAsync("discarded", -2, "discarded");
+
+        Assert.True(await device.Store.DiscardEditAsync("discarded"));
+        await server.StartAsync();
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        var (serverObjectId, _) = Assert.Single(server.Notes);
+        Assert.Equal([new ReceivedEdit(serverObjectId, "sent")], await device.ReadCacheAsync());
+        Assert.Empty(await device.Store.ListEditsAsync());
     }
 }

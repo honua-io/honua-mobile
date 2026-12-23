@@ -23,6 +23,7 @@ using Microsoft.Maui.Hosting;
 using Microsoft.Maui.Networking;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using SdkOfflineChangeJournal = Honua.Sdk.Offline.Abstractions.IOfflineChangeJournal;
+using SdkOfflineConflictStore = Honua.Sdk.Offline.Abstractions.IOfflineConflictStore;
 using SdkOfflineFeatureStore = Honua.Sdk.Offline.Abstractions.IOfflineFeatureStore;
 using SdkOfflinePackageManifest = Honua.Sdk.Offline.Abstractions.OfflinePackageManifest;
 using SdkOfflineStateStore = Honua.Sdk.Offline.Abstractions.IOfflineSyncStateStore;
@@ -278,15 +279,23 @@ public static class HonuaMobileServiceCollectionExtensions
         services.TryAddSingleton<IOfflineStoreKeyProvider, SecureStorageOfflineStoreKeyProvider>();
         services.AddSingleton(sp => new GeoPackageSyncStore(storeOptions, sp.GetRequiredService<IOfflineStoreKeyProvider>()));
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
-        services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
+        services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(
+            sp.GetRequiredService<IGeoPackageSyncStore>(),
+            nativeJournalScope: null,
+            sp.GetRequiredService<GeoPackageSyncStore>()));
         services.TryAddFeatureClients();
         services.AddSingleton<SdkOfflineFeatureStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineChangeJournal>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineCheckpointStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
         services.AddSingleton<SdkOfflineStateStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
 
+        services.TryAddSingleton<SdkOfflineConflictStore>(sp => sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>());
+
         services.AddSingleton<SdkOfflineSyncEngine>(sp => new SdkOfflineSyncEngine(
-            sp.GetRequiredService<IHonuaFeatureQueryClient>(),
+            new OfflineSyncQueryClient(
+                sp.GetRequiredService<IHonuaFeatureQueryClient>(),
+                sp.GetRequiredService<SdkFeatureClient>(),
+                sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>()),
             new OfflineSyncEditClient(
                 sp.GetRequiredService<IHonuaFeatureEditClient>(),
                 sp.GetRequiredService<GeoPackageSdkOfflineStoreAdapter>()),
@@ -295,7 +304,7 @@ public static class HonuaMobileServiceCollectionExtensions
             sp.GetRequiredService<SdkOfflineCheckpointStore>(),
             sp.GetRequiredService<SdkOfflineSyncEngineOptions>(),
             sp.GetRequiredService<SdkOfflineStateStore>(),
-            conflictStore: null,
+            sp.GetRequiredService<SdkOfflineConflictStore>(),
             sp.GetService<ILogger<SdkOfflineSyncEngine>>()));
 
         services.AddSingleton(sp => new SdkOfflineSyncRunner(
@@ -331,7 +340,7 @@ public static class HonuaMobileServiceCollectionExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(accountScope);
         services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest, syncOptions);
         services.Replace(ServiceDescriptor.Singleton(sp => new GeoPackageSdkOfflineStoreAdapter(
-            sp.GetRequiredService<IGeoPackageSyncStore>(), GetScope(sp))));
+            sp.GetRequiredService<IGeoPackageSyncStore>(), GetScope(sp), sp.GetRequiredService<GeoPackageSyncStore>())));
         services.Replace(ServiceDescriptor.Singleton<IOfflineSyncRunner>(sp => new NativeSdkOfflineSyncRunner(
             sp.GetRequiredService<SdkOfflineSyncEngine>(),
             manifest,

@@ -409,7 +409,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
 internal sealed record RefreshTokenRequest(
     [property: JsonPropertyName("refreshToken")] string RefreshToken);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(RefreshTokenRequest))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class HonuaMobileAuthJsonContext : JsonSerializerContext

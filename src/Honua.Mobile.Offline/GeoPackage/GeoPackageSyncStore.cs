@@ -141,15 +141,13 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.EnqueueAsync(operation, ct);
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default)
-        => SyncQueue.GetPendingAsync(maxCount, ct);
+    public Task<IReadOnlyList<QueuedOfflineEdit>> ListEditsAsync(OfflineEditState? state = null, CancellationToken ct = default)
+        => Features.ListEditsAsync(state, ct);
 
-    /// <inheritdoc />
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingByLayerKeyPrefixAsync(
-        string layerKeyPrefix,
-        int maxCount,
-        CancellationToken ct = default)
-        => SyncQueue.GetPendingByLayerKeyPrefixAsync(layerKeyPrefix, maxCount, ct);
+    /// <inheritdoc cref="OfflineSyncQueueStore.ClaimEditsAsync"/>
+    internal Task<IReadOnlyList<OfflineEditOperation>> ClaimEditsAsync(
+        int maxCount, string? layerKeyPrefix = null, ICollection<DamagedEdit>? damagedEdits = null, CancellationToken ct = default)
+        => SyncQueue.ClaimEditsAsync(maxCount, layerKeyPrefix, damagedEdits, ct);
 
     /// <inheritdoc />
     public Task<int> CountPendingAsync(CancellationToken ct = default)
@@ -157,7 +155,7 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
 
     /// <inheritdoc />
     public Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
-        => SyncQueue.MarkSucceededAsync(operationId, ct);
+        => Features.MarkSucceededAsync(operationId, ct);
 
     /// <summary>
     /// Records server feature IDs for an uploaded operation and removes it from the queue atomically. A feature that
@@ -171,8 +169,16 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.GetUploadAcknowledgementAsync(operationId, ct);
 
     /// <inheritdoc />
-    public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
-        => SyncQueue.MarkPendingAsync(operationId, ct);
+    public Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default)
+        => SyncQueue.RetryEditAsync(operationId, ct);
+
+    /// <inheritdoc />
+    public Task<bool> DiscardEditAsync(string operationId, OfflineEditState? onlyInState = null, CancellationToken ct = default)
+        => Features.DiscardEditAsync(operationId, onlyInState, ct);
+
+    /// <inheritdoc />
+    public Task MarkConflictAsync(string operationId, string reason, int? errorCode, CancellationToken ct = default)
+        => SyncQueue.MarkConflictAsync(operationId, reason, errorCode, ct);
 
     /// <inheritdoc />
     public Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)
@@ -241,6 +247,16 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     /// <inheritdoc />
     public Task UpsertFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
         => Features.UpsertFeaturesAsync(layerKey, featureJsons, ct);
+
+    /// <inheritdoc />
+    public Task SaveDownloadedFeaturesAsync(
+        string layerKey, string downloadId, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
+        => Features.SaveDownloadedFeaturesAsync(layerKey, downloadId, featureJsons, ct);
+
+    /// <inheritdoc />
+    public Task CompleteDownloadAsync(
+        string layerKey, string downloadId, FindServerFeatures findOnServer, CancellationToken ct = default)
+        => Features.CompleteDownloadAsync(layerKey, downloadId, findOnServer, ct);
 
     /// <inheritdoc />
     public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default)
