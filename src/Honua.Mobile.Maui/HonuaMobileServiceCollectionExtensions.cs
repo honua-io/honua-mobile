@@ -19,6 +19,8 @@ using Honua.Sdk.Scenes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Maui.Hosting;
+using Microsoft.Maui.Networking;
 using SdkFeatureClient = Honua.Mobile.Sdk.Features.HonuaMobileSdkFeatureClient;
 using SdkOfflineChangeJournal = Honua.Sdk.Offline.Abstractions.IOfflineChangeJournal;
 using SdkOfflineFeatureStore = Honua.Sdk.Offline.Abstractions.IOfflineFeatureStore;
@@ -263,7 +265,6 @@ public static class HonuaMobileServiceCollectionExtensions
         services.AddSingleton(syncOptions ?? new SdkOfflineSyncEngineOptions());
         services.AddSingleton<GeoPackageSyncStore>();
         services.TryAddSingleton<IGeoPackageSyncStore>(sp => sp.GetRequiredService<GeoPackageSyncStore>());
-        services.TryAddSingleton<IConnectivityStateProvider, AlwaysOnlineConnectivityStateProvider>();
         services.AddSingleton(sp => new GeoPackageSdkOfflineStoreAdapter(sp.GetRequiredService<IGeoPackageSyncStore>()));
         services.AddSingleton<SdkFeatureClient>();
         services.AddSingleton<IHonuaFeatureQueryClient>(sp => sp.GetRequiredService<SdkFeatureClient>());
@@ -350,9 +351,15 @@ public static class HonuaMobileServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers <see cref="BackgroundSyncOrchestrator"/> for periodic background sync.
+    /// Registers <see cref="BackgroundSyncOrchestrator"/>, which syncs on a timer inside the running app and as soon
+    /// as the device is online again.
     /// Requires <see cref="AddHonuaSdkGeoPackageOfflineSync"/> to be called first.
     /// </summary>
+    /// <remarks>
+    /// In a .NET MAUI app, sync starts with the app, stops when the app's services are disposed, and follows the
+    /// network state of the device. Any other host registers its own <see cref="IConnectivityStateProvider"/> and
+    /// calls <see cref="BackgroundSyncOrchestrator.StartAsync"/>. Nothing runs while the app is suspended or closed.
+    /// </remarks>
     /// <param name="services">The service collection.</param>
     /// <param name="options">Orchestrator options; defaults are used when <see langword="null"/>.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -363,6 +370,8 @@ public static class HonuaMobileServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddSingleton(options ?? new BackgroundSyncOrchestratorOptions());
+        services.TryAddSingleton<IConnectivityStateProvider>(CreateDeviceConnectivityStateProvider);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IMauiInitializeService, BackgroundSyncInitializer>());
         services.AddSingleton<BackgroundSyncOrchestrator>(sp =>
         {
             var runner = sp.GetRequiredService<IOfflineSyncRunner>();
@@ -372,6 +381,20 @@ public static class HonuaMobileServiceCollectionExtensions
             return new BackgroundSyncOrchestrator(runner, connectivity, orchestratorOptions, logger: logger);
         });
         return services;
+    }
+
+    private static MauiConnectivityStateProvider CreateDeviceConnectivityStateProvider(IServiceProvider services)
+    {
+        try
+        {
+            return new MauiConnectivityStateProvider(services.GetService<IConnectivity>() ?? Connectivity.Current);
+        }
+        catch (Exception ex) when (ex is NotImplementedException or PlatformNotSupportedException)
+        {
+            throw new InvalidOperationException(
+                $"Background sync needs the network state, and this host is not a .NET MAUI app that can report it. Register an {nameof(IConnectivityStateProvider)}.",
+                ex);
+        }
     }
 
     /// <summary>

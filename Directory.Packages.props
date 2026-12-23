@@ -19,6 +19,7 @@
 
   <ItemGroup Label="MAUI and platform">
     <PackageVersion Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageVersion Include="Microsoft.Maui.Core" Version="$(MauiVersion)" />
     <PackageVersion Include="Microsoft.Maui.Essentials" Version="$(MauiVersion)" />
     <PackageVersion Include="Xamarin.AndroidX.WebKit" Version="1.16.0.1" />
   </ItemGroup>

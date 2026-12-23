@@ -1428,5 +1428,11 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     private sealed class AlwaysOnlineConnectivity : IConnectivityStateProvider
     {
         public bool IsOnline => true;
+
+        public event EventHandler? ConnectivityChanged
+        {
+            add { }
+            remove { }
+        }
     }
 }

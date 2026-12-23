@@ -20,7 +20,8 @@ public interface IOfflineSyncRunner
 }
 
 /// <summary>
-/// Provides the current network connectivity state.
+/// Provides the current network connectivity state. .NET MAUI apps get one from background sync registration;
+/// other hosts supply their own.
 /// </summary>
 public interface IConnectivityStateProvider
 {
@@ -28,6 +29,11 @@ public interface IConnectivityStateProvider
     /// <see langword="true"/> when the device has network connectivity.
     /// </summary>
     bool IsOnline { get; }
+
+    /// <summary>
+    /// Raised after <see cref="IsOnline"/> may have changed. Background sync runs as soon as the device is online again.
+    /// </summary>
+    event EventHandler? ConnectivityChanged;
 }
 
 /// <summary>

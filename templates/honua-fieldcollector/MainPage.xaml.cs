@@ -9,7 +9,6 @@ using Honua.Mobile.Offline.Sync;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.Extensions.Logging;
-using MobileSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace HonuaFieldCollector;
 
@@ -24,7 +23,7 @@ public partial class MainPage : ContentPage
     private readonly ILogger<MainPage> _logger;
     private readonly IGeoPackageSyncStore _syncStore;
     private readonly IOfflineChangeJournal _changeJournal;
-    private readonly MobileSyncRunner _syncRunner;
+    private readonly BackgroundSyncOrchestrator _backgroundSync;
     private readonly HonuaDeviceLocationCoordinator? _locationCoordinator;
     private readonly ObservableCollection<ActivityItem> _recentActivity = [];
 
@@ -37,14 +36,14 @@ public partial class MainPage : ContentPage
         ILogger<MainPage> logger,
         IGeoPackageSyncStore syncStore,
         IOfflineChangeJournal changeJournal,
-        MobileSyncRunner syncRunner,
+        BackgroundSyncOrchestrator backgroundSync,
         HonuaDeviceLocationCoordinator? locationCoordinator = null)
     {
         InitializeComponent();
         _logger = logger;
         _syncStore = syncStore;
         _changeJournal = changeJournal;
-        _syncRunner = syncRunner;
+        _backgroundSync = backgroundSync;
         _locationCoordinator = locationCoordinator;
 
         RecentActivityList.ItemsSource = _recentActivity;
@@ -248,8 +247,14 @@ public partial class MainPage : ContentPage
         try
         {
             ShowLoading(true, "Synchronizing offline edits...");
-            var result = await _syncRunner.SyncAsync();
+            var result = await _backgroundSync.RunOnceIfOnlineAsync();
             await RefreshStatisticsAsync();
+            if (result is null)
+            {
+                SyncStatusLabel.Text = "No network. Edits are kept and sync when the device is online.";
+                return;
+            }
+
             SyncStatusLabel.Text =
                 $"Sync complete: {result.Succeeded}/{result.Loaded} uploaded, {result.Failed} failed";
             AddActivity("Sync", "Sync Complete", $"Uploaded {result.Succeeded}, failed {result.Failed}");

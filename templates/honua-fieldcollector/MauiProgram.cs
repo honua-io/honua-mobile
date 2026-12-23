@@ -45,7 +45,6 @@ public static class MauiProgram
                 syncOptions: new SdkOfflineSyncEngineOptions
                 {
                     BatchSize = 50,
-                    MaxAttempts = 3,
                     ConflictStrategy = OfflineConflictStrategy.ManualReview,
                 })
             .AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions

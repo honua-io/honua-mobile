@@ -7,10 +7,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Honua.Mobile.Offline.Sync;
 
 /// <summary>
-/// Runs periodic sync cycles in the background through <see cref="IOfflineSyncRunner"/>
-/// whenever the device reports online connectivity.
+/// Runs sync cycles through <see cref="IOfflineSyncRunner"/> on a timer inside the running app, and as soon as
+/// the device is online again. Nothing runs while the device is offline or the app is suspended or closed.
 /// </summary>
-public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
+public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
 {
     private readonly IOfflineSyncRunner _runner;
     private readonly IConnectivityStateProvider _connectivity;
@@ -18,9 +18,11 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     private readonly ILogger<BackgroundSyncOrchestrator> _logger;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _runLock = new(1, 1);
+    private readonly SemaphoreSlim _backOnline = new(0, 1);
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private int _wasOnline;
     private int _disposed;
 
     /// <summary>
@@ -54,7 +56,8 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
     public bool IsRunning => Volatile.Read(ref _loopTask) is { IsCompleted: false };
 
     /// <summary>
-    /// Starts the periodic background sync loop. Does nothing if already running.
+    /// Starts the background sync loop. Does nothing if already running. A .NET MAUI app that registers
+    /// background sync does not need to call this.
     /// </summary>
     /// <param name="ct">Cancellation token linked to the loop's lifetime.</param>
     public async Task StartAsync(CancellationToken ct = default)
@@ -72,6 +75,9 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
             _cts?.Dispose();
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var loopToken = _cts.Token;
+            _connectivity.ConnectivityChanged -= OnConnectivityChanged;
+            _connectivity.ConnectivityChanged += OnConnectivityChanged;
+            Volatile.Write(ref _wasOnline, _connectivity.IsOnline ? 1 : 0);
             Volatile.Write(ref _loopTask, Task.Run(() => RunLoopAsync(loopToken), CancellationToken.None));
         }
         finally
@@ -130,6 +136,20 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Stops the background loop without waiting for a cycle in progress. Prefer <see cref="DisposeAsync"/>.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _connectivity.ConnectivityChanged -= OnConnectivityChanged;
+        _cts?.Cancel();
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
@@ -177,6 +197,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
             return;
         }
 
+        _connectivity.ConnectivityChanged -= OnConnectivityChanged;
         await cts.CancelAsync().ConfigureAwait(false);
 
         try
@@ -205,10 +226,29 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
             await ExecuteCycleAsync(ct).ConfigureAwait(false);
         }
 
-        using var timer = new PeriodicTimer(_options.SyncInterval);
-        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+        while (true)
         {
+            await _backOnline.WaitAsync(_options.SyncInterval, ct).ConfigureAwait(false);
             await ExecuteCycleAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private void OnConnectivityChanged(object? sender, EventArgs e)
+    {
+        var isOnline = _connectivity.IsOnline;
+        var wasOnline = Interlocked.Exchange(ref _wasOnline, isOnline ? 1 : 0) != 0;
+        if (!isOnline || wasOnline)
+        {
+            return;
+        }
+
+        try
+        {
+            _backOnline.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // A cycle is already due.
         }
     }
 
@@ -233,13 +273,4 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable
             SyncFailed?.Invoke(ex);
         }
     }
-}
-
-/// <summary>
-/// A connectivity provider that always reports online. Useful for testing or always-connected scenarios.
-/// </summary>
-public sealed class AlwaysOnlineConnectivityStateProvider : IConnectivityStateProvider
-{
-    /// <inheritdoc />
-    public bool IsOnline => true;
 }

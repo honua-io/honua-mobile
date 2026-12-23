@@ -5,13 +5,13 @@ namespace Honua.Mobile.App;
 
 public sealed partial class MainPage : ContentPage
 {
-    private readonly IOfflineSyncRunner _syncRunner;
+    private readonly BackgroundSyncOrchestrator _backgroundSync;
     private readonly IGeoPackageSyncStore _syncStore;
 
-    public MainPage(IOfflineSyncRunner syncRunner, IGeoPackageSyncStore syncStore)
+    public MainPage(BackgroundSyncOrchestrator backgroundSync, IGeoPackageSyncStore syncStore)
     {
         InitializeComponent();
-        _syncRunner = syncRunner;
+        _backgroundSync = backgroundSync;
         _syncStore = syncStore;
     }
 
@@ -19,8 +19,10 @@ public sealed partial class MainPage : ContentPage
     {
         try
         {
-            var result = await _syncRunner.SyncAsync();
-            StatusLabel.Text = $"Sync complete. Loaded={result.Loaded}, Succeeded={result.Succeeded}, Failed={result.Failed}";
+            var result = await _backgroundSync.RunOnceIfOnlineAsync();
+            StatusLabel.Text = result is null
+                ? "No network. Edits are kept and sync when the device is online."
+                : $"Sync complete. Loaded={result.Loaded}, Succeeded={result.Succeeded}, Failed={result.Failed}";
         }
         catch (Exception ex)
         {

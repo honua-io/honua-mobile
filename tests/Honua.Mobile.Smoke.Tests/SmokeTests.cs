@@ -122,7 +122,7 @@ public sealed class SmokeTests : IDisposable
     public async Task BackgroundSyncOrchestrator_StartStop_CompletesCleanly()
     {
         var runner = new NoOpSyncRunner();
-        var connectivity = new AlwaysOnlineConnectivityStateProvider();
+        var connectivity = new AlwaysOnlineConnectivity();
         await using var orchestrator = new BackgroundSyncOrchestrator(
             runner,
             connectivity,
@@ -247,6 +247,17 @@ public sealed class SmokeTests : IDisposable
 
         public Task<FeatureEditResponse> ApplyEditsAsync(FeatureEditRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new FeatureEditResponse { ProviderName = "noop" });
+    }
+
+    private sealed class AlwaysOnlineConnectivity : IConnectivityStateProvider
+    {
+        public bool IsOnline => true;
+
+        public event EventHandler? ConnectivityChanged
+        {
+            add { }
+            remove { }
+        }
     }
 
     private sealed class NoOpSyncRunner : Honua.Mobile.Offline.Sync.IOfflineSyncRunner

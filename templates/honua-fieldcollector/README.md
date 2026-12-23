@@ -21,7 +21,7 @@ This template creates a complete field data collection application with:
 
 ### 🔄 **Offline Storage & Sync**
 - Local OGC GeoPackage spatial cache (`IGeoPackageSyncStore`) paired with `IOfflineChangeJournal`
-- Periodic background synchronization via `BackgroundSyncOrchestrator` plus manual "Sync Now" trigger
+- Automatic synchronization while the app is running, via `BackgroundSyncOrchestrator`, plus manual "Sync Now" trigger
 - Queued upload and session record counters with recent activity log
 
 ## 🚀 Quick Start
@@ -135,7 +135,7 @@ builder.Logging.AddDebug();
 ### Testing Offline Writes
 
 1. Save inspections without network connectivity — they are cached locally in `IGeoPackageSyncStore` and queued in `IOfflineChangeJournal`.
-2. Reconnect and tap **Sync Now** (or wait for `BackgroundSyncOrchestrator`) to replay pending edits to your Honua server.
+2. Reconnect and tap **Sync Now** (or wait: sync starts by itself when the running app is online again) to replay pending edits to your Honua server.
 
 ## 📚 Resources
 

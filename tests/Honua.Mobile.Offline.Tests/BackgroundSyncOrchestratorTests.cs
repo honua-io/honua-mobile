@@ -325,7 +325,19 @@ public sealed class BackgroundSyncOrchestratorTests
 
     private sealed class ToggleConnectivityProvider : IConnectivityStateProvider
     {
-        public bool IsOnline { get; set; }
+        private bool _isOnline;
+
+        public event EventHandler? ConnectivityChanged;
+
+        public bool IsOnline
+        {
+            get => _isOnline;
+            set
+            {
+                _isOnline = value;
+                ConnectivityChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
     }
 
     private sealed class GatedSyncRunner : MobileOfflineSyncRunner
