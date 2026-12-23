@@ -54,8 +54,7 @@ internal sealed class PlatformSmokeRunner
 
     private static async Task<PlatformSmokeResult> QueryFeatureLayerAsync(PlatformSmokeConfiguration configuration)
     {
-        using var http = new HttpClient();
-        using var client = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        using var client = new HonuaMobileClient(new HonuaMobileClientOptions
         {
             BaseUri = configuration.BaseUri,
             ApiKey = configuration.ApiKey,
@@ -120,6 +119,7 @@ internal sealed class PlatformSmokeRunner
         var storeOptions = new GeoPackageSyncStoreOptions
         {
             DatabasePath = databasePath,
+            AllowUnencryptedStore = true,
         };
 
         var manifest = new OfflinePackageManifest

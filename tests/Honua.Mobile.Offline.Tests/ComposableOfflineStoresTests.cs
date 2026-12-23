@@ -11,7 +11,7 @@ namespace Honua.Mobile.Offline.Tests;
 public sealed class ComposableOfflineStoresTests
 {
     [Fact]
-    public async Task EncryptedDocumentOutboxStore_StandaloneLifecycle_SupportsCasAndEncryptedReopen()
+    public async Task OfflineDocumentOutboxStore_StandaloneLifecycle_SupportsCasAndEncryptedReopen()
     {
         var dbPath = CreateTempDbPath("doc-outbox");
         try
@@ -22,7 +22,7 @@ public sealed class ComposableOfflineStoresTests
                 EncryptionKey = "composable-store-test-key-v1",
             };
 
-            var store = new EncryptedDocumentOutboxStore(options);
+            var store = new OfflineDocumentOutboxStore(options);
             await store.InitializeAsync();
 
             var draft = new OfflineDocument("rec-1", """{"status":"draft"}""");
@@ -73,6 +73,7 @@ public sealed class ComposableOfflineStoresTests
             var factory = new OfflineSqliteConnectionFactory(new GeoPackageSyncStoreOptions
             {
                 DatabasePath = dbPath,
+                AllowUnencryptedStore = true,
             });
             var featureStore = new NativeReplicaFeatureStore(factory);
             await featureStore.InitializeAsync();
@@ -127,6 +128,7 @@ public sealed class ComposableOfflineStoresTests
             var factory = new OfflineSqliteConnectionFactory(new GeoPackageSyncStoreOptions
             {
                 DatabasePath = dbPath,
+                AllowUnencryptedStore = true,
             });
             var catalog = new OfflineCatalogStore(factory);
             var queue = new OfflineSyncQueueStore(factory);

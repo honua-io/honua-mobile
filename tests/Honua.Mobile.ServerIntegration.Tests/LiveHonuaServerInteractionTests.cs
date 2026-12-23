@@ -158,7 +158,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         const string packageId = "native-replica";
         const string sourceId = "inspections";
         const string layerKey = $"sdk-package:{packageId}:{sourceId}";
-        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg") };
+        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "replica.gpkg"), AllowUnencryptedStore = true };
         var manifest = new OfflinePackageManifest
         {
             PackageId = packageId,
@@ -380,9 +380,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
 
-        using var http = new HttpClient();
         using var client = new HonuaMobileClient(
-            http,
             new HonuaMobileClientOptions
             {
                 BaseUri = _server.BaseUri,
@@ -672,8 +670,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             Assert.Contains(listed, attachment => attachment.AttachmentId == attachmentId);
 
             using var compatibilityHandler = new MissingFeatureAttachmentListHandler(objectId.Value);
-            using var http = new HttpClient(compatibilityHandler);
-            using var compatibilityClient = new HonuaMobileClient(http, CreateClientOptions(false, true));
+            using var compatibilityClient = new HonuaMobileClient(compatibilityHandler, CreateClientOptions(false, true));
             var fallback = await compatibilityClient.ListAttachmentsAsync(new FeatureAttachmentListRequest
             {
                 Source = source,
@@ -740,7 +737,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         {
             const string packageId = "offline-patch";
             var note = $"replayed-{Guid.NewGuid():N}";
-            var options = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "offline-patch.gpkg") };
+            var options = new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_rootDirectory, "offline-patch.gpkg"), AllowUnencryptedStore = true };
             var store = new GeoPackageSyncStore(options);
             await store.InitializeAsync();
             await store.EnqueueAsync(new OfflineEditOperation
@@ -937,8 +934,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
     {
         Skip.IfNot(_server.Enabled, "HONUA_MOBILE_LIVE_SERVER_TESTS not set or fixture sql missing");
 
-        using var authHttp = CreateHttpClient();
-
         var store = new InMemoryAuthTokenStore();
         await store.WriteAsync(new HonuaAuthToken(
             HonuaAuthScheme.Bearer,
@@ -947,7 +942,6 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             DateTimeOffset.UtcNow.AddMinutes(-10)));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            authHttp,
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = _server.Uri(_server.Options.OAuthRefreshPath),
@@ -1085,7 +1079,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         bool preferGrpc,
         bool allowRestFallbackOnGrpcFailure = true)
     {
-        return new HonuaMobileClient(new HttpClient(),
+        return new HonuaMobileClient(
             CreateClientOptions(preferGrpc, allowRestFallbackOnGrpcFailure));
     }
 
@@ -1123,6 +1117,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         => new(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, $"sync-store-{Guid.NewGuid():N}.gpkg"),
+            AllowUnencryptedStore = true,
         });
 
     private FeatureSource FeatureSource()
@@ -1390,6 +1385,10 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             Required = true,
         };
 
+
+    private HttpMobileExceptionReportUploader CreateUploader(HttpMessageHandler transport, MobileExceptionReportingOptions options)
+        => new(transport, options, [new CredentialRequestCustomizer(_server.Options.ApiKey, _server.Options.BearerToken)]);
+
     private async Task UploadSdkExceptionReportAsync()
     {
         var options = new MobileExceptionReportingOptions
@@ -1402,10 +1401,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         };
         var queue = new FileMobileExceptionReportQueue(options);
         var reporter = new LocalMobileExceptionReporter(queue, options);
-        using var http = CreateHttpClient();
-        var uploader = new HttpMobileExceptionReportUploader(
-            http,
-            options);
+        using var transport = new HttpClientHandler();
+        var uploader = CreateUploader(transport, options);
         var worker = new MobileExceptionReportUploadWorker(queue, uploader, options);
 
         await reporter.ReportAsync(
@@ -1431,7 +1428,8 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         };
         var queue = new FileMobileExceptionReportQueue(options);
         var reporter = new LocalMobileExceptionReporter(queue, options);
-        var uploader = new HttpMobileExceptionReportUploader(CreateHttpClient(), options);
+        using var transport = new HttpClientHandler();
+        var uploader = CreateUploader(transport, options);
         var worker = new MobileExceptionReportUploadWorker(queue, uploader, options);
 
         await reporter.ReportAsync(

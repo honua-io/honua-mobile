@@ -29,7 +29,7 @@ builder.Services
     .AddHonuaSdkGeoPackageOfflineSync(storeOptions, offlineManifest)
     .AddHonuaNativeDisplay();
 
-builder.Services.AddSingleton<IHonuaNativeMapAdapter, MapsuiHonuaMapAdapter>();
+builder.Services.AddSingleton<IHonuaNativeMapAdapter>(mapAdapter);
 ```
 
 ```csharp
@@ -78,7 +78,7 @@ platform handler lifecycle, renderer asset packaging, and projection stack
 before the SDK geometry contracts have graduated. The safer shape is:
 
 - keep `Honua.Mobile.Maui` dependency-free and source-descriptor based;
-- implement `MapsuiHonuaMapAdapter` in an app or future renderer package;
+- implement `IHonuaNativeMapAdapter` over Mapsui in an app or future renderer package;
 - translate SDK `FeatureQueryResult` pages and SDK-owned NTS geometry into
   Mapsui provider features at the adapter edge;
 - use Mapsui projection support only inside that adapter;
@@ -131,7 +131,7 @@ offline data-driven rendering is separately scoped.
 
 ## Native Scene Anchoring Adapter (removed)
 
-The `Honua.Mobile.Maui.SceneAnchoring` adapter, `AddHonuaNativeSceneAnchoring`
+The native scene anchoring adapter, its registration
 and its request, readiness and evidence types were removed. No reference app or
 field template used them, and no replacement AR runtime is included. See
 [field runtime scope](field-runtime-scope.md).
@@ -161,10 +161,10 @@ leaving platform APIs behind app-provided adapters:
 
 ```csharp
 builder.Services
-    .AddSingleton<IHonuaDeviceLocationPermissionService, MauiLocationPermissions>()
-    .AddSingleton<IHonuaDeviceLocationProvider, MauiDeviceLocationProvider>()
-    .AddSingleton<IHonuaBackgroundLocationProvider, MauiBackgroundLocationProvider>()
-    .AddSingleton<IHonuaGeofenceMonitor, MauiGeofenceMonitor>()
+    .AddSingleton<IHonuaDeviceLocationPermissionService>(locationPermissions)
+    .AddSingleton<IHonuaDeviceLocationProvider>(locationProvider)
+    .AddSingleton<IHonuaBackgroundLocationProvider>(backgroundLocationProvider)
+    .AddSingleton<IHonuaGeofenceMonitor>(geofenceMonitor)
     .AddHonuaDeviceLocation();
 ```
 
@@ -203,7 +203,7 @@ mobile adapter only performs native runtime work:
 using Honua.Mobile.Maui.Location;
 using Honua.Sdk.Geometry;
 
-builder.Services.AddSingleton<IHonuaGeofenceWorkflowEventSink, FieldSyncQueueSink>();
+builder.Services.AddSingleton<IHonuaGeofenceWorkflowEventSink>(geofenceEventSink);
 
 var workflow = serviceProvider.GetRequiredService<HonuaSdkGeofenceWorkflowController>();
 await workflow.StartAsync(

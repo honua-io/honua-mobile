@@ -18,14 +18,14 @@ namespace Honua.Mobile.Sdk.Tests;
 public sealed class MobileTransportSecurityAndAuthHandlerTests
 {
     [Theory]
-    [InlineData("https://api.honua.io", true, true)]
+    [InlineData("https://api.honua.test", true, true)]
     [InlineData("http://localhost:5000", true, true)]
     [InlineData("http://127.0.0.1:5000", true, true)]
     [InlineData("http://[::1]:5000", true, true)]
     [InlineData("http://10.0.2.2:5000", true, true)]
     [InlineData("http://10.0.2.2:5000", false, false)]
-    [InlineData("http://api.honua.io", true, false)]
-    [InlineData("http://api.honua.io", false, false)]
+    [InlineData("http://api.honua.test", true, false)]
+    [InlineData("http://api.honua.test", false, false)]
     public void HonuaEndpointSecurity_IsTransportSecure_EnforcesPolicy(
         string url,
         bool allowDevelopmentLoopback,
@@ -39,13 +39,13 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
     public void HonuaEndpointSecurity_EnsureSecureTransport_ThrowsOnCleartextRemoteHost()
     {
         var ex = Assert.Throws<InvalidOperationException>(
-            () => HonuaEndpointSecurity.EnsureSecureTransport(new Uri("http://api.honua.io/features")));
+            () => HonuaEndpointSecurity.EnsureSecureTransport(new Uri("http://api.honua.test/features")));
 
         Assert.Contains("must use HTTPS", ex.Message, StringComparison.OrdinalIgnoreCase);
 
         // Explicit dev override permits cleartext.
         HonuaEndpointSecurity.EnsureSecureTransport(
-            new Uri("http://api.honua.io/features"),
+            new Uri("http://api.honua.test/features"),
             allowDevelopmentLoopback: false,
             allowInsecureTransportForDevelopment: true);
     }
@@ -63,11 +63,11 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         var defaultProvider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 refreshed = true;
                 return new HttpResponseMessage(HttpStatusCode.OK);
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("http://10.0.2.2:8080/token/refresh"),
@@ -79,7 +79,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         var devProvider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ =>
+            new StubHttpMessageHandler(_ =>
             {
                 refreshed = true;
                 return new HttpResponseMessage(HttpStatusCode.OK)
@@ -89,7 +89,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
                         Encoding.UTF8,
                         "application/json"),
                 };
-            })),
+            }),
             new RefreshingAuthTokenProviderOptions
             {
                 RefreshEndpoint = new Uri("http://10.0.2.2:8080/token/refresh"),
@@ -241,7 +241,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         await store.WriteAsync(new HonuaAuthToken(HonuaAuthScheme.Bearer, "provider-token"));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var handler = new HonuaAuthHttpMessageHandler(
             new HonuaAuthHttpMessageHandlerOptions
@@ -283,7 +283,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
 
         AuthenticationHeaderValue? capturedAuth = null;
@@ -326,7 +326,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
 
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new RefreshingAuthTokenProviderOptions { TimeProvider = new FixedTimeProvider(now) });
 
         var seenHeaders = new List<(string? Auth, string? ApiKey)>();
@@ -409,10 +409,10 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         await store.WriteAsync(new HonuaAuthToken(HonuaAuthScheme.Bearer, "sdk-composed-token"));
         var provider = new RefreshingAuthTokenProvider(
             store,
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var mobileClient = new HonuaMobileClient(
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://api.honua.test"),
@@ -506,6 +506,57 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         Assert.False(sent);
     }
 
+    [Theory]
+    [InlineData("https://api.honua.test/features", true)]
+    [InlineData("https://api.honua.test:8443/features", false)]
+    [InlineData("https://tiles.example.test/features", false)]
+    public async Task HonuaAuthHttpMessageHandler_WithoutCredentialOrigins_SendsCredentialsOnlyToBaseUri(
+        string requestUri,
+        bool expectsCredential)
+    {
+        using var transport = new StubHttpMessageHandler(request =>
+        {
+            Assert.Equal(expectsCredential, request.Headers.Contains(HonuaAuthHttpMessageHandler.ApiKeyHeader));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var handler = new HonuaAuthHttpMessageHandler(
+            new HonuaAuthHttpMessageHandlerOptions
+            {
+                BaseUri = new Uri("https://api.honua.test"),
+                FallbackApiKey = "api-key",
+            },
+            transport);
+        using var client = new HttpClient(handler);
+
+        using var response = await client.GetAsync(new Uri(requestUri));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public void HonuaAuthHttpMessageHandler_WithCredentialsButNoServerAddress_NamesTheMissingSettings()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            new HonuaAuthHttpMessageHandler(new HonuaAuthHttpMessageHandlerOptions { BearerToken = "token" }));
+
+        Assert.Contains(nameof(HonuaAuthHttpMessageHandlerOptions.BaseUri), exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(HonuaAuthHttpMessageHandlerOptions.CredentialOrigins), exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HonuaMobileClient_RejectsARedirectingTransportThatIsAlreadyInUse()
+    {
+        using var transport = new HttpClientHandler();
+        using var earlierClient = new HttpClient(transport);
+        await Assert.ThrowsAsync<HttpRequestException>(() => earlierClient.GetAsync(new Uri("http://127.0.0.1:1/")));
+
+        var exception = Assert.Throws<InvalidOperationException>(() => new HonuaMobileClient(
+            transport,
+            new HonuaMobileClientOptions { BaseUri = new Uri("https://api.honua.test") }));
+
+        Assert.Contains(nameof(HttpClientHandler.AllowAutoRedirect), exception.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void HonuaMobileClient_WithCertificatePins_WiresOwnedPinnedGrpcChannel()
     {
@@ -513,7 +564,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         var pin = HonuaCertificatePinning.ComputeSpkiPin(cert);
 
         using var unpinnedClient = new HonuaMobileClient(
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://api.honua.test"),
@@ -523,7 +574,7 @@ public sealed class MobileTransportSecurityAndAuthHandlerTests
         Assert.False(unpinnedClient.HasOwnedPinnedGrpcChannel);
 
         using var pinnedClient = new HonuaMobileClient(
-            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
             new HonuaMobileClientOptions
             {
                 BaseUri = new Uri("https://api.honua.test"),

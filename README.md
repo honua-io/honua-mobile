@@ -9,7 +9,7 @@
 the multi-protocol cloud-native geospatial server. Built for field collection,
 inspection, routing, offline viewers, 3D/AR, and third-party .NET MAUI apps, it
 composes directly with `Honua.Sdk.*` packages and owns reusable mobile runtime
-primitives: encrypted SQLite offline stores, mobile endpoint security and SPKI
+primitives: SQLite offline stores encrypted by default, mobile endpoint security and SPKI
 certificate pinning, authenticated HTTP middleware, connectivity-aware
 background sync, device location/geofencing, and a cross-platform MAUI map
 control that renders MapLibre in a platform WebView.
@@ -33,7 +33,7 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 | Package | Purpose | Published |
 |---------|---------|-----------|
 | **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
-| **Honua.Mobile.Offline** | Composable SQLCipher-capable SQLite offline stores (`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
+| **Honua.Mobile.Offline** | Composable SQLite offline stores that need a key unless the app opts out (`OfflineDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
 | **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
 | **Honua.Mobile.Maui.Maps** | MAUI map control with a bundled MapLibre host for Android, iOS, Mac Catalyst and Windows | Planned for the next public Mobile release |
 | **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
@@ -91,8 +91,8 @@ builder.Services
     .AddHonuaMobilePlatformAuth()
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
-        BaseUri = new Uri("https://your-honua-server.com"),
-        GrpcEndpoint = new Uri("https://your-honua-server.com"),
+        BaseUri = new Uri("https://honua.example.com"),
+        GrpcEndpoint = new Uri("https://honua.example.com"),
         PreferGrpcForFeatureQueries = true,
     })
     .AddHonuaScenes()
@@ -115,7 +115,7 @@ builder.Services
 
 Set the service and layer IDs to a layer on your server. The public
 `Honua.Sdk.Offline` package supplies the sync engine. Mobile persists its
-journal, features and checkpoints in the device’s encrypted SQLite store and schedules sync.
+journal, features and checkpoints in an encrypted SQLite store on the device and schedules sync.
 The preview native replica runner supports paged gRPC snapshots, delta downloads
 and recovery after a checkpoint expires. Its build and server dependencies are
 listed in the [native offline setup](docs/guides/offline-sync.md).
@@ -135,9 +135,9 @@ tutorial, and the field collector project template
 
 ### Offline Storage & Sync
 
-Composable SQLCipher-capable SQLite offline stores paired with `Honua.Sdk.Offline`:
+Composable SQLite offline stores that need a key unless the app opts out paired with `Honua.Sdk.Offline`:
 
-- **Composable offline stores** -- `EncryptedDocumentOutboxStore` (CAS-leased documents and immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON feature layers with SQLite R-tree bbox queries and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued edits and durable upload acknowledgements), and `SqliteXyzTileStore` (app-managed raster basemap tiles)
+- **Composable offline stores** -- `OfflineDocumentOutboxStore` (CAS-leased documents and immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON feature layers with SQLite R-tree bbox queries and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued edits and durable upload acknowledgements), and `SqliteXyzTileStore` (app-managed raster basemap tiles)
 - **`GeoPackageSyncStore` facade** -- composes those four stores over a single `OfflineSqliteConnectionFactory` with standard OGC GeoPackage spatial feature tables (`gpkg_spatial_ref_sys`, `gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs) plus R-tree spatial indexing and replica sync metadata
 - **Conflict resolution** -- `ClientWins`, `ServerWins`, or `ManualReview` strategies via `Honua.Sdk.Offline.OfflineSyncEngine`
 - **Background sync** -- connectivity-aware with periodic timer and semaphore gating
@@ -152,6 +152,7 @@ See [docs/guides/offline-sync.md](docs/guides/offline-sync.md) and
 ### Mobile Transport Security & Auth
 
 - **Endpoint security (`HonuaEndpointSecurity`)** -- requires HTTPS by default, with opt-in local-development loopback support including Android emulator `10.0.2.2`
+- **Credential-safe redirects (`HonuaCredentialSafeRedirectHandler`)** -- every client, hand-built or registered, sends credentials only to the configured server and drops them when a redirect leaves it
 - **SPKI certificate pinning (`HonuaCertificatePinning`)** -- opt-in RFC 7469 SubjectPublicKeyInfo SHA-256 pinning (strictly additive to platform TLS chain validation, fail-closed on chain errors) configurable via `HonuaMobileClientOptions.CertificatePins`
 - **Reusable authenticated middleware (`HonuaAuthHttpMessageHandler`)** -- attaches bearer or API-key credentials, enforces transport security, and fails closed when a bearer session expires (never downgrading to a fallback API key); compose directly with `Honua.Sdk.*` clients and map views via `AddHonuaMobileAuthHandler()` or `client.CreateAuthenticatedHttpHandler(...)`
 
@@ -236,15 +237,6 @@ var scene = await client.Scenes.ResolveSceneAsync(
 var tilesetUrl = scene.TilesetUrl;
 var terrainUrl = scene.TerrainUrl;
 ```
-
-## Migrating from the ArcGIS Maps SDK for .NET
-
-Moving a MAUI/Xamarin field app off the ArcGIS Maps SDK? See the
-[migration guide](docs/guides/migration-arcgis-maps-sdk-maui.md) (API-idiom
-mapping table, phased reimplement plan, transition bridge) and the
-`honua-migrate-maui` codemod CLI under [tools/](tools/). For
-platform-agnostic field-platform migrations (Fulcrum, Survey123, KoBo) see the
-[Migration Guide](docs/guides/migration-guide.md).
 
 ## Validation Status
 
@@ -339,7 +331,7 @@ platform smoke guardrails are documented in
 ## Documentation
 
 - **[Getting Started](docs/getting-started/)** -- installation, tutorial, and developer checklist
-- **[Guides](docs/guides/)** -- offline sync, security, camera, performance, 3D scenes, migrations, and more
+- **[Guides](docs/guides/)** -- offline sync, security, performance, 3D scenes, and more
 - **[Feature Map](docs/features/README.md)** -- source-backed map of implemented capabilities
 - **[SDK Contract Stability Roadmap](docs/guides/sdk-contract-stability.md)** -- exit criteria for moving from alpha to beta to stable
 - **[API Reference](docs/api/core.md)** -- core SDK API documentation

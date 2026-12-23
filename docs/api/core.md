@@ -36,7 +36,7 @@ For DI-driven setup in MAUI apps, use the registration extensions in
 | Package | Purpose |
 |---------|---------|
 | `Honua.Mobile.Sdk` | Transport (`HonuaMobileClient`), endpoint security (`HonuaEndpointSecurity`), SPKI pinning (`HonuaCertificatePinning`), reusable auth middleware (`HonuaAuthHttpMessageHandler`), gRPC/REST feature client, and SDK scene metadata adapter |
-| `Honua.Mobile.Offline` | Composable encrypted SQLite stores (`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK offline sync adapters, and map/scene package downloaders |
+| `Honua.Mobile.Offline` | Composable SQLite stores, encrypted unless the app opts out (`OfflineDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK offline sync adapters, and map/scene package downloaders |
 | `Honua.Mobile.Offline.Tasks` | Opt-in offline assigned-work and asset-linked request replay adapter |
 | `Honua.Mobile.Maui` | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and exception reporting |
 
@@ -47,7 +47,6 @@ plus `Honua.Sdk.Offline`); this repo supplies the mobile runtime adapters.
 ## Related guides
 
 - [Offline sync](../guides/offline-sync.md)
-- [Migration guide](../guides/migration-guide.md)
 - [Troubleshooting](../guides/troubleshooting.md)
 
 Routing clients are configured directly from `Honua.Sdk.GeoServices`; see

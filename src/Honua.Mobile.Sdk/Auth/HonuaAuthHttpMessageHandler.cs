@@ -66,19 +66,26 @@ public sealed class HonuaAuthHttpMessageHandlerOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// Optional Honua origins (scheme, host, and port) that may receive credentials. When non-empty, the
-    /// handler attaches <c>Authorization</c>/<c>X-API-Key</c> only to requests whose origin matches one of
-    /// these URIs; requests to any other origin (third-party tile hosts, CDNs, presigned storage URLs) are
-    /// forwarded without credentials. When empty (default), credentials are attached to every request.
+    /// Honua origins (scheme, host, and port) that may receive credentials. The handler attaches
+    /// <c>Authorization</c>/<c>X-API-Key</c> only to requests whose origin matches one of these URIs; requests
+    /// to any other origin (third-party tile hosts, CDNs, presigned storage URLs) are forwarded without
+    /// credentials. When empty (default), <see cref="BaseUri"/> is the only origin that receives them.
     /// </summary>
     public IReadOnlyList<Uri> CredentialOrigins { get; init; } = [];
+
+    internal bool HasCredentialSource
+        => AuthTokenProvider is not null ||
+            AccessTokenProvider is not null ||
+            !string.IsNullOrWhiteSpace(BearerToken) ||
+            !string.IsNullOrWhiteSpace(FallbackApiKey);
 }
 
 /// <summary>
 /// Reusable <see cref="DelegatingHandler"/> that attaches Honua mobile credentials
 /// (<c>Authorization: Bearer</c> or <c>X-API-Key</c>) and enforces transport security so
 /// standalone <c>Honua.Sdk.*</c> clients, map views, and vertical apps share the same mobile
-/// auth and fail-closed session semantics without duplicating HTTP middleware.
+/// auth and fail-closed session semantics without duplicating HTTP middleware. The handler follows
+/// redirects itself, evaluating every hop, and turns off the transport's own redirect following.
 /// </summary>
 public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
 {
@@ -88,6 +95,8 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
     public const string ApiKeyHeader = "X-API-Key";
 
     private readonly HonuaAuthHttpMessageHandlerOptions _options;
+    private readonly IReadOnlyList<Uri> _credentialOrigins;
+    private readonly Lazy<bool> _transportPrepared;
     private int _hasObservedBearerSession;
 
     /// <summary>
@@ -95,9 +104,16 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
     /// <see cref="IHttpClientFactory"/> handler pipeline.
     /// </summary>
     /// <param name="options">Authentication and transport-security options.</param>
+    /// <exception cref="ArgumentException">Thrown when credentials are configured without a server address to send them to.</exception>
     public HonuaAuthHttpMessageHandler(HonuaAuthHttpMessageHandlerOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _credentialOrigins = ResolveCredentialOrigins(options);
+        _transportPrepared = new Lazy<bool>(() =>
+        {
+            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirectsAndCookies(this);
+            return true;
+        });
     }
 
     /// <summary>
@@ -105,12 +121,13 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
     /// </summary>
     /// <param name="options">Authentication and transport-security options.</param>
     /// <param name="innerHandler">The inner <see cref="HttpMessageHandler"/> to forward requests to.</param>
+    /// <exception cref="ArgumentException">Thrown when credentials are configured without a server address to send them to.</exception>
     public HonuaAuthHttpMessageHandler(
         HonuaAuthHttpMessageHandlerOptions options,
         HttpMessageHandler innerHandler)
-        : base(innerHandler ?? throw new ArgumentNullException(nameof(innerHandler)))
+        : this(options)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        InnerHandler = innerHandler ?? throw new ArgumentNullException(nameof(innerHandler));
     }
 
     /// <summary>
@@ -122,12 +139,19 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         => Interlocked.Exchange(ref _hasObservedBearerSession, 0);
 
     /// <inheritdoc />
-    protected override async Task<HttpResponseMessage> SendAsync(
+    protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        _ = _transportPrepared.Value;
+        return HonuaCredentialSafeRedirectHandler.FollowRedirectsAsync(request, SendHopAsync, cancellationToken);
+    }
 
+    private async Task<HttpResponseMessage> SendHopAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
         // An explicit Authorization header supplied by the caller always wins,
         // while still enforcing the transport-security policy.
         if (request.Headers.Authorization is not null)
@@ -137,9 +161,13 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         }
 
         // Never attach Honua credentials to a foreign origin.
-        if (_options.CredentialOrigins.Count > 0 &&
-            !IsCredentialOrigin(ResolveAbsoluteRequestUri(request), _options.CredentialOrigins))
+        if (!IsCredentialOrigin(ResolveAbsoluteRequestUri(request), _credentialOrigins))
         {
+            if (request.Headers.Contains(ApiKeyHeader))
+            {
+                EnsureSecureTransport(request);
+            }
+
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -249,6 +277,25 @@ public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
         }
 
         return false;
+    }
+
+    private static IReadOnlyList<Uri> ResolveCredentialOrigins(HonuaAuthHttpMessageHandlerOptions options)
+    {
+        if (options.CredentialOrigins.Count > 0)
+        {
+            return options.CredentialOrigins;
+        }
+
+        if (options.BaseUri is not null)
+        {
+            return [options.BaseUri];
+        }
+
+        return options.HasCredentialSource
+            ? throw new ArgumentException(
+                "Set BaseUri or CredentialOrigins so credentials are sent only to your Honua server.",
+                nameof(options))
+            : [];
     }
 
     private void EnsureSecureTransport(HttpRequestMessage request)

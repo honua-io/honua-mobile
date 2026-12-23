@@ -91,8 +91,9 @@ without downgrading to fallback API keys). Auth tokens persist via
 `Honua.Sdk.*` clients or map views can compose directly via
 `AddHonuaMobileAuthHandler` or `HonuaMobileClient.CreateAuthenticatedHttpHandler`.
 
-Offline storage is backed by composable SQLCipher-capable SQLite stores
-(`EncryptedDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`,
+Offline storage is backed by composable SQLite stores, encrypted with SQLCipher
+unless `GeoPackageSyncStoreOptions.AllowUnencryptedStore` is set
+(`OfflineDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`,
 `OfflineSyncQueueStore`, and `SqliteXyzTileStore`) exposed individually or through
 the `GeoPackageSyncStore` facade (an indexed JSON-attribute SQLite store with
 R-tree bounding-box queries and `gpkg_*` metadata tables), paired with

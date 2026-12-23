@@ -392,7 +392,7 @@ Current remaining parity blockers are outside this no-cloud/no-design local
 scope:
 
 - honua-mobile#92 remains open for final hosted cloud acceptance and is blocked
-  on honua-server#965 DNS/TLS remediation for `staging-api.honua.io`.
+  on honua-server#965 DNS/TLS remediation for the staging server.
 - honua-mobile#225 remains open for AR/3D GA closure until ARCore/ARKit adapter
   evidence and physical-device validation are attached.
 - Hosted designer, admin, supervisor review, hosted export/reporting, tenancy,

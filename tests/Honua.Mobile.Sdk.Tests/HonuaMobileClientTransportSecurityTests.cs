@@ -151,10 +151,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     private static HonuaMobileClient CreateClient(HttpMessageHandler handler, HonuaMobileClientOptions options)
     {
         return new HonuaMobileClient(
-            new HttpClient(handler)
-            {
-                BaseAddress = options.BaseUri,
-            },
+            handler,
             options);
     }
 

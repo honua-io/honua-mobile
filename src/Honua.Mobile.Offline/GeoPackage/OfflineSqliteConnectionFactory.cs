@@ -64,7 +64,7 @@ public sealed class OfflineSqliteConnectionLease : IDisposable, IAsyncDisposable
 
 /// <summary>
 /// Shared SQLCipher-safe SQLite connection, PRAGMA, transaction, and schema-migration factory
-/// used by the composable offline stores (<see cref="EncryptedDocumentOutboxStore"/>,
+/// used by the composable offline stores (<see cref="OfflineDocumentOutboxStore"/>,
 /// <see cref="NativeReplicaFeatureStore"/>, <see cref="OfflineCatalogStore"/>,
 /// <see cref="OfflineSyncQueueStore"/>) and the composite <see cref="GeoPackageSyncStore"/> facade.
 /// </summary>
@@ -72,7 +72,9 @@ public sealed class OfflineSqliteConnectionFactory : IDisposable, IAsyncDisposab
 {
     private const int DefaultMaxPoolSize = 8;
 
-    private readonly string _connectionString;
+    private readonly IOfflineStoreKeyProvider? _keyProvider;
+    private readonly SemaphoreSlim _keyLock = new(1, 1);
+    private string? _key;
     private readonly ConcurrentStack<SqliteConnection> _pool = new();
     private int _pooledCount;
     private int _createdConnectionCount;
@@ -131,26 +133,52 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
     /// <summary>
     /// Initializes a new <see cref="OfflineSqliteConnectionFactory"/>.
     /// </summary>
-    /// <param name="options">Store configuration including database path and optional encryption key.</param>
+    /// <param name="options">
+    /// Store configuration. Set <see cref="GeoPackageSyncStoreOptions.EncryptionKey"/>, or set
+    /// <see cref="GeoPackageSyncStoreOptions.AllowUnencryptedStore"/> to keep the store in plaintext.
+    /// </param>
+    /// <exception cref="ArgumentException">Thrown when the options name neither or both.</exception>
     public OfflineSqliteConnectionFactory(GeoPackageSyncStoreOptions options)
+        : this(options, keyProvider: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="OfflineSqliteConnectionFactory"/> whose key comes from <paramref name="keyProvider"/>
+    /// unless the options carry a key or allow an unencrypted store.
+    /// </summary>
+    /// <param name="options">Store configuration.</param>
+    /// <param name="keyProvider">Supplies the key the first time the store is opened.</param>
+    /// <exception cref="ArgumentException">Thrown when no key source is configured, or when a key is combined with an unencrypted store.</exception>
+    public OfflineSqliteConnectionFactory(GeoPackageSyncStoreOptions options, IOfflineStoreKeyProvider? keyProvider)
     {
         Options = options ?? throw new ArgumentNullException(nameof(options));
         ValidateOptionalEncryptionKey(options.EncryptionKey, nameof(options));
-
-        _connectionString = new SqliteConnectionStringBuilder
+        if (options.EncryptionKey is not null && options.AllowUnencryptedStore)
         {
-            DataSource = Options.DatabasePath,
-            Password = Options.EncryptionKey ?? string.Empty,
-            // Pool connections explicitly inside this factory so keyed native handles are never retained
-            // in Microsoft.Data.Sqlite's process-global pool after this factory is disposed.
-            Pooling = false,
-        }.ToString();
+            throw new ArgumentException(
+                $"Set either {nameof(options.EncryptionKey)} or {nameof(options.AllowUnencryptedStore)}, not both.",
+                nameof(options));
+        }
+
+        if (options.EncryptionKey is null && keyProvider is null && !options.AllowUnencryptedStore)
+        {
+            throw new ArgumentException(
+                $"The offline store needs an encryption key. Set {nameof(options.EncryptionKey)}, pass an {nameof(IOfflineStoreKeyProvider)}, "
+                + $"or set {nameof(options.AllowUnencryptedStore)} to keep the store in plaintext.",
+                nameof(options));
+        }
+
+        _keyProvider = keyProvider;
+        _key = options.EncryptionKey;
     }
 
     /// <summary>
     /// The validated store options backing this factory.
     /// </summary>
     public GeoPackageSyncStoreOptions Options { get; }
+
+    internal bool IsEncrypted => !Options.AllowUnencryptedStore;
 
     internal int CreatedConnectionCount => Volatile.Read(ref _createdConnectionCount);
 
@@ -201,19 +229,15 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
     /// and applies WAL, busy timeout, and synchronous PRAGMAs upon opening.
     /// Prefer <see cref="LeaseConnectionAsync"/> to reuse keyed connections across operations.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the key comes from an <see cref="IOfflineStoreKeyProvider"/> and the store has not been opened yet.
+    /// </exception>
     public SqliteConnection OpenConnection()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        var builder = new SqliteConnectionStringBuilder
-        {
-            DataSource = Options.DatabasePath,
-            Password = Options.EncryptionKey ?? string.Empty,
-            // Do not retain keyed native connections in the global pool beyond the caller's lifetime.
-            Pooling = Options.EncryptionKey is null,
-        };
-
-        var connection = new SqliteConnection(builder.ToString());
+        // Do not retain keyed native connections in the global pool beyond the caller's lifetime.
+        var connection = new SqliteConnection(BuildConnectionString(GetResolvedKey(), pooling: !IsEncrypted));
         connection.StateChange += ApplyConnectionPragmasOnOpen;
         return connection;
     }
@@ -234,6 +258,47 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         {
             await DrainPoolAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Returns the store's key, asking the key provider for it once. Returns <see langword="null"/> for an unencrypted store.
+    /// </summary>
+    internal async ValueTask<string?> ResolveKeyAsync(CancellationToken ct)
+    {
+        if (!IsEncrypted || Volatile.Read(ref _key) is not null)
+        {
+            return _key;
+        }
+
+        await _keyLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_key is null)
+            {
+                await EnsureSqlCipherProviderAsync(ct).ConfigureAwait(false);
+                var key = await _keyProvider!.GetKeyAsync(Options.DatabasePath, StoreHoldsData(), ct).ConfigureAwait(false);
+                ArgumentNullException.ThrowIfNull(key);
+                ValidateOptionalEncryptionKey(key, nameof(key));
+                Volatile.Write(ref _key, key);
+            }
+
+            return _key;
+        }
+        finally
+        {
+            _keyLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Returns the key resolved by an earlier open, or <see langword="null"/> for an unencrypted store.
+    /// </summary>
+    internal string? GetResolvedKey()
+    {
+        var key = Volatile.Read(ref _key);
+        return key is null && IsEncrypted
+            ? throw new InvalidOperationException("Initialize the offline store before creating a connection from it.")
+            : key;
     }
 
     internal static void ValidateOptionalEncryptionKey(string? encryptionKey, string paramName)
@@ -520,13 +585,21 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
 
     private async Task<OfflineSqliteConnectionLease> CreateAndConfigureLeasedConnectionAsync(CancellationToken ct)
     {
-        if (Options.EncryptionKey is not null && Volatile.Read(ref _cipherVerified) == 0)
+        if (IsEncrypted && Volatile.Read(ref _cipherVerified) == 0)
         {
             await EnsureSqlCipherProviderAsync(ct).ConfigureAwait(false);
+            if (IsPlaintextSqliteFile(Options.DatabasePath))
+            {
+                throw OfflineStoreKeyException.ForUnencryptedStore(Options.DatabasePath);
+            }
+
             Interlocked.Exchange(ref _cipherVerified, 1);
         }
 
-        var connection = new SqliteConnection(_connectionString);
+        var key = await ResolveKeyAsync(ct).ConfigureAwait(false);
+        // Pool connections explicitly inside this factory so keyed native handles are never retained
+        // in Microsoft.Data.Sqlite's process-global pool after this factory is disposed.
+        var connection = new SqliteConnection(BuildConnectionString(key, pooling: false));
         var claimedWalInit = false;
         try
         {
@@ -542,7 +615,7 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
             Interlocked.Increment(ref _createdConnectionCount);
             return new OfflineSqliteConnectionLease(this, connection);
         }
-        catch
+        catch (Exception exception)
         {
             if (claimedWalInit)
             {
@@ -550,9 +623,28 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
             }
 
             await connection.DisposeAsync().ConfigureAwait(false);
+            if (exception is SqliteException sqliteException && OfflineStoreKeyException.IsKeyMismatch(sqliteException))
+            {
+                throw OfflineStoreKeyException.ForMismatch(Options.DatabasePath, IsEncrypted, sqliteException);
+            }
+
             throw;
         }
     }
+
+    private string BuildConnectionString(string? key, bool pooling)
+        => new SqliteConnectionStringBuilder
+        {
+            DataSource = Options.DatabasePath,
+            Password = key ?? string.Empty,
+            Pooling = pooling,
+        }.ToString();
+
+    private bool StoreHoldsData()
+        => HoldsData(Options.DatabasePath) || HoldsData(Options.DatabasePath + "-wal");
+
+    private static bool HoldsData(string path)
+        => new FileInfo(path) is { Exists: true, Length: > 0 };
 
     private static bool IsReusableConnection(SqliteConnection connection)
     {
@@ -610,7 +702,7 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
             return;
         }
 
-        if (Options.EncryptionKey is not null && Volatile.Read(ref _cipherVerified) == 0)
+        if (IsEncrypted && Volatile.Read(ref _cipherVerified) == 0)
         {
             VerifySqlCipherOnConnection(connection);
             Interlocked.Exchange(ref _cipherVerified, 1);

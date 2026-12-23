@@ -479,6 +479,7 @@ public sealed class ScenePackageDownloaderTests : IDisposable
         => new(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, "sync-store.gpkg"),
+            AllowUnencryptedStore = true,
         });
 
     private ScenePackageDownloadRequest CreateRequest(

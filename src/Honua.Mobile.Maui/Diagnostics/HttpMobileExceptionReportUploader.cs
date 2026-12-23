@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Honua.Mobile.Sdk.Security;
 using Microsoft.Extensions.Logging;
 
 namespace Honua.Mobile.Maui.Diagnostics;
@@ -18,20 +19,21 @@ public sealed class HttpMobileExceptionReportUploader : IMobileExceptionReportUp
     private readonly ILogger<HttpMobileExceptionReportUploader>? _logger;
 
     public HttpMobileExceptionReportUploader(
-        HttpClient httpClient,
+        HttpMessageHandler transport,
         MobileExceptionReportingOptions options,
         ILogger<HttpMobileExceptionReportUploader>? logger = null)
-        : this(httpClient, options, [], logger)
+        : this(transport, options, [], logger)
     {
     }
 
     public HttpMobileExceptionReportUploader(
-        HttpClient httpClient,
+        HttpMessageHandler transport,
         MobileExceptionReportingOptions options,
         IEnumerable<IMobileExceptionReportUploadRequestCustomizer>? requestCustomizers,
         ILogger<HttpMobileExceptionReportUploader>? logger = null)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        ArgumentNullException.ThrowIfNull(transport);
+        _httpClient = new HttpClient(new HonuaCredentialSafeRedirectHandler(transport), disposeHandler: false);
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _options.Validate();
         _requestCustomizers = requestCustomizers?.ToArray() ?? [];

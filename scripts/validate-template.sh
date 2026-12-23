@@ -43,6 +43,18 @@ EOF
 APP_DIR="${SCRATCH_DIR}/SampleFieldCollector"
 
 DOTNET_CLI_HOME="${CLI_HOME}" dotnet new install "${TEMPLATE_DIR}" > /dev/null
+if missing_server_output="$(DOTNET_CLI_HOME="${CLI_HOME}" dotnet new honua-fieldcollector \
+  --name MissingServer \
+  --output "${SCRATCH_DIR}/MissingServer" \
+  --skipRestore 2>&1)"; then
+  echo "Template created a project without a server address." >&2
+  exit 1
+fi
+if ! grep -Fq -- "--serverEndpoint" <<< "${missing_server_output}"; then
+  echo "Template does not name the missing server address parameter: ${missing_server_output}" >&2
+  exit 1
+fi
+
 DOTNET_CLI_HOME="${CLI_HOME}" dotnet new honua-fieldcollector \
   --name SampleFieldCollector \
   --output "${APP_DIR}" \

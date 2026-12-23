@@ -59,7 +59,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             services.AddSingleton(tokenProvider);
         }
 
-        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock };
+        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock, AllowUnencryptedStore = true };
         var syncOptions = new OfflineSyncEngineOptions { ConflictStrategy = conflictStrategy };
         var manifest = CreateManifest(setup switch
         {

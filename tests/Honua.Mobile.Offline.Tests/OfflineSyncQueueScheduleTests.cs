@@ -111,6 +111,7 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
         {
             DatabasePath = _databasePath,
             TimeProvider = _clock,
+            AllowUnencryptedStore = true,
         });
         await store.InitializeAsync();
         await store.EnqueueAsync(CreateEdit(operationId, attemptCount));

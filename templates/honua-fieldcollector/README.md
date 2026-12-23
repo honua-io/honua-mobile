@@ -26,34 +26,66 @@ This template creates a complete field data collection application with:
 
 ## 🚀 Quick Start
 
-### 1. Configure Your Server
+### 1. Name Your Server
 
-Update the server connection and offline package manifest in `MauiProgram.cs`:
+The app talks only to the server you name when you create the project:
+
+```bash
+dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
+```
+
+`--serverEndpoint` is required. Add `--apiKey` only if your server needs a key and the
+app does not sign users in. Both values are written to `MauiProgram.cs`:
 
 ```csharp
 builder.Services
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
-        BaseUri = new Uri("https://api.honua.io"),
+        BaseUri = new Uri("https://honua.example.com"),
         ApiKey = "your-api-key-here",
     })
-    .AddHonuaSdkGeoPackageOfflineSync(
-        new GeoPackageSyncStoreOptions
-        {
-            DatabasePath = Path.Combine(FileSystem.Current.AppDataDirectory, "honua-fieldcollector.gpkg"),
-            DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
-        },
-        CreateOfflinePackageManifest());
 ```
+
+#### Start a local server in a container
+
+With Docker (Compose v2) and Python 3 installed:
+
+```bash
+git clone https://github.com/honua-io/honua-server.git
+cd honua-server
+python3 scripts/docker/quickstart.py
+docker compose ps
+```
+
+The first start builds the image, so allow a few minutes. The server then answers at
+`http://localhost:8080` for HTTP and `http://localhost:8081` for gRPC. Point a
+development build at both, and allow plain HTTP for local development only:
+
+```csharp
+builder.Services
+    .AddHonuaMobileSdk(new HonuaMobileClientOptions
+    {
+        BaseUri = new Uri("http://localhost:8080"),
+        GrpcEndpoint = new Uri("http://localhost:8081"),
+        AllowInsecureTransportForDevelopment = true,
+    })
+```
+
+From the Android emulator, use `10.0.2.2` in place of `localhost`. Android and iOS block
+plain HTTP by default, so allow it for the debug build in the platform settings.
 
 The template uses the SDK-backed offline path by default. `Honua.Sdk.Offline`
 owns the portable package manifest and sync engine; the mobile app still owns
 GeoPackage storage, native file placement, connectivity, permissions, and
 background scheduling.
 
-The checked-in manifest targets the cloud/staging fixture from
-`honua-server#895`: service `mobile_offline_demo`, editable layer `68910`, and
-readonly context layer `68920`.
+With Honua packages newer than 0.1.0, the offline store is encrypted and its key is kept in
+the platform's secure storage. With 0.1.0 the store is plaintext unless you set
+`GeoPackageSyncStoreOptions.EncryptionKey`.
+
+The checked-in manifest expects a service named `mobile_offline_demo` with the editable
+layer `68910` and the read-only context layer `68920`. Change
+`CreateOfflinePackageManifest()` in `MauiProgram.cs` to match a service on your server.
 
 ### 2. Customize Your Inspection Form and Map
 
@@ -94,8 +126,8 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 | Platform | Version | Status | Notes |
 |----------|---------|---------|-------|
-| **Android** | API 24+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
-| **iOS** | 15.0+ | ✅ Full Support | `HonuaMapView`, device location, encrypted GeoPackage offline sync |
+| **Android** | API 24+ | ✅ Full Support | `HonuaMapView`, device location, GeoPackage offline sync |
+| **iOS** | 15.0+ | ✅ Full Support | `HonuaMapView`, device location, GeoPackage offline sync |
 | **Windows** | 10 1809+ | ✅ Supported | `HonuaMapView` (WebView2), offline GeoPackage sync (map-center fallback) |
 
 ## 🎨 Customization

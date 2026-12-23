@@ -28,10 +28,10 @@ public enum OfflineOperationDisposition
 }
 
 /// <summary>
-/// Composable encrypted SQLite store for application-owned JSON document collections and
+/// Composable SQLite store for application-owned JSON document collections and
 /// compare-and-swap (CAS), exclusively leased, SHA-256-immutable local outbox operations.
 /// </summary>
-public sealed class EncryptedDocumentOutboxStore : IDisposable, IAsyncDisposable
+public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
 {
     internal const string SchemaSql = """
         CREATE TABLE IF NOT EXISTS honua_local_documents (
@@ -62,24 +62,24 @@ public sealed class EncryptedDocumentOutboxStore : IDisposable, IAsyncDisposable
     private readonly bool _ownsConnectionFactory;
 
     /// <summary>
-    /// Initializes a standalone <see cref="EncryptedDocumentOutboxStore"/> over the supplied options.
+    /// Initializes a standalone <see cref="OfflineDocumentOutboxStore"/> over the supplied options.
     /// </summary>
-    /// <param name="options">Store configuration including database path and optional encryption key.</param>
-    public EncryptedDocumentOutboxStore(GeoPackageSyncStoreOptions options)
+    /// <param name="options">Store configuration including database path and encryption key.</param>
+    public OfflineDocumentOutboxStore(GeoPackageSyncStoreOptions options)
         : this(new OfflineSqliteConnectionFactory(options), ownsConnectionFactory: true)
     {
     }
 
     /// <summary>
-    /// Initializes an <see cref="EncryptedDocumentOutboxStore"/> sharing an existing <see cref="OfflineSqliteConnectionFactory"/>.
+    /// Initializes an <see cref="OfflineDocumentOutboxStore"/> sharing an existing <see cref="OfflineSqliteConnectionFactory"/>.
     /// </summary>
     /// <param name="connectionFactory">Shared SQLCipher-safe connection factory.</param>
-    public EncryptedDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory)
+    public OfflineDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory)
         : this(connectionFactory, ownsConnectionFactory: false)
     {
     }
 
-    private EncryptedDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory, bool ownsConnectionFactory)
+    private OfflineDocumentOutboxStore(OfflineSqliteConnectionFactory connectionFactory, bool ownsConnectionFactory)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _ownsConnectionFactory = ownsConnectionFactory;

@@ -8,7 +8,7 @@ This work is tracked under release/2027.1.
 
 Native location capture evidence now lives in `Honua.Mobile.Maui.Location`
 in the `Honua.Mobile.Maui` package. Replace the former
-`Honua.Mobile.FieldCollection.Models` import for these types with
+field-collection models import for these types with
 `using Honua.Mobile.Maui.Location;`. `FieldLocationFix.Location` continues to
 accept `Microsoft.Maui.Devices.Sensors.Location`.
 

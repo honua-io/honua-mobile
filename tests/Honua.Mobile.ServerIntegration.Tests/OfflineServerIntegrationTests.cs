@@ -217,12 +217,12 @@ public sealed class OfflineServerIntegrationTests : IDisposable
         => new(new GeoPackageSyncStoreOptions
         {
             DatabasePath = Path.Combine(_rootDirectory, "sync-store.gpkg"),
+            AllowUnencryptedStore = true,
         });
 
     private static HonuaMobileClient CreateMobileClient(HonuaIntegrationServer server)
     {
         return new HonuaMobileClient(
-            new HttpClient(),
             new HonuaMobileClientOptions
             {
                 BaseUri = server.BaseUri,

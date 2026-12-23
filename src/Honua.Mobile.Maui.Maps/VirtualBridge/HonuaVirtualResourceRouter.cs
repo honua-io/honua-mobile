@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
 using System.Net;
-using System.Net.Security;
 using Honua.Mobile.Offline.Archives;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk.Auth;
@@ -52,7 +51,6 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
     private readonly HonuaVirtualResourceRouterOptions _options;
     private readonly IHonuaMapProxyAuthorizer? _proxyAuthorizer;
     private readonly HttpClient _proxyHttpClient;
-    private readonly bool _ownsHttpClient;
     private readonly HonuaGeoJsonFeatureNormalizer _geoJsonNormalizer;
     private readonly SemaphoreSlim _mapAreaCatalogLock = new(1, 1);
     private readonly SemaphoreSlim _scenePackageCatalogLock = new(1, 1);
@@ -69,13 +67,13 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
     /// <param name="registry">Local offline resource and scene-session registry.</param>
     /// <param name="options">Security, CORS, SSRF, and transport options.</param>
     /// <param name="proxyAuthorizer">Optional authorizer attaching Honua credentials strictly to <see cref="HonuaVirtualResourceRouterOptions.ServerBaseUri"/>.</param>
-    /// <param name="proxyHttpClient">Optional custom <see cref="HttpClient"/> for proxying (should disable automatic redirects).</param>
+    /// <param name="proxyTransport">Optional HTTP transport for proxying. Its automatic redirects are turned off, and the caller keeps ownership.</param>
     /// <param name="geoJsonNormalizer">Optional GeoJSON RFC 7946 normalizer.</param>
     public HonuaVirtualResourceRouter(
         IHonuaLocalResourceRegistry registry,
         HonuaVirtualResourceRouterOptions? options = null,
         IHonuaMapProxyAuthorizer? proxyAuthorizer = null,
-        HttpClient? proxyHttpClient = null,
+        HttpMessageHandler? proxyTransport = null,
         HonuaGeoJsonFeatureNormalizer? geoJsonNormalizer = null)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -83,36 +81,14 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         _proxyAuthorizer = proxyAuthorizer;
         _geoJsonNormalizer = geoJsonNormalizer ?? new HonuaGeoJsonFeatureNormalizer();
 
-        if (proxyHttpClient is not null)
+        _proxyHttpClient = proxyTransport is null
+            ? new HttpClient(HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
+                _options.CertificatePins,
+                _options.ServerBaseUri is null ? null : new[] { _options.ServerBaseUri.Host }))
+            : new HttpClient(proxyTransport, disposeHandler: false);
+        if (proxyTransport is not null)
         {
-            _proxyHttpClient = proxyHttpClient;
-            _ownsHttpClient = false;
-        }
-        else
-        {
-            var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            if (_options.CertificatePins.Count > 0)
-            {
-                var pins = _options.CertificatePins.ToArray();
-                var serverBaseUri = _options.ServerBaseUri;
-                handler.ServerCertificateCustomValidationCallback = (req, cert, _, errors) =>
-                {
-                    if (errors != SslPolicyErrors.None)
-                    {
-                        return false;
-                    }
-
-                    if (serverBaseUri is null || (req.RequestUri is not null && AreSameOrigin(req.RequestUri, serverBaseUri)))
-                    {
-                        return HonuaCertificatePinning.IsTrusted(cert, errors, pins);
-                    }
-
-                    return true;
-                };
-            }
-
-            _proxyHttpClient = new HttpClient(handler, disposeHandler: true);
-            _ownsHttpClient = true;
+            HonuaCredentialSafeRedirectHandler.DisableAutomaticRedirectsAndCookies(proxyTransport);
         }
     }
 
@@ -200,10 +176,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             DrainMapAreaConnectionPools();
             _mapAreaCatalogLock.Dispose();
             _scenePackageCatalogLock.Dispose();
-            if (_ownsHttpClient)
-            {
-                _proxyHttpClient.Dispose();
-            }
+            _proxyHttpClient.Dispose();
         }
     }
 
@@ -695,7 +668,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         if (attachHonuaCredentials && _proxyAuthorizer is not null)
         {
             // Double-check origin matches ServerBaseUri right before attaching credentials.
-            if (_options.ServerBaseUri is null || !AreSameOrigin(targetUri!, _options.ServerBaseUri))
+            if (_options.ServerBaseUri is null || !HonuaAuthHttpMessageHandler.IsCredentialOrigin(targetUri!, new[] { _options.ServerBaseUri }))
             {
                 return CreateEmptyResponse(403, "Forbidden", allowedOrigin);
             }
@@ -907,7 +880,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
             return false;
         }
 
-        if (!AreSameOrigin(resolved, _options.ServerBaseUri) || !string.IsNullOrEmpty(resolved.UserInfo))
+        if (!HonuaAuthHttpMessageHandler.IsCredentialOrigin(resolved, new[] { _options.ServerBaseUri }) || !string.IsNullOrEmpty(resolved.UserInfo))
         {
             return false;
         }
@@ -1354,11 +1327,6 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         };
         return true;
     }
-
-    private static bool AreSameOrigin(Uri left, Uri right)
-        => string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(left.Host, right.Host, StringComparison.OrdinalIgnoreCase)
-            && left.Port == right.Port;
 
     private static Dictionary<string, string> CreateBaseHeaders(string? allowedOrigin)
     {

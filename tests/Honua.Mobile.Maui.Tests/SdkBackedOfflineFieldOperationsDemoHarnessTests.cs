@@ -49,6 +49,7 @@ public sealed class SdkBackedOfflineFieldOperationsDemoHarnessTests : IDisposabl
                 new GeoPackageSyncStoreOptions
                 {
                     DatabasePath = databasePath,
+                    AllowUnencryptedStore = true,
                     DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
                 },
                 manifest,

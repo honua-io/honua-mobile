@@ -22,7 +22,7 @@ validate for your own workflow.
 dotnet new install /path/to/honua-mobile/templates/honua-fieldcollector
 
 # Create your field collection app
-dotnet new honua-fieldcollector -n MyFieldApp
+dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
 cd MyFieldApp
 ```
 
@@ -53,7 +53,7 @@ public static class MauiProgram
         builder.Services
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = new Uri("https://api.honua.io"),
+                BaseUri = new Uri("https://honua.example.com"),
                 ApiKey = "your-api-key-here",
             })
             .AddHonuaSdkGeoPackageOfflineSync(
@@ -86,11 +86,10 @@ public static class MauiProgram
 }
 ```
 
-**💡 No Server Yet?** Use our demo server:
-- **Endpoint**: `https://api.honua.io`
-- **API Key**: `demo_key_field_collection_2026`
-- **Service**: `mobile_offline_demo` (pre-configured offline field operations fixture)
-- **Editable layer**: `68910`
+**💡 No server yet?** Start one in a container on your own machine: see
+[Quick Start](../../templates/honua-fieldcollector/README.md#-quick-start) in the
+template README. The manifest above expects a service named `mobile_offline_demo` with
+the editable layer `68910`; change both to match a service on your server.
 
 ## Step 3: Build the Data Collection UI (90 seconds)
 
@@ -265,7 +264,7 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 npm install --global @honua/sdk-js
 
 # Point it at your deployment and use the same API key as the app.
-export HONUA_BASE_URL=https://api.honua.io
+export HONUA_BASE_URL=https://honua.example.com
 export HONUA_API_KEY=your-api-key
 
 # Verify that synchronized records are queryable.
@@ -273,7 +272,7 @@ honua query mobile_offline_demo/68910 --where "1=1" --limit 25 --format geojson
 ```
 
 You can also inspect the synchronized layer in the server dashboard at
-<https://api.honua.io/dashboard>.
+<https://honua.example.com/dashboard>.
 
 ## Capability and Validation Status
 
@@ -286,7 +285,6 @@ validation. Completing this tutorial does not establish production readiness.
 ## Next Steps (Choose Your Adventure)
 
 ### 🎯 **Perfect for Beginners**: Explore Components
-- [📷 Camera Integration Guide](../guides/camera-integration.md)
 - [🔄 Offline Sync Guide](../guides/offline-sync.md)
 
 ### 🚀 **Ready for More**: Advanced Features
@@ -295,7 +293,6 @@ validation. Completing this tutorial does not establish production readiness.
 
 ### 🏗️ **Going Production**: Enterprise Features
 - [⚡ Performance Optimization](../guides/performance.md)
-- [🔀 Migration Guide](../guides/migration-guide.md)
 
 ### 👨‍💻 **Developer Deep Dive**: Technical Details
 - [📚 Core API Reference](../api/core.md)

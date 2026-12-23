@@ -386,6 +386,13 @@ public sealed class AuthTokenProviderMapProxyAuthorizer : IHonuaMapProxyAuthoriz
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (_clientOptions is not null &&
+            (request.RequestUri is null ||
+                !HonuaAuthHttpMessageHandler.IsCredentialOrigin(request.RequestUri, HonuaMobileClient.GetHonuaOrigins(_clientOptions))))
+        {
+            return;
+        }
+
         if (_tokenProvider is not null)
         {
             var token = await _tokenProvider.GetTokenAsync(ct).ConfigureAwait(false);

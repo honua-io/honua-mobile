@@ -184,8 +184,7 @@ public sealed class SmokeTests : IDisposable
             return;
         }
 
-        using var http = new HttpClient();
-        var client = new HonuaMobileClient(http, new HonuaMobileClientOptions
+        using var client = new HonuaMobileClient(new HonuaMobileClientOptions
         {
             BaseUri = new Uri(baseUrl),
             ApiKey = Environment.GetEnvironmentVariable("HONUA_MOBILE_SMOKE_API_KEY"),
@@ -223,6 +222,7 @@ public sealed class SmokeTests : IDisposable
         return new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
             DatabasePath = _databasePath,
+            AllowUnencryptedStore = true,
         });
     }
 

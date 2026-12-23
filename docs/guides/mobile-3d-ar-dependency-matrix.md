@@ -26,7 +26,7 @@ The 3D and AR path should move in this order:
 5. AR/VR prototypes anchor lightweight scene data to device pose, camera, and
    field context after the basic scene path is proven. The native anchoring
    decision for #38 is captured in
-   [Native Scene Anchoring Requirements](native-scene-anchoring-requirements.md).
+   [Native Scene Anchoring Requirements](../spikes/native-scene-anchoring-requirements.md).
 
 ## Recommended Sequence
 
@@ -56,7 +56,7 @@ The 3D and AR path should move in this order:
 | Generated 3D Tiles from Honua data or model assets | honua-io/honua-server#842 | #32 for discovery; future upload/import client contracts if needed | Browser/WebView renderer first; native renderer optional | Large generated tilesets need resumable download and storage quotas | High: data pipeline, LOD, textures, and device memory can dominate effort | Pro |
 | I3S / Esri Scene Layer compatibility | honua-io/honua-server#843 | Future compatibility or adapter ticket | ArcGIS-compatible clients and conformance fixtures | Offline I3S packaging is out of scope until the spike defines demand | High: protocol compatibility and conformance risk | Enterprise |
 | Browser/WebXR scene prototype | honua-io/honua-server#837, honua-io/honua-server#838, honua-io/honua-server#844 | #31, #32, #38 | Secure browser context with WebXR and WebGL-capable device/browser | Offline support is limited until #42 defines browser/WebView package cache behavior | High: browser/device support varies and must be validated per target; not the first #23 runtime | Enterprise for production AR/VR modules |
-| Native AR overlay prototype | honua-io/honua-server#837, honua-io/honua-server#839, honua-io/honua-server#840, honua-io/honua-server#841 | #23, #38, native Android/iOS follow-ups from [Native Scene Anchoring Requirements](native-scene-anchoring-requirements.md) | MAUI app surface with Android ARCore native handler first and iOS ARKit handler second | Needs lightweight cached features, terrain/elevation context, predictable auth, and cached control points for offline confidence | High: device pose, GPS accuracy, calibration, and depth alignment are product risks | Enterprise |
+| Native AR overlay prototype | honua-io/honua-server#837, honua-io/honua-server#839, honua-io/honua-server#840, honua-io/honua-server#841 | #23, #38, native Android/iOS follow-ups from [Native Scene Anchoring Requirements](../spikes/native-scene-anchoring-requirements.md) | MAUI app surface with Android ARCore native handler first and iOS ARKit handler second | Needs lightweight cached features, terrain/elevation context, predictable auth, and cached control points for offline confidence | High: device pose, GPS accuracy, calibration, and depth alignment are product risks | Enterprise |
 | Offline 3D scene package | honua-io/honua-server#837, honua-io/honua-server#839, honua-io/honua-server#840, honua-io/honua-server#842, honua-io/honua-server#844 | #36 policy, #40, #41, #42, #8 | iOS/Android/MAUI storage management; browser cache support where viable | Package manifest must cover extent, LOD, byte budget, hashes, auth expiry, and eviction | High: package size, stale data, and battery/network usage can break field UX | Pro for managed offline packages; Enterprise for large operational deployments |
 | MAUI scene wrapper | honua-io/honua-server#837, honua-io/honua-server#844 | #31, #32, future MAUI wrapper ticket | MAUI WebView first; native graphics surface only after renderer decision | Same as underlying renderer; WebView cache must not outlive auth policy | Medium: WebView differences across Android, iOS, Windows, and Mac Catalyst | Community for wrapper; Pro/Enterprise by backing service |
 
@@ -80,7 +80,7 @@ The 3D and AR path should move in this order:
 ## Anchoring Decision
 
 The #38 spike is captured in
-[Native Scene Anchoring Requirements](native-scene-anchoring-requirements.md).
+[Native Scene Anchoring Requirements](../spikes/native-scene-anchoring-requirements.md).
 It recommends a MAUI native AR prototype, Android ARCore Geospatial first, iOS
 ARKit second, control-point calibration for operational confidence, GPS-only as
 degraded preview, and WebXR as a later browser demo path after #42.

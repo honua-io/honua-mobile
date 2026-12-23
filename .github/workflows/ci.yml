@@ -22,6 +22,8 @@ env:
   NODE_VERSION: '24.x'
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_NOLOGO: true
+  # The server the reference app is built against. MSBuild reads it as a property.
+  HonuaMobileApiBaseUrl: https://honua.example.com
 
 jobs:
   changes:
@@ -49,6 +51,11 @@ jobs:
             echo "::error::Maintained documentation must use supported SDK, CLI, or API-reference workflows."
             exit 1
           fi
+
+      - name: Reject built-in server addresses and published credentials
+        run: |
+          bash scripts/test-check-no-built-in-server.sh
+          bash scripts/check-no-built-in-server.sh
 
       - name: Check for source changes
         id: filter

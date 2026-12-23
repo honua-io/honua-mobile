@@ -1,7 +1,7 @@
 # Demo Build Runbook — How to Cut a Customer Demo Build
 
-This runbook builds the SDK reference app against the demo backend at
-`https://demo.honua.io`. It verifies packaging and endpoint metadata. The
+This runbook builds the SDK reference app against a demo server you name when you
+start the build. It verifies packaging and endpoint metadata. The
 reference app does not implement the retired field app's login/edit/sync
 journey. Collect owns field workflow builds and their on-device test scripts.
 
@@ -13,33 +13,24 @@ TestFlight channel and the Android customer-access track remain owner-provided
 
 ## What "Demo" means in the build
 
-The demo backend base URL is selected at build time by the
-**`HonuaMobileBuildEnvironment`** MSBuild property, the same mechanism the dev /
-staging / production builds use. The mapping lives in
-[`build/Honua.Mobile.BuildMetadata.props`](../build/Honua.Mobile.BuildMetadata.props):
+The person who starts the build names the server. Both distribution workflows take
+its HTTPS address in the required `server_address` input and pass it to the build as
+the **`HonuaMobileApiBaseUrl`** MSBuild property. The repository has no default
+address: a reference app built without one stops at startup and says how to set it.
 
-| `HonuaMobileBuildEnvironment` | Backend baked in | Environment kind |
-| --- | --- | --- |
-| `demo`, `ios-demo`, `android-demo` | `https://demo.honua.io` | `Demo` (non-production) |
-
-When the build environment is one of the demo names and no explicit
-`HonuaMobileApiBaseUrl` is supplied, the props default the base URL to
-`https://demo.honua.io`. The value is stamped into assembly metadata. The retired field app's runtime
-configuration and endpoint guard no longer exist. Host applications must read
-and enforce their endpoint configuration; verify the selected endpoint on-device.
+`HonuaMobileBuildEnvironment` (`ios-demo`, `android-demo`) only labels the build. Both
+values are stamped into assembly metadata by
+[`build/Honua.Mobile.BuildMetadata.props`](../build/Honua.Mobile.BuildMetadata.props).
 This reference app workflow does not deliver the Collect field workflow.
 
-**No secrets or license live in source.** Only the public base URL is baked in.
-The demo backend is Pro-licensed independently (server side); any credentials a
-build needs are supplied from the protected GitHub Environment at build time,
-exactly like the existing TestFlight / internal-distribution lanes. To point a
-demo build at a different host (e.g. a staging demo), pass
-`-p:HonuaMobileApiBaseUrl=https://...` — it must be HTTPS and must not be a
-production host.
+**No address, secret or license lives in source.** The demo server is Pro-licensed
+independently (server side); any credentials a build needs are supplied from the
+protected GitHub Environment at build time, exactly like the existing TestFlight and
+internal-distribution lanes.
 
 ## Pro-backend dependency
 
-A demo build is only useful if `demo.honua.io` is **Pro-licensed and reachable**.
+A demo build is only useful if the demo server is **Pro-licensed and reachable**.
 If the demo backend is on the Community edition, editing/sync will fail on-device
 with:
 
@@ -60,13 +51,14 @@ Trigger [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) via
 | Input | Value for a demo build |
 | --- | --- |
 | `target_environment` | `ios-demo` |
+| `server_address` | the HTTPS address of the demo server |
 | `app_target` | `mobile-app` |
 | `build_number` | optional; defaults to the run number |
 | `release_notes` | optional tester notes |
 
 `ios-demo` names the protected GitHub Environment that holds the Apple signing
 and App Store Connect secrets, **and** is passed through as
-`HonuaMobileBuildEnvironment`, so the IPA is stamped with `https://demo.honua.io`.
+`HonuaMobileBuildEnvironment`.
 Signing, bundle-ID validation, and the App Store Connect upload are unchanged from
 the standard TestFlight lane.
 
@@ -80,6 +72,7 @@ via **Actions → Android Internal Distribution → Run workflow**:
 | --- | --- |
 | `environment` | the protected Environment holding signing + Play secrets (e.g. `android-internal`) |
 | `target_environment` | `android-demo` |
+| `server_address` | the HTTPS address of the demo server |
 | `app_target` | `mobile-app` |
 | `channel` | `internal-testing` (durable) or `internal-app-sharing` (per-build link) |
 | `artifact_type` | `aab` for Play tracks, `apk` for sideload |
@@ -87,13 +80,12 @@ via **Actions → Android Internal Distribution → Run workflow**:
 
 `environment` still selects the protected signing/upload secrets;
 `target_environment=android-demo` is passed through as
-`HonuaMobileBuildEnvironment`, so the artifact is stamped with
-`https://demo.honua.io`.
+`HonuaMobileBuildEnvironment`.
 
 ## On-device smoke checklist
 
 Run this on the installed demo build before handing it to a customer. It proves
-the Pro `editing.feature-edits` path is green against `demo.honua.io`.
+the Pro `editing.feature-edits` path is green against the demo server.
 
 The former field app's login/edit/sync journey has moved to Collect. Use the
 [paired Collect build script](guides/field-sdk-consolidation.md#paired-build-test-script)
@@ -125,4 +117,4 @@ configuration:
 - External TestFlight tester group + public link + Beta App Review submission.
 - Android closed-testing track or Internal App Sharing customer-access path and the
   associated Play upload secrets in the protected environment.
-- Pro license issuance / activation on the `demo.honua.io` server.
+- Pro license issuance / activation on the demo server.

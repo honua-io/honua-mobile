@@ -42,7 +42,7 @@ for acceptance edits:
 | Variable | Required | Description |
 | --- | --- | --- |
 | `HONUA_MOBILE_CLOUD_ACCEPTANCE` | Yes | Set to `1` or `true` to enable the cloud acceptance path. |
-| `HONUA_MOBILE_CLOUD_BASE_URL` | Yes | Base URL for cloud Honua, for example `https://staging-api.honua.io`. |
+| `HONUA_MOBILE_CLOUD_BASE_URL` | Yes | Base URL for cloud Honua, for example `https://honua.example.com`. |
 | `HONUA_MOBILE_CLOUD_SERVICE_ID` | Yes | FeatureServer service id for the seeded fixture. |
 | `HONUA_MOBILE_CLOUD_LAYER_IDS` | Yes when enabled | Comma-separated FeatureServer layer IDs. The first is the editable source. Use `68910` for the seeded inspection layer. |
 | `HONUA_MOBILE_CLOUD_API_KEY` | No | API key sent as `X-API-Key` when the fixture uses API key auth. |
@@ -83,7 +83,7 @@ Cloud or staging validation:
 
 ```bash
 export HONUA_MOBILE_CLOUD_ACCEPTANCE=1
-export HONUA_MOBILE_CLOUD_BASE_URL=https://staging-api.honua.io
+export HONUA_MOBILE_CLOUD_BASE_URL=https://honua.example.com
 export HONUA_MOBILE_CLOUD_SERVICE_ID=mobile_offline_demo
 export HONUA_MOBILE_CLOUD_LAYER_IDS=68910
 export HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR=/tmp/honua-mobile-acceptance-evidence

@@ -74,9 +74,8 @@ internal static class MauiMappingTable
     /// <summary>
     /// The canonical mapping table. The order is stable for deterministic report
     /// output. Auto-rewritten constructors are the high-frequency
-    /// MapView/Map/layers/graphics/geometry surface called out in
-    /// docs/guides/migration-guide.md; the long tail (portal items, renderers,
-    /// tasks, widgets) is recognized and routed to guided-manual TODO markers.
+    /// MapView/Map/layers/graphics/geometry surface;
+    /// the long tail (portal items, renderers, tasks, widgets) is recognized and routed to guided-manual TODO markers.
     /// </summary>
     public static readonly IReadOnlyList<MauiRewriteSpec> Specs = new MauiRewriteSpec[]
     {
