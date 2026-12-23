@@ -50,11 +50,22 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
             ?? throw new NotSupportedException("The registered feature edit client does not support idempotent edits.");
         return SendAsync(
             request,
-            () => _journal is not null && IsOneOgcAdd(request)
+            () => IsOneOgcAdd(request) && _journal is not null
                 ? SendUnrepeatableAddAsync(_journal, request, cancellationToken)
-                : client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken),
+                : IsOgcDelete(request) && _journal?.FindClaimedOperation(request) is { } operationId
+                    ? SendDeleteAsync(
+                        _journal,
+                        operationId,
+                        () => client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken),
+                        cancellationToken)
+                    : client.ApplyIdempotentEditsAsync(request, idempotencyKey, cancellationToken),
             cancellationToken);
     }
+
+    private static bool IsOgcDelete(FeatureEditRequest request)
+        => !string.IsNullOrWhiteSpace(request.Source.CollectionId) &&
+           request is { Adds.Count: 0, Updates.Count: 0, Patches.Count: 0 } &&
+           request.DeleteIds.Count + request.DeleteObjectIds.Count > 0;
 
     private static bool IsOneOgcAdd(FeatureEditRequest request)
         => !string.IsNullOrWhiteSpace(request.Source.CollectionId) &&
@@ -68,8 +79,12 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
         GeoPackageSdkOfflineStoreAdapter journal, FeatureEditRequest request, CancellationToken cancellationToken)
     {
         await EnsureServerAnswersAsync(request.Source, cancellationToken).ConfigureAwait(false);
-        var operationId = await journal.TryBeginUnrepeatableSendAsync(request.Adds[0], cancellationToken).ConfigureAwait(false)
-            ?? throw new HonuaIdempotencyNotSupportedException("an OGC API Features item is added");
+        if (journal.FindClaimedOperation(request) is not { } operationId ||
+            !await journal.TryBeginUnrepeatableSendAsync(operationId, cancellationToken).ConfigureAwait(false))
+        {
+            throw new HonuaIdempotencyNotSupportedException("an OGC API Features item is added");
+        }
+
         FeatureEditResponse response;
         try
         {
@@ -88,6 +103,51 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
 
         return response;
     }
+
+    /// <summary>
+    /// Sends a delete. The server does not recognise a repeat and answers that the feature is missing. When the answer to
+    /// an earlier send was lost, that shows that the feature is deleted.
+    /// </summary>
+    private static async Task<FeatureEditResponse> SendDeleteAsync(
+        GeoPackageSdkOfflineStoreAdapter journal,
+        string operationId,
+        Func<Task<FeatureEditResponse>> send,
+        CancellationToken cancellationToken)
+    {
+        var isFirstSend = await journal.TryBeginUnrepeatableSendAsync(operationId, cancellationToken).ConfigureAwait(false);
+        FeatureEditResponse response;
+        try
+        {
+            response = await send().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (isFirstSend && (IsBeforeSending(ex) || IsRefusal((ex as HonuaException)?.HttpStatus)))
+        {
+            await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
+            throw;
+        }
+
+        if (!isFirstSend)
+        {
+            return response with
+            {
+                Error = IsMissing(response.Error) ? null : response.Error,
+                DeleteResults = response.DeleteResults
+                    .Select(result => IsMissing(result.Error) ? result with { Succeeded = true, Error = null } : result)
+                    .ToArray(),
+            };
+        }
+
+        var errors = response.DeleteResults.Select(result => result.Error).Append(response.Error).OfType<FeatureEditError>().ToArray();
+        if (errors.Length > 0 && errors.All(error => IsRefusal(error.Code)) && !response.DeleteResults.Any(result => result.Succeeded))
+        {
+            await journal.EndUnrepeatableSendAsync(operationId).ConfigureAwait(false);
+        }
+
+        return response;
+    }
+
+    private static bool IsMissing(FeatureEditError? error)
+        => (HttpStatusCode?)error?.Code is HttpStatusCode.NotFound or HttpStatusCode.Gone;
 
     /// <summary>
     /// Asks the server for one feature, so that a device without a connection stops here and the add stays unsent.

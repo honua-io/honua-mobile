@@ -50,6 +50,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     private static readonly object AttachmentSaved = new { objectId = 5, success = true };
     private readonly ConcurrentQueue<ReceivedEdit> _receivedEdits = new();
     private readonly ConcurrentDictionary<long, string> _notes = new();
+    private readonly ConcurrentDictionary<long, bool> _deletedObjectIds = new();
     private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
     private readonly ConcurrentDictionary<string, byte[]> _answersByKey = new();
     private long _lastAssignedObjectId = 1000;
@@ -196,6 +197,12 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     {
         var body = await ReadBodyAsync(context);
         RecordWrite(context, body, context.Request.Headers["Idempotency-Key"].SingleOrDefault());
+        if (HttpMethods.IsDelete(context.Request.Method) && _deletedObjectIds.ContainsKey(ParseItemId(itemId!)))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
         var answer = ApplyOnce(key: null, () =>
         {
             if (HttpMethods.IsDelete(context.Request.Method))
@@ -505,6 +512,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     {
         var reply = Receive(new ReceivedEdit(objectId, string.Empty));
         _notes.TryRemove(objectId, out _);
+        _deletedObjectIds[objectId] = true;
         return new AppliedEdit(objectId, string.Empty, reply);
     }
 

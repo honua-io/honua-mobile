@@ -31,8 +31,11 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     /// <summary>The download in progress for each layer. The sync engine reads the checkpoint, saves the pages and saves the checkpoint.</summary>
     private readonly ConcurrentDictionary<string, string> _downloadIds = new(StringComparer.Ordinal);
 
-    /// <summary>The operation ID of each claimed add. The sync engine sends the feature object that it got from the claim.</summary>
-    private readonly ConditionalWeakTable<FeatureEditFeature, string> _claimedAdds = new();
+    /// <summary>
+    /// The operation ID of each claimed add and delete, by its feature or its list of IDs. The sync engine sends the
+    /// objects that it got from the claim.
+    /// </summary>
+    private readonly ConditionalWeakTable<object, string> _claimedEdits = new();
 
     /// <summary>
     /// Initializes a new <see cref="GeoPackageSdkOfflineStoreAdapter"/>.
@@ -151,9 +154,13 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
                     continue;
                 }
 
-                foreach (var entry in entries.Where(entry => entry is { OperationKind: OfflineEditOperationKind.Add, Feature: not null }))
+                foreach (var entry in entries)
                 {
-                    _claimedAdds.AddOrUpdate(entry.Feature!, entry.OperationId);
+                    var added = entry.OperationKind == OfflineEditOperationKind.Add ? entry.Feature : null;
+                    if (FindSentObject(added, entry.DeleteIds, entry.DeleteObjectIds) is { } sentObject)
+                    {
+                        _claimedEdits.AddOrUpdate(sentObject, entry.OperationId);
+                    }
                 }
 
                 PushLedger?.RecordClaims(entries.Select(entry => entry.OperationId));
@@ -357,13 +364,20 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         };
     }
 
-    /// <summary>Records that a claimed add is about to go to a server that cannot recognise a repeat of it.</summary>
-    /// <returns>The operation ID, or null when the add must not be sent because an earlier send has no known outcome.</returns>
-    internal async Task<string?> TryBeginUnrepeatableSendAsync(FeatureEditFeature feature, CancellationToken ct)
-        => _claimedAdds.TryGetValue(feature, out var operationId) &&
-           await _store.TryBeginUnrepeatableSendAsync(operationId, ct).ConfigureAwait(false)
+    /// <summary>Finds the queued add or delete that a request sends.</summary>
+    internal string? FindClaimedOperation(FeatureEditRequest request)
+        => FindSentObject(request.Adds.FirstOrDefault(), request.DeleteIds, request.DeleteObjectIds) is { } sentObject &&
+           _claimedEdits.TryGetValue(sentObject, out var operationId)
             ? operationId
             : null;
+
+    private static object? FindSentObject(FeatureEditFeature? added, IReadOnlyList<string> deleteIds, IReadOnlyList<long> deleteObjectIds)
+        => added ?? (deleteIds.Count > 0 ? deleteIds : deleteObjectIds.Count > 0 ? deleteObjectIds : (object?)null);
+
+    /// <summary>Records that a claimed edit is about to go to a server that cannot recognise a repeat of it.</summary>
+    /// <returns><see langword="false"/> when an earlier send has no known outcome.</returns>
+    internal Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct)
+        => _store.TryBeginUnrepeatableSendAsync(operationId, ct);
 
     internal Task EndUnrepeatableSendAsync(string operationId) => _store.EndUnrepeatableSendAsync(operationId, CancellationToken.None);
 

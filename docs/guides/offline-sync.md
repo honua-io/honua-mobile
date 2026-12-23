@@ -601,7 +601,8 @@ key that is made from its operation ID, and a retry sends the same key.
 | Transport | Repeat of an edit whose answer was lost |
 | --- | --- |
 | GeoServices REST, gRPC | The server recognises the key and answers with the result of the first attempt. |
-| OGC API Features update, patch or delete | The key is sent. The server ignores it, but repeating the edit gives the same result. |
+| OGC API Features update or patch | The key is sent. The server ignores it, but repeating the edit gives the same result. |
+| OGC API Features delete | The server answers that the feature is missing. The sync counts the edit as applied. |
 | OGC API Features add | The server would save a second feature, so the client does not repeat it. The next sync marks the edit `failed` with the message of `HonuaIdempotencyNotSupportedException`. |
 
 After such a failure, ask the user to check whether the feature is on the server. If it is
@@ -615,4 +616,4 @@ REST attachment with a key is refused as well, because the server ignores the ke
 upload over gRPC accepts one.
 
 A store that decorates `IGeoPackageSyncStore` must forward `TryBeginUnrepeatableSendAsync` and
-`EndUnrepeatableSendAsync`, or adds to OGC API Features collections fail.
+`EndUnrepeatableSendAsync`, or adds and deletes on OGC API Features collections fail.

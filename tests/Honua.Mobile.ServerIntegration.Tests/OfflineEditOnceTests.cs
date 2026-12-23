@@ -236,6 +236,45 @@ public sealed class OfflineEditOnceTests
         Assert.Equal("added", Assert.Single(server.Notes).Value);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OgcDelete_WithALostAnswer_EndsAsApplied(bool isNamedByObjectId)
+    {
+        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        server.Seed(1, "first");
+        await server.StartAsync();
+        var delete = device.CreateEntry("delete", OfflineEditOperationKind.Delete);
+        await device.QueueAsync(isNamedByObjectId ? delete with { DeleteObjectIds = [1] } : delete with { DeleteIds = ["1"] });
+        await device.RunScheduledCycleAsync(CycleInterval);
+        Assert.Empty(server.Notes);
+        await device.RestartAsync();
+        server.ReplyTo = _ => EditReply.Accept;
+
+        var result = await device.SyncAsync();
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(1, result.Succeeded);
+        Assert.Equal(2, server.ReceivedWrites.Count);
+        Assert.Empty(await device.Store.ListEditsAsync());
+    }
+
+    [Fact]
+    public async Task OgcDelete_OfAFeatureThatSomeoneElseDeleted_IsReported()
+    {
+        await using var server = new EditScenarioServer();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        await device.QueueAsync(device.CreateEntry("theirs", OfflineEditOperationKind.Delete) with { DeleteObjectIds = [1] });
+        await device.SyncAsync();
+        await device.QueueAsync(device.CreateEntry("mine", OfflineEditOperationKind.Delete) with { DeleteObjectIds = [1] });
+
+        var result = await device.SyncAsync();
+
+        Assert.Equal("mine", Assert.Single(result.Failures).OperationId);
+    }
+
     [Fact]
     public async Task RepeatBeforeTheFirstAttemptEnds_WaitsForItsAnswer()
     {
