@@ -57,7 +57,7 @@ public sealed partial class NativeReplicaFeatureStore
                 .ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
             await OfflineSyncQueueStore.DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
             await ShowServerVersionsAsync(connection, layerKey, objectIds, row.Feature.AddedObjectId, ct).ConfigureAwait(false);
-            await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
+            await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, row.Feature, ct).ConfigureAwait(false);
             await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
             isDiscarded = true;
         }, ct).ConfigureAwait(false);

@@ -51,6 +51,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
         var receivedCount = 0L;
         long? matchedCount = null;
         FeatureQueryResult? lastPage = null;
+        var download = new OfflineDownload();
         await foreach (var page in _inner.QueryPagesAsync(wholeLayer, cancellationToken).ConfigureAwait(false))
         {
             if (lastPage is not null)
@@ -60,6 +61,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 
             receivedCount += page.Features.Count;
             matchedCount = page.NumberMatched ?? matchedCount;
+            _store.RecordPage(page, download);
             lastPage = page;
         }
 
@@ -68,7 +70,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
             throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
         }
 
-        _store.MarkFinalPage(lastPage);
+        download.LastPage = lastPage;
         yield return lastPage;
     }
 }

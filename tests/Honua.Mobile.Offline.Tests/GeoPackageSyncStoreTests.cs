@@ -473,6 +473,50 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         Assert.Equal([edited, fresh], await store.GetFeaturesAsync("assets"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeReplicaDownload_RemovesAServerDeleteAfterTheUploadOfAnEditThatNamesNoFeature(bool isBaseline)
+    {
+        const string deleted = """{"attributes":{"OBJECTID":7}}""";
+        const string remaining = """{"attributes":{"OBJECTID":8}}""";
+        var store = CreateStore();
+        Task Run(Func<string?, NativeReplicaCachePage> read) => NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets", (checkpoint, _, _) => Task.FromResult(read(checkpoint)), default);
+        await Run(_ => new NativeReplicaCachePage([deleted, remaining], [], null, "first"));
+        await ExecuteNonQueryAsync("UPDATE honua_features SET download_id = NULL;");
+        await store.EnqueueAsync(CreateUpdate("unnamed", "{}"));
+        await store.EnqueueAsync(CreateUpdate("named", """{"featureId":"8"}"""));
+        await Run(checkpoint => (isBaseline, checkpoint) switch
+        {
+            (false, _) => new NativeReplicaCachePage([], [7], null, "second"),
+            (true, null) => new NativeReplicaCachePage([remaining], [], null, "second"),
+            _ => throw new HonuaGrpcException(StatusCode.FailedPrecondition, "expired checkpoint"),
+        });
+        Assert.Equal([deleted, remaining], await store.GetFeaturesAsync("assets"));
+
+        await store.MarkUploadedAsync("named", ["8"]);
+        await store.MarkUploadedAsync("unnamed", ["9"]);
+        await Run(checkpoint => checkpoint is null
+            ? new NativeReplicaCachePage([remaining], [], null, "third")
+            : new NativeReplicaCachePage([], [], null, "third"));
+
+        Assert.Equal([remaining], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_DoesNotReportAFeatureAsDeletedThatTheDownloadBroughtBeforeItsEdit()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download", ["""{"attributes":{"OBJECTID":42}}"""]);
+        await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"42"}"""));
+
+        await store.CompleteDownloadAsync("assets", "download");
+
+        Assert.False(Assert.Single(await store.ListEditsAsync()).IsDeletedOnServer);
+    }
+
     private static OfflineEditOperation CreateUpdate(string operationId, string payloadJson)
         => new()
         {

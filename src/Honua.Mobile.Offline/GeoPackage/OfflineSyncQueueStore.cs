@@ -829,14 +829,6 @@ WHERE operation_id IN ({idParameters});
             .ToArray();
     }
 
-    internal static async Task<string?> ReadLayerKeyAsync(SqliteConnection connection, string operationId, CancellationToken ct)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT layer_key FROM honua_sync_queue WHERE operation_id = $operation_id;";
-        command.Parameters.AddWithValue("$operation_id", operationId);
-        return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-    }
-
     internal static async Task<IReadOnlyList<EditedFeature>> ReadEditedFeaturesAsync(
         SqliteConnection connection, string layerKey, CancellationToken ct)
     {

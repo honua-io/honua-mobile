@@ -271,7 +271,7 @@ LIMIT 1;
     {
         await RunInWriteTransactionAsync(async connection =>
         {
-            var layerKey = await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false);
+            var rows = await ReadQueueRowsAsync(connection, operationId, ct).ConfigureAwait(false);
             var assigned = await OfflineSyncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
             if (assigned is not null)
             {
@@ -279,9 +279,9 @@ LIMIT 1;
                 await RestoreCoveredFeatureAsync(connection, assigned.LayerKey, assigned.LocalObjectId, ct).ConfigureAwait(false);
             }
 
-            if (layerKey is not null)
+            foreach (var row in rows)
             {
-                await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
+                await ForgetServerFeaturesWithoutEditsAsync(connection, row.Edit.LayerKey, row.Feature, ct).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -289,10 +289,10 @@ LIMIT 1;
     internal Task MarkSucceededAsync(string operationId, CancellationToken ct)
         => RunInWriteTransactionAsync(async connection =>
         {
-            if (await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false) is { } layerKey)
+            foreach (var row in await ReadQueueRowsAsync(connection, operationId, ct).ConfigureAwait(false))
             {
                 await OfflineSyncQueueStore.DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
-                await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
+                await ForgetServerFeaturesWithoutEditsAsync(connection, row.Edit.LayerKey, row.Feature, ct).ConfigureAwait(false);
             }
         }, ct);
 

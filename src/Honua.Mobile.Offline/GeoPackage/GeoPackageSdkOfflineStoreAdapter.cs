@@ -1,7 +1,6 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Runtime.CompilerServices;
@@ -28,11 +27,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     private readonly GeoPackageSyncStore? _queue;
     private readonly string? _nativeJournalProtocol;
 
-    /// <summary>The download in progress for each layer. The sync engine reads the checkpoint, saves the pages and saves the checkpoint.</summary>
-    private readonly ConcurrentDictionary<string, Download> _downloads = new(StringComparer.Ordinal);
+    /// <summary>The download that wrote to each layer last, until its checkpoint is saved.</summary>
+    private readonly Dictionary<string, OfflineDownload> _downloads = new(StringComparer.Ordinal);
 
-    /// <summary>The pages that <see cref="OfflineSyncQueryClient"/> found to be the last of a whole layer.</summary>
-    private readonly ConditionalWeakTable<FeatureQueryResult, object?> _finalPages = new();
+    /// <summary>Keeps the pages of overlapping downloads apart, so that <see cref="_downloads"/> names the writer of the last page.</summary>
+    private readonly SemaphoreSlim _downloadGate = new(1, 1);
+
+    /// <summary>The download that each page from <see cref="OfflineSyncQueryClient"/> belongs to.</summary>
+    private readonly ConditionalWeakTable<FeatureQueryResult, OfflineDownload> _downloadsByPage = new();
 
     /// <summary>
     /// The operation ID of each claimed add and delete, by its feature or its list of IDs. The sync engine sends the
@@ -64,11 +66,10 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <summary>
-    /// Records that every feature of a source has arrived with this page. Without it a source can stop early, so a missing
-    /// feature does not mean that it was deleted. A page that the sync engine shortens is a new object, so a download
-    /// with a feature limit does not count as whole.
+    /// Records which download a page belongs to. Only a download whose last page is recorded can be whole. A page that the
+    /// sync engine shortens is a new object, so a download with a feature limit does not count as whole.
     /// </summary>
-    internal void MarkFinalPage(FeatureQueryResult page) => _finalPages.AddOrUpdate(page, null);
+    internal void RecordPage(FeatureQueryResult page, OfflineDownload download) => _downloadsByPage.AddOrUpdate(page, download);
 
     /// <summary>Records claims and outcomes for the sync run in progress.</summary>
     internal OfflinePushLedger? PushLedger { get; set; }
@@ -86,9 +87,26 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         var featureJsons = page.Result.Features
             .Select(feature => SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs))
             .ToList();
-        var download = _downloads.GetOrAdd(layerKey, _ => new Download());
-        await _store.SaveDownloadedFeaturesAsync(layerKey, download.Id, featureJsons, ct).ConfigureAwait(false);
-        download.IsWhole = _finalPages.TryGetValue(page.Result, out _);
+        var download = _downloadsByPage.TryGetValue(page.Result, out var recorded) ? recorded : new OfflineDownload();
+        await _downloadGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var previous = _downloads.GetValueOrDefault(layerKey);
+            if (download.HasSavedPages && previous != download)
+            {
+                download.HasOverlap = true;
+                previous?.HasOverlap = true;
+            }
+
+            download.HasSavedPages = true;
+            _downloads[layerKey] = download;
+            await _store.SaveDownloadedFeaturesAsync(layerKey, download.Id, featureJsons, ct).ConfigureAwait(false);
+            download.HasSavedLastPage = page.Result == download.LastPage;
+        }
+        finally
+        {
+            _downloadGate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -397,7 +415,6 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
-        _downloads.TryRemove(GetPackageSourceKey(packageId, sourceId), out _);
         var value = await _store.GetSyncCursorAsync(GetCheckpointKey(packageId, sourceId), ct).ConfigureAwait(false);
         return string.IsNullOrWhiteSpace(value)
             ? null
@@ -415,9 +432,18 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var layerKey = GetPackageSourceKey(checkpoint.PackageId, checkpoint.SourceId);
-        if (_downloads.TryRemove(layerKey, out var download) && download.IsWhole)
+        await _downloadGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await _store.CompleteDownloadAsync(layerKey, download.Id, ct).ConfigureAwait(false);
+            if (_downloads.GetValueOrDefault(layerKey) is { HasSavedLastPage: true, HasOverlap: false } download)
+            {
+                await _store.CompleteDownloadAsync(layerKey, download.Id, ct).ConfigureAwait(false);
+                _downloads.Remove(layerKey);
+            }
+        }
+        finally
+        {
+            _downloadGate.Release();
         }
 
         await _store.SetSyncCursorAsync(
@@ -839,13 +865,5 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         return layerKey.StartsWith(prefix, StringComparison.Ordinal)
             ? layerKey[prefix.Length..]
             : layerKey;
-    }
-
-    /// <summary>The pages of one source that belong together.</summary>
-    private sealed class Download
-    {
-        public string Id { get; } = Guid.NewGuid().ToString("N");
-
-        public bool IsWhole { get; set; }
     }
 }

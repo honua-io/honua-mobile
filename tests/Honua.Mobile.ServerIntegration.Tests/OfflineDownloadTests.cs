@@ -173,6 +173,38 @@ public sealed class OfflineDownloadTests
         Assert.Equal([1L, 5L, 6L, 7L], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverRest, false)]
+    [InlineData(OfflineSetup.SdkOverOgc, false)]
+    [InlineData(OfflineSetup.SdkOverRest, true)]
+    [InlineData(OfflineSetup.SdkOverOgc, true)]
+    public async Task Pull_KeepsEveryPage_WhenTheAppReadsTheCheckpointOrPullsInBetween(OfflineSetup setup, bool pullsAgain)
+    {
+        await using var server = CreateServerWithLayer();
+        await using var device = new OfflineEditDevice(server, setup, pageSize: PageSize);
+        await server.StartAsync();
+        var interruptions = 0;
+        server.InterruptsDownloadAt = page =>
+        {
+            if (page == 5 && Interlocked.Increment(ref interruptions) == 1)
+            {
+                (pullsAgain ? device.PullWithEngineAsync() : device.ReadCheckpointAsync()).GetAwaiter().GetResult();
+            }
+
+            return false;
+        };
+
+        await device.SyncAsync();
+
+        Assert.True(interruptions > 0);
+        Assert.Equal(server.Notes.Keys.Order(), (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+
+        server.Remove(1);
+        await device.SyncAsync();
+
+        Assert.Equal(LayerSize - 1, (await device.ReadCacheAsync()).Count);
+    }
+
     [Fact]
     public async Task StreamWithoutItsLastPage_RemovesNothing()
     {
