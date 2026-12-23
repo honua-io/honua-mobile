@@ -66,10 +66,10 @@ dotnet new list honua-fieldcollector
 Available templates:
 - `honua-fieldcollector` - Complete field data collection app
 
-Create and build a project with the template's stock SQLite provider.
+Create and build a project. Name your Honua server when you create it.
 
 ```bash
-dotnet new honua-fieldcollector -n MyFieldApp
+dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
 cd MyFieldApp
 dotnet build
 ```
@@ -214,7 +214,7 @@ public static class MauiProgram
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
-    <application android:allowBackup="true" android:icon="@mipmap/appicon" android:supportsRtl="true">
+    <application android:allowBackup="false" android:icon="@mipmap/appicon" android:supportsRtl="true">
         <!-- Additional configuration -->
     </application>
 

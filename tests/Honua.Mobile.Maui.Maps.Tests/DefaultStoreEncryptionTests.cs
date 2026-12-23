@@ -70,6 +70,25 @@ public sealed class DefaultStoreEncryptionTests : IDisposable
     }
 
     [Fact]
+    public async Task NewStore_WhenTheFirstOpenIsCancelledDuringTheKeyWrite_KeepsOneKey()
+    {
+        var firstWrite = new TaskCompletionSource();
+        _secureStorage.HoldNextWrite = firstWrite.Task;
+        var keys = new SecureStorageOfflineStoreKeyProvider(_secureStorage);
+        using var cancellation = new CancellationTokenSource();
+        var cancelledOpen = keys.GetKeyAsync(StorePath, storeExists: false, cancellation.Token).AsTask();
+        await cancellation.CancelAsync();
+        var nextOpen = keys.GetKeyAsync(StorePath, storeExists: false).AsTask();
+
+        await Task.WhenAny(nextOpen, Task.Delay(TimeSpan.FromMilliseconds(100)));
+        firstWrite.SetResult();
+        await _secureStorage.HeldWrite;
+        await Record.ExceptionAsync(() => cancelledOpen);
+
+        Assert.Equal(await nextOpen, Assert.Single(_secureStorage.Values).Value);
+    }
+
+    [Fact]
     public async Task RegisteredStore_OpensInUnder500Milliseconds()
     {
         await WriteCursorAsync(StorePath, "warm");
@@ -156,6 +175,10 @@ public sealed class DefaultStoreEncryptionTests : IDisposable
 
         public Exception? ReadFailure { get; set; }
 
+        public Task? HoldNextWrite { get; set; }
+
+        public Task HeldWrite { get; private set; } = Task.CompletedTask;
+
         public ValueTask<string?> GetAsync(string key, CancellationToken ct = default)
             => ReadFailure is null
                 ? ValueTask.FromResult(Values.GetValueOrDefault(key))
@@ -163,8 +186,21 @@ public sealed class DefaultStoreEncryptionTests : IDisposable
 
         public ValueTask SetAsync(string key, string value, CancellationToken ct = default)
         {
-            Values[key] = value;
-            return ValueTask.CompletedTask;
+            if (HoldNextWrite is not { } hold)
+            {
+                Values[key] = value;
+                return ValueTask.CompletedTask;
+            }
+
+            HoldNextWrite = null;
+            HeldWrite = WriteAfterAsync(hold);
+            return new ValueTask(HeldWrite.WaitAsync(ct));
+
+            async Task WriteAfterAsync(Task release)
+            {
+                await release;
+                Values[key] = value;
+            }
         }
 
         public ValueTask RemoveAsync(string key, CancellationToken ct = default)

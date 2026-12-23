@@ -53,8 +53,10 @@ public sealed class SecureStorageOfflineStoreKeyProvider : IOfflineStoreKeyProvi
             }
 
             var newKey = CreateRawSqlCipherKey();
-            await _storage.SetAsync(storageKey, newKey, ct).ConfigureAwait(false);
-            var savedKey = await _storage.GetAsync(storageKey, ct).ConfigureAwait(false);
+
+            // A platform write cannot be cancelled. Abandoning it would let it land later, over the key of the next open.
+            await _storage.SetAsync(storageKey, newKey, CancellationToken.None).ConfigureAwait(false);
+            var savedKey = await _storage.GetAsync(storageKey, CancellationToken.None).ConfigureAwait(false);
             return string.Equals(savedKey, newKey, StringComparison.Ordinal)
                 ? newKey
                 : throw new OfflineStoreKeyException(

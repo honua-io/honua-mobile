@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
         {
             if (_key is null)
             {
+                await EnsureSqlCipherProviderAsync(ct).ConfigureAwait(false);
                 var key = await _keyProvider!.GetKeyAsync(Options.DatabasePath, StoreHoldsData(), ct).ConfigureAwait(false);
                 ArgumentNullException.ThrowIfNull(key);
                 ValidateOptionalEncryptionKey(key, nameof(key));
