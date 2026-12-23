@@ -75,10 +75,13 @@ public interface IGeoPackageSyncStore
     /// another edit of it is queued. When the device does not have that version, the next download brings it.
     /// </summary>
     /// <param name="operationId">The edit to give up.</param>
+    /// <param name="onlyInState">Discards the edit only while it is in this state, or in any state when <see langword="null"/>.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns><see langword="false"/> when the edit is not in the queue or is being sent right now.</returns>
+    /// <returns>
+    /// <see langword="false"/> when the edit is not in the queue, is in another state or is being sent right now.
+    /// </returns>
     /// <exception cref="InvalidOperationException">The edit adds a feature that has later edits in the queue.</exception>
-    Task<bool> DiscardEditAsync(string operationId, CancellationToken ct = default)
+    Task<bool> DiscardEditAsync(string operationId, OfflineEditState? onlyInState = null, CancellationToken ct = default)
         => throw new NotSupportedException("This GeoPackage sync store cannot discard a queued edit.");
 
     /// <summary>

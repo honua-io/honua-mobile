@@ -296,8 +296,10 @@ public sealed class BackgroundSyncOrchestratorTests
         Assert.Equal(1, runner.CallCount);
     }
 
-    [Fact]
-    public async Task OverlappingDisposeAsync_WaitsForTheRunningCycle()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingDisposeAsync_WaitsForTheRunningCycle(bool isDisposedFirst)
     {
         var enteredSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseSync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -305,6 +307,11 @@ public sealed class BackgroundSyncOrchestratorTests
             new GatedSyncRunner(enteredSync, releaseSync), new ToggleConnectivityProvider { IsOnline = true });
         var inFlightRun = orchestrator.RunOnceIfOnlineAsync();
         await enteredSync.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (isDisposedFirst)
+        {
+            orchestrator.Dispose();
+        }
 
         var disposals = Enumerable.Range(0, 2).Select(_ => orchestrator.DisposeAsync().AsTask()).ToArray();
 

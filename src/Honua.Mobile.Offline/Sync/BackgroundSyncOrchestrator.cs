@@ -193,19 +193,9 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
 
     private async Task StopForGoodAsync()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
         await _lifecycleLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
             var cts = _cts;
             if (cts is not null)
             {

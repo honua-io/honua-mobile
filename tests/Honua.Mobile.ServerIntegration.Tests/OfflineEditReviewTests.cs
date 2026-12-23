@@ -258,9 +258,10 @@ public sealed class OfflineEditReviewTests
         await using var server = new EditScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
-        await device.QueueUpdateAsync("first", 1, "one");
+        await device.QueueAddAsync("first", "one");
         await device.QueueUpdateAsync("second", 2, "two");
         await device.DamageQueueRowAsync("first", "feature_keys_json", "not json");
+        await device.DamageQueueRowAsync("second", "feature_keys_json", "not json");
 
         Assert.Equal(2, (await device.SyncAsync()).Succeeded);
     }

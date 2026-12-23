@@ -367,6 +367,123 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task DiscardEditAsync_ForAStateThatHasPassedKeepsTheEdit()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.EnqueueAsync(CreateUpdate("edit", """{"objectId":1}"""));
+        await store.MarkConflictAsync("edit", "changed on the server", errorCode: 409);
+        await store.RetryEditAsync("edit");
+
+        Assert.False(await store.DiscardEditAsync("edit", OfflineEditState.Conflicted));
+
+        Assert.Equal(OfflineEditState.Pending, Assert.Single(await store.ListEditsAsync()).State);
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_RemembersTheMissingFeatureOfAnEditThatNamesItByText()
+    {
+        const string feature = """{"id":"parcel-a","attributes":{"OBJECTID":42}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAsync("assets", feature);
+        await store.EnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""));
+        await store.EnqueueAsync(CreateUpdate("other", """{"featureId":"parcel-b"}"""));
+
+        await store.CompleteDownloadAsync("assets", "download-1");
+        await store.MarkSucceededAsync("other");
+
+        var edit = Assert.Single(await store.ListEditsAsync());
+        Assert.True(edit.IsDeletedOnServer);
+        Assert.Equal(feature, edit.LocalFeatureJson);
+    }
+
+    [Fact]
+    public async Task CompleteDownloadAsync_KeepsAnEditedRowWithoutTheTextThatItsEditNames()
+    {
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", ["""{"id":"parcel-a","attributes":{"OBJECTID":42}}"""]);
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"parcel-a"}"""), edited);
+
+        await store.CompleteDownloadAsync("assets", "download-2");
+        await store.CompleteDownloadAsync("assets", "download-3");
+
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+        var edit = Assert.Single(await store.ListEditsAsync());
+        Assert.True(edit.IsDeletedOnServer);
+        Assert.Null(edit.ServerFeatureJson);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    public async Task DiscardEditAsync_OfAnAddFindsALaterEditWithDamagedKeys(string damagedKeys)
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAndEnqueueAsync(
+            new OfflineEditOperation
+            {
+                OperationId = "add",
+                LayerKey = "assets",
+                TargetCollection = "assets",
+                OperationType = OfflineOperationType.Add,
+                PayloadJson = """{"objectId":-1}""",
+            },
+            """{"attributes":{"OBJECTID":-1}}""");
+        await store.EnqueueAsync(CreateUpdate("later", """{"featureId":"-1"}"""));
+        await ExecuteNonQueryAsync($"UPDATE honua_sync_queue SET feature_keys_json = '{damagedKeys}' WHERE operation_id = 'later';");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.DiscardEditAsync("add"));
+
+        Assert.Equal(2, (await store.ListEditsAsync()).Count);
+    }
+
+    [Fact]
+    public async Task DiscardEditAsync_KeepsTheRowOfAnotherEditThatNamesTheFeatureByText()
+    {
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", ["""{"id":"parcel-a","attributes":{"OBJECTID":42}}"""]);
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("by-number", """{"featureId":"42"}"""), edited);
+        await store.EnqueueAsync(CreateUpdate("by-text", """{"featureId":"parcel-a"}"""));
+
+        await store.DiscardEditAsync("by-number");
+
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
+    public async Task NativeReplicaBaseline_KeepsTheCoordinateSystemOfTheServerWithAnEditedRow()
+    {
+        const string edited = """{"attributes":{"OBJECTID":1,"name":"mine"}}""";
+        const string fresh = """{"attributes":{"OBJECTID":2},"geometry":{"x":100,"y":200,"spatialReference":{"wkid":3857}}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.UpsertFeatureAndEnqueueAsync(CreateUpdate("edit", """{"featureId":"1"}"""), edited);
+
+        await NativeReplicaDownload.RunAsync(
+            CreateStore(), "account", "demo", 1, "assets",
+            (_, _, _) => Task.FromResult(new NativeReplicaCachePage([fresh], [], null, "checkpoint")), default);
+
+        Assert.Equal(3857, (await store.GetFeatureLayerMetadataAsync("assets"))!.SrsId);
+        Assert.Equal([edited, fresh], await store.GetFeaturesAsync("assets"));
+    }
+
+    private static OfflineEditOperation CreateUpdate(string operationId, string payloadJson)
+        => new()
+        {
+            OperationId = operationId,
+            LayerKey = "assets",
+            TargetCollection = "assets",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = payloadJson,
+        };
+
+    [Fact]
     public async Task UpsertFeatureAndEnqueueAsync_QueueFailureRollsBackFeatureAndSpatialIndex()
     {
         var store = CreateStore();

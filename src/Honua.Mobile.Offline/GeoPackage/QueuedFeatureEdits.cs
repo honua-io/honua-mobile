@@ -23,9 +23,6 @@ internal sealed class QueuedFeatureEdits
     /// <summary>False when an edit names no feature, so that it is not known which cached row shows it.</summary>
     public bool NameEveryFeature { get; private set; } = true;
 
-    /// <summary>The object IDs of the edited features that come from the server and were not added offline.</summary>
-    public IEnumerable<long> ServerObjectIds => EditedObjectIds.Where(objectId => !_addedObjectIds.Contains(objectId));
-
     private IEnumerable<long> EditedObjectIds => _editedKeys.Select(ToObjectId).OfType<long>();
 
     private bool HasNamesThatAreNotObjectIds { get; set; }
@@ -48,12 +45,15 @@ internal sealed class QueuedFeatureEdits
         return edits;
     }
 
+    /// <summary>Whether this is the local object ID of a feature that was added offline.</summary>
+    public bool IsAdded(long objectId) => _addedObjectIds.Contains(objectId);
+
     public bool IsEdited(long objectId, string featureJson) => Contains(_editedKeys, objectId, featureJson);
 
     public bool IsDeleted(long objectId, string featureJson) => Contains(_deletedKeys, objectId, featureJson);
 
-    /// <summary>Lists the object IDs of the edited features that have a cached row.</summary>
-    public async Task<IReadOnlySet<long>> ReadCachedObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+    /// <summary>Lists the object IDs of the edited features, also when only a cached row or the server's version shows the ID.</summary>
+    public async Task<IReadOnlySet<long>> ReadObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         var objectIds = EditedObjectIds.ToHashSet();
         if (!HasNamesThatAreNotObjectIds)
@@ -62,7 +62,11 @@ internal sealed class QueuedFeatureEdits
         }
 
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT object_id, feature_json FROM honua_features WHERE layer_key = $layer_key;";
+        command.CommandText = """
+            SELECT object_id, feature_json FROM honua_features WHERE layer_key = $layer_key
+            UNION ALL
+            SELECT object_id, feature_json FROM honua_server_features WHERE layer_key = $layer_key AND feature_json IS NOT NULL;
+            """;
         command.Parameters.AddWithValue("$layer_key", layerKey);
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))

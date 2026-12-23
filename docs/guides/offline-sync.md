@@ -418,14 +418,16 @@ queue, failed edits included, keeps its local row, and every other feature is re
 The first download after the edit has left the queue brings the server's version.
 
 A finished download also removes the cached features that the server no longer has. An
-interrupted download removes nothing. This needs an `OfflineSyncQueryClient` in the sync
+interrupted download removes nothing, and neither does one that stops at the source's
+`MaxFeatureCount`. This needs an `OfflineSyncQueryClient` in the sync
 engine, which the registration methods add. Because of it, a row that your app writes to a
 downloaded layer without queueing an edit is gone after the next download.
 
 A store that decorates `IGeoPackageSyncStore` must forward `SaveDownloadedFeaturesAsync` and
 `CompleteDownloadAsync`, or downloads replace edited features and keep deleted ones.
 It must also forward `ListEditsAsync`, `DiscardEditAsync` and `MarkConflictAsync`, or
-conflicts cannot be listed and resolved.
+conflicts cannot be listed and resolved. If you create `GeoPackageSdkOfflineStoreAdapter`
+yourself, pass the decorated `GeoPackageSyncStore` as `queue`.
 
 Edits to one feature are sent in the order they were queued. While an edit waits,
 later edits to the same feature wait too, and edits to other features continue. A failed

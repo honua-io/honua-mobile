@@ -74,23 +74,19 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(workItem);
 
-        CancellationTokenSource linkedCts;
+        Task task;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
             PruneCompletedTasks();
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
-        }
-
-        var task = Task.Run(async () =>
-        {
-            using (linkedCts)
+            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            task = Task.Run(async () =>
             {
-                await RunWorkItemAsync(workItem, linkedCts.Token).ConfigureAwait(false);
-            }
-        }, CancellationToken.None);
-        lock (_sync)
-        {
+                using (linkedCts)
+                {
+                    await RunWorkItemAsync(workItem, linkedCts.Token).ConfigureAwait(false);
+                }
+            }, CancellationToken.None);
             _runningTasks.Add(task);
         }
 

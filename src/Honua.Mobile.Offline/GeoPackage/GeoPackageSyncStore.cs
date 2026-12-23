@@ -173,8 +173,8 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.RetryEditAsync(operationId, ct);
 
     /// <inheritdoc />
-    public Task<bool> DiscardEditAsync(string operationId, CancellationToken ct = default)
-        => Features.DiscardEditAsync(operationId, ct);
+    public Task<bool> DiscardEditAsync(string operationId, OfflineEditState? onlyInState = null, CancellationToken ct = default)
+        => Features.DiscardEditAsync(operationId, onlyInState, ct);
 
     /// <inheritdoc />
     public Task MarkConflictAsync(string operationId, string reason, int? errorCode, CancellationToken ct = default)

@@ -16,6 +16,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 {
     private readonly IHonuaFeatureQueryClient _inner;
     private readonly SdkFeatureClient _transport;
+    private readonly GeoPackageSdkOfflineStoreAdapter _store;
 
     /// <summary>Initializes a new <see cref="OfflineSyncQueryClient"/>.</summary>
     /// <param name="inner">Client that runs the queries.</param>
@@ -29,8 +30,7 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
-        ArgumentNullException.ThrowIfNull(store);
-        store.DownloadsAreWhole = true;
+        _store = store ?? throw new ArgumentNullException(nameof(store));
     }
 
     /// <inheritdoc />
@@ -49,17 +49,26 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 
         var wholeLayer = _transport.StreamsOverGrpc(request.Source) ? request with { Limit = null } : request;
         var receivedCount = 0L;
+        long? matchedCount = null;
         FeatureQueryResult? lastPage = null;
         await foreach (var page in _inner.QueryPagesAsync(wholeLayer, cancellationToken).ConfigureAwait(false))
         {
+            if (lastPage is not null)
+            {
+                yield return lastPage;
+            }
+
             receivedCount += page.Features.Count;
+            matchedCount = page.NumberMatched ?? matchedCount;
             lastPage = page;
-            yield return page;
         }
 
-        if (lastPage is null or { HasMoreResults: true } || receivedCount < lastPage.NumberMatched)
+        if (lastPage is null or { HasMoreResults: true } || receivedCount < matchedCount)
         {
             throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
         }
+
+        _store.MarkFinalPage(lastPage);
+        yield return lastPage;
     }
 }

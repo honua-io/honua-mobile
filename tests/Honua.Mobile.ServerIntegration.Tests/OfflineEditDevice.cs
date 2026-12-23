@@ -41,6 +41,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
         IAuthTokenProvider? tokenProvider = null,
         int? pageSize = null,
+        int? maxFeatureCount = null,
         TimeSpan? cacheTtl = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
@@ -76,7 +77,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             OfflineSetup.SdkOverRest => FeatureProtocolIds.GeoServicesFeatureService,
             OfflineSetup.SdkOverOgc => FeatureProtocolIds.OgcFeatures,
             _ => FeatureProtocolIds.Grpc,
-        }, pageSize);
+        }, pageSize, maxFeatureCount);
         if (setup == OfflineSetup.NativeReplica)
         {
             services.AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, accountScope: "field-user", syncOptions);
@@ -218,7 +219,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         File.Delete(_databasePath);
     }
 
-    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize)
+    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount)
         => new()
         {
             PackageId = PackageId,
@@ -230,6 +231,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
                 {
                     SourceId = SourceId,
                     PageSize = pageSize,
+                    MaxFeatureCount = maxFeatureCount,
                     Source = new SourceDescriptor
                     {
                         Id = SourceId,

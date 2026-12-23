@@ -425,21 +425,29 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
                   AND queue.rowid > added.position
                   AND queue.added_object_id = $local_object_id
             )
-            SELECT later.operation_id, later.payload_json
+            SELECT later.operation_id, later.added_object_id, later.feature_keys_json, later.payload_json
             FROM honua_sync_queue later, added, next_add
             WHERE later.layer_key = added.layer_key
               AND later.rowid > added.position
               AND (next_add.position IS NULL OR later.rowid < next_add.position)
-              AND EXISTS (SELECT 1 FROM json_each(later.feature_keys_json) WHERE value = $local_key);
+              AND CASE WHEN json_valid(later.feature_keys_json)
+                  THEN json_type(later.feature_keys_json) <> 'array'
+                      OR EXISTS (SELECT 1 FROM json_each(later.feature_keys_json) WHERE value = $local_key)
+                  ELSE TRUE
+              END;
             """;
         command.Parameters.AddWithValue("$operation_id", addOperationId);
         command.Parameters.AddWithValue("$local_object_id", localObjectId);
-        command.Parameters.AddWithValue("$local_key", localObjectId.ToString(CultureInfo.InvariantCulture));
+        var localKey = localObjectId.ToString(CultureInfo.InvariantCulture);
+        command.Parameters.AddWithValue("$local_key", localKey);
         var edits = new List<(string OperationId, string PayloadJson)>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            edits.Add((reader.GetString(0), reader.GetString(1)));
+            if (ReadFeatureKeys(reader).Contains(localKey))
+            {
+                edits.Add((reader.GetString(0), reader.GetString(3)));
+            }
         }
 
         return edits;
@@ -771,7 +779,7 @@ WHERE operation_id IN ({idParameters});
             SELECT operation_id,
                    layer_key,
                    feature_keys_json,
-                   payload_json,
+                   CASE WHEN json_valid(feature_keys_json) THEN IIF(json_type(feature_keys_json) = 'array', NULL, payload_json) ELSE payload_json END,
                    priority,
                    next_attempt_at_utc,
                    created_at_utc,
@@ -837,7 +845,7 @@ WHERE operation_id IN ({idParameters});
             SELECT operation_type = 'delete',
                    added_object_id,
                    feature_keys_json,
-                   payload_json
+                   CASE WHEN json_valid(feature_keys_json) THEN IIF(json_type(feature_keys_json) = 'array', NULL, payload_json) ELSE payload_json END
             FROM honua_sync_queue
             WHERE layer_key = $layer_key;
             """;
@@ -879,7 +887,7 @@ WHERE operation_id IN ({idParameters});
             }
         }
 
-        return OfflineEditFeatureKeys.Read(reader.GetString(3));
+        return reader.IsDBNull(3) ? [] : OfflineEditFeatureKeys.Read(reader.GetString(3));
     }
 
     private static string EscapeLikePattern(string value)

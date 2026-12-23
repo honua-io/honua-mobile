@@ -151,6 +151,28 @@ public sealed class OfflineDownloadTests
         Assert.Equal(LayerSize - 1, (await device.ReadCacheAsync()).Count);
     }
 
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    [InlineData(OfflineSetup.SdkOverOgc)]
+    public async Task PullWithAFeatureLimit_KeepsFeaturesBeyondTheLimit(OfflineSetup setup)
+    {
+        await using var server = new EditScenarioServer { StreamPageSize = 2 };
+        await using var device = new OfflineEditDevice(server, setup, pageSize: 2, maxFeatureCount: 3);
+        foreach (var objectId in new[] { 5, 6, 7 })
+        {
+            server.Seed(objectId, "first");
+        }
+
+        await server.StartAsync();
+        await device.SyncAsync();
+        server.Seed(1, "first");
+
+        await device.SyncAsync();
+
+        Assert.Equal([1L, 5L, 6L, 7L], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
     [Fact]
     public async Task StreamWithoutItsLastPage_RemovesNothing()
     {

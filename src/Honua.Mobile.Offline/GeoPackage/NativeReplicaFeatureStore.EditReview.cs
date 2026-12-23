@@ -33,14 +33,14 @@ public sealed partial class NativeReplicaFeatureStore
     }
 
     /// <summary>Removes one edit from the queue and shows the server's version of its feature again.</summary>
-    internal async Task<bool> DiscardEditAsync(string operationId, CancellationToken ct)
+    internal async Task<bool> DiscardEditAsync(string operationId, OfflineEditState? onlyInState, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
         var isDiscarded = false;
         await RunInWriteTransactionAsync(async connection =>
         {
             var rows = await ReadQueueRowsAsync(connection, operationId, ct).ConfigureAwait(false);
-            if (rows.Count == 0 || rows[0].IsBeingSent)
+            if (rows.Count == 0 || rows[0].IsBeingSent || (onlyInState is not null && rows[0].Edit.State != onlyInState))
             {
                 return;
             }
@@ -53,7 +53,8 @@ public sealed partial class NativeReplicaFeatureStore
             }
 
             var layerKey = row.Edit.LayerKey;
-            var objectIds = await FindObjectIdsAsync(connection, layerKey, row.Feature, ct).ConfigureAwait(false);
+            var objectIds = await QueuedFeatureEdits.From(row.Feature)
+                .ReadObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
             await OfflineSyncQueueStore.DeleteQueuedOperationAsync(connection, operationId, ct).ConfigureAwait(false);
             await ShowServerVersionsAsync(connection, layerKey, objectIds, row.Feature.AddedObjectId, ct).ConfigureAwait(false);
             await ForgetServerFeaturesWithoutEditsAsync(connection, layerKey, ct).ConfigureAwait(false);
@@ -64,7 +65,7 @@ public sealed partial class NativeReplicaFeatureStore
     }
 
     private async Task ShowServerVersionsAsync(
-        SqliteConnection connection, string layerKey, IReadOnlyCollection<long> objectIds, long? addedObjectId, CancellationToken ct)
+        SqliteConnection connection, string layerKey, IReadOnlySet<long> objectIds, long? addedObjectId, CancellationToken ct)
     {
         var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
         var needsDownload = objectIds.Count == 0 && addedObjectId is null;
@@ -72,7 +73,7 @@ public sealed partial class NativeReplicaFeatureStore
         {
             var localJson = await ReadCachedFeatureJsonAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
             var serverFeature = await ReadServerFeatureAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
-            if (edits.IsEdited(objectId, localJson ?? serverFeature?.Json ?? "{}"))
+            if (edits.IsEdited(objectId, localJson ?? "{}") || edits.IsEdited(objectId, serverFeature?.LastJson ?? "{}"))
             {
                 continue;
             }
@@ -113,14 +114,15 @@ public sealed partial class NativeReplicaFeatureStore
     /// <summary>Keeps the downloaded row that the first local edit of a feature is about to replace.</summary>
     private static Task KeepDownloadedRowAsync(SqliteConnection connection, string layerKey, long objectId, CancellationToken ct)
         => ExecuteReplicaCommandAsync(connection, """
-            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id)
-            SELECT layer_key, object_id, feature_json, download_id FROM honua_features
+            INSERT OR IGNORE INTO honua_server_features (layer_key, object_id, feature_json, download_id, is_deleted)
+            SELECT layer_key, object_id, feature_json, download_id, FALSE FROM honua_features
             WHERE layer_key = $layer AND object_id = $object_id AND download_id IS NOT NULL;
             """, ct, ("$layer", layerKey), ("$object_id", objectId));
 
     private static async Task<QueuedOfflineEdit> WithBothVersionsAsync(SqliteConnection connection, QueueRow row, CancellationToken ct)
     {
-        var objectIds = await FindObjectIdsAsync(connection, row.Edit.LayerKey, row.Feature, ct).ConfigureAwait(false);
+        var objectIds = await QueuedFeatureEdits.From(row.Feature)
+                .ReadObjectIdsAsync(connection, row.Edit.LayerKey, ct).ConfigureAwait(false);
         if (objectIds.Count == 0)
         {
             return row.Edit;
@@ -135,25 +137,8 @@ public sealed partial class NativeReplicaFeatureStore
         {
             LocalFeatureJson = await ReadCachedFeatureJsonAsync(connection, row.Edit.LayerKey, objectId, ct).ConfigureAwait(false),
             ServerFeatureJson = serverFeature?.Json,
-            IsDeletedOnServer = serverFeature is { Json: null },
+            IsDeletedOnServer = serverFeature is { IsDeleted: true },
         };
-    }
-
-    /// <summary>Finds the object IDs of the features that an edit changes, also when the edit names them another way.</summary>
-    private static async Task<IReadOnlyCollection<long>> FindObjectIdsAsync(
-        SqliteConnection connection, string layerKey, EditedFeature feature, CancellationToken ct)
-    {
-        var edit = QueuedFeatureEdits.From(feature);
-        var objectIds = (await edit.ReadCachedObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false)).ToHashSet();
-        foreach (var serverFeature in await ReadServerFeaturesAsync(connection, layerKey, ct).ConfigureAwait(false))
-        {
-            if (edit.IsEdited(serverFeature.ObjectId, serverFeature.Json ?? "{}"))
-            {
-                objectIds.Add(serverFeature.ObjectId);
-            }
-        }
-
-        return objectIds;
     }
 
     private async Task<IReadOnlyList<QueueRow>> ReadQueueRowsAsync(SqliteConnection connection, string? operationId, CancellationToken ct)

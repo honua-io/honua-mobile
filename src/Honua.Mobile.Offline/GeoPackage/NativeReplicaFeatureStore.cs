@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS honua_server_features (
     object_id INTEGER NOT NULL,
     feature_json TEXT,
     download_id TEXT NOT NULL,
+    is_deleted INTEGER NOT NULL,
     PRIMARY KEY (layer_key, object_id)
 );
 
@@ -628,7 +629,7 @@ LIMIT $limit OFFSET $offset;
             foreach (var layer in expiredRows.GroupBy(row => row.LayerKey, row => row.ObjectId, StringComparer.Ordinal))
             {
                 var edits = await QueuedFeatureEdits.ReadAsync(connection, layer.Key, ct).ConfigureAwait(false);
-                var editedObjectIds = await edits.ReadCachedObjectIdsAsync(connection, layer.Key, ct).ConfigureAwait(false);
+                var editedObjectIds = await ReadKeptObjectIdsAsync(connection, layer.Key, edits, ct).ConfigureAwait(false);
                 var objectIds = layer.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray();
                 await RemoveFeaturesBatchAsync(connection, layer.Key, objectIds, ct).ConfigureAwait(false);
                 await RefreshOgcFeatureLayerBoundsAsync(connection, layer.Key, GetOgcFeatureTableName(layer.Key), ct).ConfigureAwait(false);
