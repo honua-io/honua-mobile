@@ -391,7 +391,8 @@ public sealed partial class NativeReplicaFeatureStore
             "$now_utc", _connectionFactory.Options.TimeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
     }
 
-    private static string ToJsonArray(IEnumerable<long> objectIds) => $"[{string.Join(',', objectIds)}]";
+    private static string ToJsonArray(IEnumerable<long> objectIds)
+        => $"[{string.Join(',', objectIds.Select(objectId => objectId.ToString(CultureInfo.InvariantCulture)))}]";
 
     private static string CreateDownloadId() => Guid.NewGuid().ToString("N");
 
