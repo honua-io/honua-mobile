@@ -423,7 +423,9 @@ the server for each feature that no page had, and removes only the ones that the
 not find. When that question gets no answer, or the download was interrupted or stopped at the
 source's `MaxFeatureCount`, nothing is removed. A feature that is new to the device can be
 missed when another one is deleted on the server during the download. The next download brings it.
-Each page has its own request, so `HonuaMobileClientOptions.Timeout` limits one page and not the layer. This needs an `OfflineSyncQueryClient` in the sync
+Each page has its own request, so `HonuaMobileClientOptions.Timeout` limits one page and not the layer.
+The server refuses pages that start after its largest offset, which is 1,000,000 features by default. The
+download of a larger layer fails and removes nothing, so give such a source a smaller area. This needs an `OfflineSyncQueryClient` in the sync
 engine, which the registration methods add. Because of it, a row that your app writes to a
 downloaded layer without queueing an edit is gone after the next download.
 

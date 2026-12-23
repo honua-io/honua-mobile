@@ -506,6 +506,37 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task InitializeAsync_OpensAStoreThatWasWrittenWithoutTheDownloadColumns()
+    {
+        const string cached = """{"attributes":{"OBJECTID":1}}""";
+        const string downloaded = """{"id":"90002","attributes":{"OBJECTID":2}}""";
+        var earlier = CreateStore();
+        await earlier.InitializeAsync();
+        await earlier.UpsertFeatureAsync("assets", cached);
+        await using (var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DROP INDEX idx_honua_features_server_id;
+                ALTER TABLE honua_features DROP COLUMN server_id;
+                ALTER TABLE honua_features DROP COLUMN download_id;
+                DROP TABLE honua_server_features;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var store = CreateStore();
+        await store.InitializeAsync();
+        Assert.Equal([cached], await store.GetFeaturesAsync("assets"));
+
+        await store.SaveDownloadedFeaturesAsync("assets", "download", [downloaded]);
+        await store.CompleteDownloadAsync("assets", "download", FindNothing);
+
+        Assert.Equal([downloaded], await store.GetFeaturesAsync("assets"));
+    }
+
+    [Fact]
     public async Task ReleaseClaimAsync_KeepsTheOutcomeOfAnEditThatIsInConflict()
     {
         var store = CreateStore();

@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
+using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
 using Microsoft.AspNetCore.Http;
@@ -216,6 +217,56 @@ public sealed class OfflineEditReviewTests
         Assert.Null(conflict.ServerFeatureJson);
         await device.ConflictStore.ResolveConflictAsync("edit");
         Assert.Equal([2L], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
+    [Theory]
+    [InlineData("", OfflineEditOperationKind.Patch)]
+    [InlineData("site-", OfflineEditOperationKind.Patch)]
+    [InlineData("9000", OfflineEditOperationKind.Patch)]
+    [InlineData("", OfflineEditOperationKind.Update)]
+    [InlineData("site-", OfflineEditOperationKind.Update)]
+    [InlineData("9000", OfflineEditOperationKind.Update)]
+    [InlineData("", OfflineEditOperationKind.Delete)]
+    [InlineData("site-", OfflineEditOperationKind.Delete)]
+    [InlineData("9000", OfflineEditOperationKind.Delete)]
+    public async Task RefusedEdit_ThatNamesItsFeatureByTheItemId_KeepsTheLocalVersion(string itemIdPrefix, OfflineEditOperationKind kind)
+    {
+        await using var server = new EditScenarioServer { ItemIdPrefix = itemIdPrefix, ReplyTo = _ => EditReply.Conflict };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        server.Seed(1, "first");
+        server.Seed(2, "first");
+        await server.StartAsync();
+        await device.SyncAsync();
+        var itemId = $"{itemIdPrefix}1";
+        var mine = OfflineEditDevice.CreateFeature(1, "mine");
+        var entry = device.CreateEntry("edit", kind);
+        if (kind == OfflineEditOperationKind.Delete)
+        {
+            await device.HideAsync(1);
+            await device.QueueAsync(entry with { DeleteIds = [itemId] });
+        }
+        else
+        {
+            await device.ShowAsync(mine);
+            await device.QueueAsync(kind == OfflineEditOperationKind.Patch
+                ? entry with { Patch = new FeatureEditPatch { Id = itemId, Patch = JsonSerializer.SerializeToElement(new { properties = new { note = "mine" } }) } }
+                : entry with { Feature = mine with { Id = itemId, ObjectId = null, Attributes = mine.Attributes.Where(value => value.Key == "note").ToDictionary() } });
+        }
+
+        server.Seed(1, "theirs");
+        server.Seed(2, "theirs");
+
+        await device.SyncAsync();
+        await device.SyncAsync();
+
+        ReceivedEdit[] expected = kind == OfflineEditOperationKind.Delete ? [new(2, "theirs")] : [new(1, "mine"), new(2, "theirs")];
+        Assert.Equal(expected, await device.ReadCacheAsync());
+        var edit = Assert.Single(await device.Store.ListEditsAsync());
+        Assert.Equal(OfflineEditState.Conflicted, edit.State);
+        Assert.Equal("theirs", ReadNote(edit.ServerFeatureJson));
+        Assert.False(edit.IsDeletedOnServer);
+        Assert.True(await device.Store.DiscardEditAsync("edit"));
+        Assert.Equal([new(1, "theirs"), new(2, "theirs")], await device.ReadCacheAsync());
     }
 
     [Theory]

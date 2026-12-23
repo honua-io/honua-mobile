@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS honua_features (
     updated_at_utc TEXT NOT NULL,
     expires_at_utc TEXT,
     download_id TEXT,
+    server_id TEXT,
     min_x DOUBLE,
     min_y DOUBLE,
     max_x DOUBLE,
@@ -209,6 +210,11 @@ CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "download_id", "TEXT", ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "server_id", "TEXT", ct).ConfigureAwait(false);
+        await ExecuteReplicaCommandAsync(
+            connection,
+            "CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;",
+            ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
@@ -310,14 +316,8 @@ LIMIT 1;
         if (hasLaterEdits || !isDownloaded)
         {
             var featureJson = OfflineEditFeatureKeys.ReplaceObjectIdInCachedFeature(localJson, localObjectId, serverObjectId);
-            await WriteFeatureCoreAsync(
-                connection,
-                layerKey,
-                ParseFeatureCacheRecord(featureJson, activity: null),
-                featureJson,
-                ResolveFeatureExpiresAtUtc(layerKey),
-                ct,
-                refreshBounds: false).ConfigureAwait(false);
+            await WriteFeaturesCoreAsync(
+                connection, layerKey, ParseFeatures([featureJson], activity: null), downloadId: null, ct).ConfigureAwait(false);
         }
 
         await RemoveFeatureCoreAsync(connection, layerKey, localObjectId, ct).ConfigureAwait(false);
@@ -763,38 +763,29 @@ LIMIT $limit OFFSET $offset;
         using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.upsert", ActivityKind.Internal);
         activity?.SetTag("layer_key", layerKey);
 
-        var feature = ParseFeatureCacheRecord(featureJson, activity);
-        var expiresAtUtc = ResolveFeatureExpiresAtUtc(layerKey);
-
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        var feature = new CachedFeature(featureJson, ParseFeatureCacheRecord(featureJson, activity));
+        var objectId = feature.Parsed.ObjectId;
         try
         {
-            if (operation is not null)
-            {
-                await KeepDownloadedRowAsync(connection, layerKey, feature.ObjectId, ct).ConfigureAwait(false);
-            }
+            await RunInWriteTransactionAsync(
+                async connection =>
+                {
+                    if (operation is not null)
+                    {
+                        await KeepDownloadedRowAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
+                    }
 
-            await WriteFeatureCoreAsync(connection, layerKey, feature, featureJson, expiresAtUtc, ct).ConfigureAwait(false);
-            if (operation is not null)
-            {
-                await _syncQueueStore.EnqueueCoreAsync(connection, operation, feature.ObjectId, ct).ConfigureAwait(false);
-            }
-
-            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+                    await WriteFeaturesCoreAsync(connection, layerKey, [feature], downloadId: null, ct).ConfigureAwait(false);
+                    if (operation is not null)
+                    {
+                        await _syncQueueStore.EnqueueCoreAsync(connection, operation, objectId, ct).ConfigureAwait(false);
+                    }
+                }, ct).ConfigureAwait(false);
         }
         catch (SqliteException ex)
         {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
             activity?.SetStatus(ActivityStatusCode.Error);
             throw GeoPackageStorageProblems.WriteFailed(ex);
-        }
-        catch
-        {
-            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
-            throw;
         }
     }
 
@@ -915,123 +906,6 @@ ORDER BY f.object_id ASC;
         var hashed = $"features_{slug}__{hash}";
         OfflineSqliteConnectionFactory.ValidateSqlIdentifier(hashed, nameof(layerKey));
         return hashed;
-    }
-
-    private async Task WriteFeatureCoreAsync(
-        SqliteConnection connection,
-        string layerKey,
-        FeatureCacheRecord feature,
-        string featureJson,
-        DateTimeOffset? expiresAtUtc,
-        CancellationToken ct,
-        bool refreshBounds = true)
-    {
-        var spatialReference = feature.SpatialReference ?? FeatureSpatialReference.Default;
-        var featureTableName = GetOgcFeatureTableName(layerKey);
-
-        var targetSrs = await UpsertFeatureLayerMetadataAsync(
-            connection,
-            layerKey,
-            featureTableName,
-            spatialReference,
-            feature.SpatialReference is not null,
-            ct).ConfigureAwait(false);
-
-        var geometryTypeName = feature.Geometry is not null
-            ? GeoPackageBinaryGeometry.GetOgcGeometryTypeName(feature.Geometry)
-            : null;
-        var tableState = await EnsureOgcFeatureTableAsync(
-            connection,
-            layerKey,
-            featureTableName,
-            targetSrs,
-            geometryTypeName,
-            ct).ConfigureAwait(false);
-        await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, [feature], ct).ConfigureAwait(false);
-
-        await WriteFeatureRowCoreAsync(
-            connection,
-            layerKey,
-            tableState,
-            feature,
-            featureJson,
-            expiresAtUtc,
-            ct).ConfigureAwait(false);
-
-        if (refreshBounds)
-        {
-            await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
-        }
-    }
-
-    private async Task WriteFeatureRowCoreAsync(
-        SqliteConnection connection,
-        string layerKey,
-        LayerOgcTableState tableState,
-        FeatureCacheRecord feature,
-        string featureJson,
-        DateTimeOffset? expiresAtUtc,
-        CancellationToken ct)
-    {
-        var objectId = feature.ObjectId;
-        var geometry = feature.Geometry;
-        var extent = feature.Extent;
-        if (geometry is not null &&
-            feature.SpatialReference is { } explicitSrs &&
-            explicitSrs.SrsId != tableState.TargetSrs.SrsId)
-        {
-            geometry = TransformGeometryOrThrow(layerKey, geometry, explicitSrs, tableState.TargetSrs);
-            if (!geometry.IsEmpty)
-            {
-                var env = geometry.EnvelopeInternal;
-                extent = new FeatureExtent(env.MinX, env.MinY, env.MaxX, env.MaxY);
-            }
-        }
-
-        var gpkgGeometryBlob = geometry is not null
-            ? GeoPackageBinaryGeometry.Encode(geometry, tableState.TargetSrs.SrsId)
-            : null;
-
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText = @"
-INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, min_x, min_y, max_x, max_y)
-VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $min_x, $min_y, $max_x, $max_y)
-ON CONFLICT(layer_key, object_id) DO UPDATE SET
-  feature_json = excluded.feature_json,
-  geom = excluded.geom,
-  updated_at_utc = excluded.updated_at_utc,
-  expires_at_utc = excluded.expires_at_utc,
-  download_id = NULL,
-  min_x = excluded.min_x,
-  min_y = excluded.min_y,
-  max_x = excluded.max_x,
-  max_y = excluded.max_y;
-";
-
-            command.Parameters.AddWithValue("$layer_key", layerKey);
-            command.Parameters.AddWithValue("$object_id", objectId);
-            command.Parameters.AddWithValue("$feature_json", featureJson);
-            command.Parameters.AddWithValue("$geom", gpkgGeometryBlob is not null ? gpkgGeometryBlob : DBNull.Value);
-            command.Parameters.AddWithValue("$updated_at_utc", _connectionFactory.Options.TimeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
-            command.Parameters.AddWithValue("$expires_at_utc", OfflineSqliteConnectionFactory.ToDbValue(expiresAtUtc));
-            command.Parameters.AddWithValue("$min_x", OfflineSqliteConnectionFactory.ToDbValue(extent?.MinX));
-            command.Parameters.AddWithValue("$min_y", OfflineSqliteConnectionFactory.ToDbValue(extent?.MinY));
-            command.Parameters.AddWithValue("$max_x", OfflineSqliteConnectionFactory.ToDbValue(extent?.MaxX));
-            command.Parameters.AddWithValue("$max_y", OfflineSqliteConnectionFactory.ToDbValue(extent?.MaxY));
-
-            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        await UpsertOgcFeatureTableRowAsync(
-            connection,
-            tableState,
-            objectId,
-            gpkgGeometryBlob,
-            feature.Attributes,
-            ct).ConfigureAwait(false);
-
-        await UpsertFeatureIndexAsync(connection, layerKey, objectId, extent, ct).ConfigureAwait(false);
     }
 
     private static FeatureCacheRecord ParseFeatureCacheRecord(string featureJson, Activity? activity)
@@ -1268,7 +1142,8 @@ WHERE index_id IN (
             extent,
             ExtractFeatureSpatialReference(root, geometryElement),
             ntsGeometry,
-            attributes);
+            attributes,
+            ReadServerId(root));
     }
 
     private static FeatureSpatialReference? ExtractFeatureSpatialReference(JsonElement root, JsonElement geometry)
@@ -1908,34 +1783,6 @@ ORDER BY object_id ASC;
         return trimmed.ToUpperInvariant();
     }
 
-    private static async Task UpsertFeatureIndexAsync(
-        SqliteConnection connection,
-        string layerKey,
-        long objectId,
-        FeatureExtent? extent,
-        CancellationToken ct)
-    {
-        var indexId = await EnsureFeatureIndexIdAsync(connection, layerKey, objectId, ct).ConfigureAwait(false);
-        if (extent is null)
-        {
-            await DeleteFeatureIndexAsync(connection, indexId, ct).ConfigureAwait(false);
-            return;
-        }
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-INSERT OR REPLACE INTO rtree_honua_features (index_id, min_x, max_x, min_y, max_y)
-VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
-";
-        command.Parameters.AddWithValue("$index_id", indexId);
-        command.Parameters.AddWithValue("$min_x", extent.Value.MinX);
-        command.Parameters.AddWithValue("$max_x", extent.Value.MaxX);
-        command.Parameters.AddWithValue("$min_y", extent.Value.MinY);
-        command.Parameters.AddWithValue("$max_y", extent.Value.MaxY);
-
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-    }
-
     private static async Task<long> EnsureFeatureIndexIdAsync(
         SqliteConnection connection,
         string layerKey,
@@ -2485,62 +2332,6 @@ ON CONFLICT(layer_key, property_name) DO NOTHING;
         await clearCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static async Task UpsertOgcFeatureTableRowAsync(
-        SqliteConnection connection,
-        LayerOgcTableState tableState,
-        long objectId,
-        byte[]? gpkgGeometryBlob,
-        IReadOnlyList<ParsedFeatureAttribute> attributes,
-        CancellationToken ct)
-    {
-        await using var upsertCmd = connection.CreateCommand();
-        var colNames = new List<string>(2 + attributes.Count) { "\"fid\"", "\"geom\"" };
-        var paramNames = new List<string>(2 + attributes.Count) { "$fid", "$geom" };
-        var updateClauses = new List<string>(1 + tableState.ExistingColumns.Count) { "\"geom\" = excluded.\"geom\"" };
-        var writtenColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        upsertCmd.Parameters.AddWithValue("$fid", objectId);
-        upsertCmd.Parameters.AddWithValue("$geom", gpkgGeometryBlob is not null ? gpkgGeometryBlob : DBNull.Value);
-
-        for (var i = 0; i < attributes.Count; i++)
-        {
-            var attr = attributes[i];
-            if (!tableState.PropertyToColumn.TryGetValue(attr.PropertyName, out var mapped) ||
-                !tableState.ExistingColumns.Contains(mapped.ColumnName) ||
-                !writtenColumns.Add(mapped.ColumnName))
-            {
-                continue;
-            }
-
-            var quotedCol = $"\"{mapped.ColumnName}\"";
-            var paramName = $"$attr_{i}";
-            colNames.Add(quotedCol);
-            paramNames.Add(paramName);
-            updateClauses.Add($"{quotedCol} = excluded.{quotedCol}");
-            upsertCmd.Parameters.AddWithValue(paramName, attr.DbValue);
-        }
-
-        foreach (var existingCol in tableState.ExistingColumns)
-        {
-            if (string.Equals(existingCol, "fid", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(existingCol, "geom", StringComparison.OrdinalIgnoreCase) ||
-                writtenColumns.Contains(existingCol))
-            {
-                continue;
-            }
-
-            updateClauses.Add($"\"{existingCol}\" = NULL");
-        }
-
-        upsertCmd.CommandText = $@"
-INSERT INTO ""{tableState.FeatureTableName}"" ({string.Join(", ", colNames)})
-VALUES ({string.Join(", ", paramNames)})
-ON CONFLICT(""fid"") DO UPDATE SET
-  {string.Join(",\n  ", updateClauses)};
-";
-        await upsertCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-    }
-
     private static async Task RefreshOgcFeatureLayerBoundsAsync(
         SqliteConnection connection,
         string layerKey,
@@ -2811,6 +2602,7 @@ ON CONFLICT(""fid"") DO UPDATE SET
         private readonly SqliteParameter _geomParam;
         private readonly SqliteParameter _updatedAtParam;
         private readonly SqliteParameter _downloadIdParam;
+        private readonly SqliteParameter _serverIdParam;
         private readonly SqliteParameter _minXParam;
         private readonly SqliteParameter _minYParam;
         private readonly SqliteParameter _maxXParam;
@@ -2844,14 +2636,15 @@ ON CONFLICT(""fid"") DO UPDATE SET
 
             _upsertFeatureCmd = connection.CreateCommand();
             _upsertFeatureCmd.CommandText = @"
-INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, download_id, min_x, min_y, max_x, max_y)
-VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $download_id, $min_x, $min_y, $max_x, $max_y)
+INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, download_id, server_id, min_x, min_y, max_x, max_y)
+VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $download_id, $server_id, $min_x, $min_y, $max_x, $max_y)
 ON CONFLICT(layer_key, object_id) DO UPDATE SET
   feature_json = excluded.feature_json,
   geom = excluded.geom,
   updated_at_utc = excluded.updated_at_utc,
   expires_at_utc = excluded.expires_at_utc,
   download_id = excluded.download_id,
+  server_id = excluded.server_id,
   min_x = excluded.min_x,
   min_y = excluded.min_y,
   max_x = excluded.max_x,
@@ -2864,6 +2657,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
             _updatedAtParam = _upsertFeatureCmd.Parameters.Add("$updated_at_utc", SqliteType.Text);
             _upsertFeatureCmd.Parameters.AddWithValue("$expires_at_utc", OfflineSqliteConnectionFactory.ToDbValue(expiresAtUtc));
             _downloadIdParam = _upsertFeatureCmd.Parameters.Add("$download_id", SqliteType.Text);
+            _serverIdParam = _upsertFeatureCmd.Parameters.Add("$server_id", SqliteType.Text);
             _minXParam = _upsertFeatureCmd.Parameters.Add("$min_x", SqliteType.Real);
             _minYParam = _upsertFeatureCmd.Parameters.Add("$min_y", SqliteType.Real);
             _maxXParam = _upsertFeatureCmd.Parameters.Add("$max_x", SqliteType.Real);
@@ -2943,6 +2737,7 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
             _geomParam.Value = gpkgGeometryBlob is not null ? gpkgGeometryBlob : DBNull.Value;
             _updatedAtParam.Value = _timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
             _downloadIdParam.Value = OfflineSqliteConnectionFactory.ToDbValue(downloadId);
+            _serverIdParam.Value = OfflineSqliteConnectionFactory.ToDbValue(feature.ServerId);
             _minXParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MinX);
             _minYParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MinY);
             _maxXParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MaxX);
@@ -3009,7 +2804,8 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
         FeatureExtent? Extent,
         FeatureSpatialReference? SpatialReference,
         Geometry? Geometry,
-        IReadOnlyList<ParsedFeatureAttribute> Attributes);
+        IReadOnlyList<ParsedFeatureAttribute> Attributes,
+        string? ServerId);
 
     private readonly record struct FeatureExtent(double MinX, double MinY, double MaxX, double MaxY);
 

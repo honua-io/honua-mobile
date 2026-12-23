@@ -121,14 +121,13 @@ public sealed partial class NativeReplicaFeatureStore
 
     private static async Task<QueuedOfflineEdit> WithBothVersionsAsync(SqliteConnection connection, QueueRow row, CancellationToken ct)
     {
-        var objectIds = await QueuedFeatureEdits.From(row.Feature)
-                .ReadObjectIdsAsync(connection, row.Edit.LayerKey, ct).ConfigureAwait(false);
-        if (objectIds.Count == 0)
+        var changedObjectId = await QueuedFeatureEdits.From(row.Feature)
+                .FindObjectIdAsync(connection, row.Edit.LayerKey, ct).ConfigureAwait(false);
+        if ((row.Feature.AddedObjectId ?? changedObjectId) is not { } objectId)
         {
             return row.Edit;
         }
 
-        var objectId = row.Feature.AddedObjectId ?? objectIds.First();
         var isAdd = row.Edit.OperationType == OfflineOperationType.Add;
         var serverFeature = isAdd
             ? null

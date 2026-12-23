@@ -142,7 +142,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public async Task DeleteAsync(string operationId, long objectId)
     {
-        await Store.DeleteFeatureAsync(LayerKey, objectId);
+        await HideAsync(objectId);
         await QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Delete) with { DeleteObjectIds = [objectId] });
     }
 
@@ -173,6 +173,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     /// <summary>Writes the feature to the cache under the key that a download of this layer uses.</summary>
     public Task ShowAsync(FeatureEditFeature feature)
         => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
+
+    public Task HideAsync(long objectId) => Store.DeleteFeatureAsync(LayerKey, objectId);
 
     /// <summary>Changes a stored column of one queued edit, the way a damaged file or an older app version would.</summary>
     public async Task DamageQueueRowAsync(string operationId, string column, string value)

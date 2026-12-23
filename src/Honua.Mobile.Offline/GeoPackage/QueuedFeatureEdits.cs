@@ -57,13 +57,58 @@ internal sealed class QueuedFeatureEdits
 
     /// <summary>Lists the object IDs of the edited features, also when only a cached row or the server's version shows the ID.</summary>
     public async Task<IReadOnlySet<long>> ReadObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+        => (await FindObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false)).ToHashSet();
+
+    /// <summary>
+    /// Finds the object ID of the feature that a single edit changes. A number that names it can be the ID on the server or
+    /// the object ID, and a feature with that server ID comes first.
+    /// </summary>
+    public async Task<long?> FindObjectIdAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
-        var objectIds = EditedObjectIds.ToHashSet();
-        if (!HasNamesThatAreNotObjectIds)
+        var objectIds = await FindObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
+        return objectIds.Count == 0 ? null : objectIds[0];
+    }
+
+    private async Task<IReadOnlyList<long>> FindObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        var named = EditedObjectIds.ToArray();
+        var found = HasNamesThatAreNotObjectIds
+            ? await FindByEveryNameAsync(connection, layerKey, ct).ConfigureAwait(false)
+            : await FindByServerIdAsync(connection, layerKey, named, ct).ConfigureAwait(false);
+        return found.Intersect(named).Concat(found).Concat(named).Distinct().ToArray();
+    }
+
+    private static async Task<IReadOnlyList<long>> FindByServerIdAsync(
+        SqliteConnection connection, string layerKey, IReadOnlyCollection<long> serverIds, CancellationToken ct)
+    {
+        var objectIds = new List<long>();
+        if (serverIds.Count == 0)
         {
             return objectIds;
         }
 
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT object_id FROM honua_features
+            WHERE layer_key = $layer_key AND server_id IS NOT NULL AND server_id IN (SELECT value FROM json_each($server_ids))
+            UNION
+            SELECT object_id FROM honua_server_features
+            WHERE layer_key = $layer_key AND CAST(json_extract(feature_json, '$.id') AS TEXT) IN (SELECT value FROM json_each($server_ids));
+            """;
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        command.Parameters.AddWithValue("$server_ids", $"[{string.Join(',', serverIds.Select(id => $"\"{ToKey(id)}\""))}]");
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            objectIds.Add(reader.GetInt64(0));
+        }
+
+        return objectIds;
+    }
+
+    private async Task<IReadOnlyList<long>> FindByEveryNameAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        var objectIds = new List<long>();
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT object_id, feature_json FROM honua_features WHERE layer_key = $layer_key
@@ -106,7 +151,11 @@ internal sealed class QueuedFeatureEdits
 
     private bool Contains(HashSet<string> keys, long objectId, string featureJson)
         => keys.Contains(ToKey(objectId)) ||
-           (HasNamesThatAreNotObjectIds && OfflineEditFeatureKeys.Read(featureJson).Any(keys.Contains));
+           (keys.Count > 0 && CanHaveOtherName(featureJson) && OfflineEditFeatureKeys.Read(featureJson).Any(keys.Contains));
+
+    /// <summary>A number names a feature by its object ID or by the ID that the server uses, which is in the member "id".</summary>
+    private bool CanHaveOtherName(string featureJson)
+        => HasNamesThatAreNotObjectIds || featureJson.Contains("\"id\"", StringComparison.Ordinal);
 
     private static long? ToObjectId(string key)
         => long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var objectId) ? objectId : null;

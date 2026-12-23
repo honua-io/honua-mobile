@@ -54,8 +54,14 @@ public sealed partial class NativeReplicaFeatureStore
         {
             var missing = await ListFeaturesMissingFromDownloadAsync(layerKey, downloadId, ct).ConfigureAwait(false);
             var found = missing.Count == 0 ? [] : await findOnServer(missing, ct).ConfigureAwait(false);
-            var foundObjectIds = ParseFeatures(found, activity: null).Select(feature => feature.Parsed.ObjectId).ToHashSet();
-            var deleted = missing.Select(feature => feature.ObjectId).Where(objectId => !foundObjectIds.Contains(objectId)).ToHashSet();
+            var foundFeatures = ParseFeatures(found, activity: null).Select(feature => feature.Parsed).ToArray();
+            var foundObjectIds = foundFeatures.Select(feature => feature.ObjectId).ToHashSet();
+            var foundServerIds = foundFeatures.Select(feature => feature.ServerId).ToHashSet();
+            var deleted = missing
+                .Where(feature => !foundObjectIds.Contains(feature.ObjectId) &&
+                    !foundServerIds.Contains(feature.ServerId ?? feature.ObjectId.ToString(CultureInfo.InvariantCulture)))
+                .Select(feature => feature.ObjectId)
+                .ToHashSet();
             await RunInWriteTransactionAsync(async connection =>
             {
                 var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
@@ -127,8 +133,11 @@ public sealed partial class NativeReplicaFeatureStore
     private static string? ReadServerId(string featureJson)
     {
         using var feature = JsonDocument.Parse(featureJson);
-        return feature.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        return ReadServerId(feature.RootElement);
     }
+
+    private static string? ReadServerId(JsonElement feature)
+        => feature.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? id.ToString() : null;
 
     /// <summary>
     /// Lists the rows that a refresh of the layer must keep. When a queued edit does not name its feature, that is also
