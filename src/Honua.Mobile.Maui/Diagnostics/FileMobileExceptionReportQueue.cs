@@ -16,6 +16,7 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
     private readonly MobileExceptionReportingOptions _options;
     private readonly ILogger<FileMobileExceptionReportQueue>? _logger;
 
+    /// <summary>Creates a queue in <see cref="MobileExceptionReportingOptions.QueueDirectory"/>.</summary>
     public FileMobileExceptionReportQueue(
         MobileExceptionReportingOptions options,
         ILogger<FileMobileExceptionReportQueue>? logger = null)
@@ -25,6 +26,7 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
         _logger = logger;
     }
 
+    /// <inheritdoc />
     public async Task EnqueueAsync(MobileExceptionReport report, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -49,6 +51,7 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
         TrimQueue(directory);
     }
 
+    /// <inheritdoc />
     public async IAsyncEnumerable<QueuedMobileExceptionReport> ReadPendingAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -81,6 +84,7 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
         }
     }
 
+    /// <inheritdoc />
     public Task DeleteAsync(QueuedMobileExceptionReport report, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(report);

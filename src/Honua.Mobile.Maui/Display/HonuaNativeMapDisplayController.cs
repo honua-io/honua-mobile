@@ -41,6 +41,9 @@ public sealed class HonuaNativeMapDisplayController
     private readonly IHonuaNativeMapAdapter _adapter;
     private readonly IHonuaFeatureQueryClient _featureQueryClient;
 
+    /// <summary>
+    /// Creates a controller that loads features with <paramref name="featureQueryClient"/> and draws with <paramref name="adapter"/>.
+    /// </summary>
     public HonuaNativeMapDisplayController(
         IHonuaNativeMapAdapter adapter,
         IHonuaFeatureQueryClient featureQueryClient)

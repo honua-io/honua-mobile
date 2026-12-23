@@ -687,6 +687,7 @@ jobs:
           name: mobile-mapview-candidate
           path: |
             ${{ runner.temp }}/checked-maps/*.nupkg
+            ${{ runner.temp }}/checked-maps/*.snupkg
             ${{ runner.temp }}/checked-maps/mobile-build-sha.txt
           if-no-files-found: error
 

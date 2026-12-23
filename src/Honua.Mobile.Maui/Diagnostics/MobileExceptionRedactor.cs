@@ -11,11 +11,24 @@ namespace Honua.Mobile.Maui.Diagnostics;
 /// </summary>
 public static partial class MobileExceptionRedactor
 {
+    /// <summary>Text that replaces a secret or personal value.</summary>
     public const string RedactedValue = "[redacted]";
+    /// <summary>
+    /// Text that replaces a position while <see cref="MobileExceptionReportingOptions.IncludePreciseLocation"/> is off.
+    /// </summary>
     public const string PreciseLocationRedactedValue = "[redacted: precise location disabled]";
+    /// <summary>
+    /// Text that replaces form data while <see cref="MobileExceptionReportingOptions.IncludeFormPayloads"/> is off.
+    /// </summary>
     public const string FormPayloadRedactedValue = "[redacted: form payload disabled]";
+    /// <summary>
+    /// Text that replaces file content while <see cref="MobileExceptionReportingOptions.IncludeAttachmentContent"/> is off.
+    /// </summary>
     public const string AttachmentContentRedactedValue = "[redacted: attachment content disabled]";
 
+    /// <summary>
+    /// Removes credentials and other private values from text, then shortens it to <paramref name="maxLength"/>.
+    /// </summary>
     public static string? RedactText(string? value, MobileExceptionReportingOptions options, int? maxLength = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -49,6 +62,7 @@ public static partial class MobileExceptionRedactor
         return Truncate(redacted, maxLength);
     }
 
+    /// <summary>Turns context values into text without private values.</summary>
     public static IReadOnlyDictionary<string, string?> RedactProperties(
         IReadOnlyDictionary<string, object?>? properties,
         MobileExceptionReportingOptions options)
@@ -98,6 +112,7 @@ public static partial class MobileExceptionRedactor
         return redacted;
     }
 
+    /// <summary>Removes private values from build and device details.</summary>
     public static IReadOnlyDictionary<string, string?> RedactMetadata(
         IReadOnlyDictionary<string, string?>? properties,
         MobileExceptionReportingOptions options)

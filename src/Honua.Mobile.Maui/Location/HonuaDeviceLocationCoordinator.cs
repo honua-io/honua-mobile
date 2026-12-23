@@ -13,6 +13,9 @@ public sealed class HonuaDeviceLocationCoordinator
     private readonly IHonuaBackgroundLocationProvider? _backgroundProvider;
     private readonly IHonuaGeofenceMonitor? _geofenceMonitor;
 
+    /// <summary>
+    /// Creates a coordinator over the platform adapters. Background updates and geofences need their own adapter.
+    /// </summary>
     public HonuaDeviceLocationCoordinator(
         IHonuaDeviceLocationPermissionService permissions,
         IHonuaDeviceLocationProvider locationProvider,
@@ -138,6 +141,7 @@ public sealed class HonuaDeviceLocationCoordinator
         await _geofenceMonitor.StopMonitoringAsync(regionIds, ct).ConfigureAwait(false);
     }
 
+    /// <summary>Whether a permission is enough for the wanted access.</summary>
     public static bool PermissionAllows(
         HonuaLocationPermissionStatus status,
         HonuaLocationAccess access)

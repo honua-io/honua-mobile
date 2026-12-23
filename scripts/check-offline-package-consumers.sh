@@ -12,6 +12,7 @@ fi
 package_dir="$(cd "$1" && pwd)"
 version="$2"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 "$script_dir/check_package_docs.py" "$package_dir" "$version" Honua.Mobile.Sdk Honua.Mobile.Offline
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 export NUGET_PACKAGES="$scratch/packages"

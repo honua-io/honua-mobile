@@ -10,78 +10,116 @@ using MauiLocation = Microsoft.Maui.Devices.Sensors.Location;
 
 namespace Honua.Mobile.Maui.Location;
 
+/// <summary>Where a captured position came from.</summary>
 public enum FieldLocationSourceKind
 {
+    /// <summary>The source is not known.</summary>
     Unknown,
+    /// <summary>Receiver inside the device.</summary>
     BuiltInGps,
+    /// <summary>Separate receiver that is connected to the device.</summary>
     ExternalGnss,
+    /// <summary>Mobile or wireless network.</summary>
     Network,
+    /// <summary>Position that the user entered.</summary>
     Manual,
+    /// <summary>Simulated position.</summary>
     Simulator,
 }
 
+/// <summary>Details of the receiver that gave a position.</summary>
 public sealed record FieldLocationReceiverMetadata
 {
+    /// <summary>Name of the receiver.</summary>
     public string? Name { get; init; }
 
+    /// <summary>Maker of the receiver.</summary>
     public string? Manufacturer { get; init; }
 
+    /// <summary>Model of the receiver.</summary>
     public string? Model { get; init; }
 
+    /// <summary>Firmware version of the receiver.</summary>
     public string? FirmwareVersion { get; init; }
 
+    /// <summary>Serial number of the receiver.</summary>
     public string? SerialNumber { get; init; }
 
+    /// <summary>Whether the receiver is separate from the device.</summary>
     public bool IsExternal { get; init; }
 
+    /// <summary>More details of the receiver.</summary>
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
+/// <summary>Details that the app knows about a position and the platform does not report.</summary>
 public sealed record FieldLocationCaptureMetadata
 {
+    /// <summary>Where the position came from.</summary>
     public FieldLocationSourceKind SourceKind { get; init; } = FieldLocationSourceKind.Unknown;
 
+    /// <summary>Name of the location provider.</summary>
     public string? Provider { get; init; }
 
+    /// <summary>Receiver that gave the position.</summary>
     public FieldLocationReceiverMetadata? Receiver { get; init; }
 
+    /// <summary>More details to keep with the position.</summary>
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
+/// <summary>Position with the details that show how it was captured, ready to store with a record.</summary>
 public sealed record FieldLocationCaptureEvidence
 {
+    /// <summary>Degrees north of the equator.</summary>
     public required double Latitude { get; init; }
 
+    /// <summary>Degrees east of Greenwich.</summary>
     public required double Longitude { get; init; }
 
+    /// <summary>Height in metres.</summary>
     public double? AltitudeMeters { get; init; }
 
+    /// <summary>Horizontal accuracy in metres.</summary>
     public double? HorizontalAccuracyMeters { get; init; }
 
+    /// <summary>Vertical accuracy in metres.</summary>
     public double? VerticalAccuracyMeters { get; init; }
 
+    /// <summary>Speed in metres per second.</summary>
     public double? SpeedMetersPerSecond { get; init; }
 
+    /// <summary>Direction of travel in degrees clockwise from north.</summary>
     public double? HeadingDegrees { get; init; }
 
+    /// <summary>Time of the position, in UTC.</summary>
     public DateTimeOffset CapturedAtUtc { get; init; } = DateTimeOffset.UtcNow;
 
+    /// <summary>Where the position came from.</summary>
     public FieldLocationSourceKind SourceKind { get; init; } = FieldLocationSourceKind.Unknown;
 
+    /// <summary>Name of the location provider.</summary>
     public string? Provider { get; init; }
 
+    /// <summary>Whether the platform reports the position as simulated.</summary>
     public bool? IsMockProvider { get; init; }
 
+    /// <summary>Whether the user allowed only an approximate position.</summary>
     public bool? ReducedAccuracy { get; init; }
 
+    /// <summary>Name of the level that <see cref="AltitudeMeters"/> is measured from.</summary>
     public string? AltitudeReferenceSystem { get; init; }
 
+    /// <summary>Receiver that gave the position.</summary>
     public FieldLocationReceiverMetadata? Receiver { get; init; }
 
+    /// <summary>More details of the capture.</summary>
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Returns the position and its accuracy as a form value.</summary>
     public FieldGeoPoint ToFieldGeoPoint() => new(Latitude, Longitude, HorizontalAccuracyMeters);
 
+    /// <summary>Returns the known values as attributes whose names start with <paramref name="prefix"/>.</summary>
     public Dictionary<string, object?> ToAttributes(string prefix)
     {
         var normalizedPrefix = FieldLocationMetadataMapper.SanitizeAttributeKey(prefix);
@@ -145,22 +183,30 @@ public sealed record FieldLocationCaptureEvidence
     }
 }
 
+/// <summary>Position from the platform with the details that the app added.</summary>
 public sealed record FieldLocationFix
 {
+    /// <summary>Position from the platform.</summary>
     public required MauiLocation Location { get; init; }
 
+    /// <summary>Where the position came from.</summary>
     public FieldLocationSourceKind SourceKind { get; init; } = FieldLocationSourceKind.Unknown;
 
+    /// <summary>Name of the location provider.</summary>
     public string? Provider { get; init; }
 
+    /// <summary>Receiver that gave the position.</summary>
     public FieldLocationReceiverMetadata? Receiver { get; init; }
 
+    /// <summary>More details of the capture.</summary>
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Time of the position in UTC, or the current time when the platform gives none.</summary>
     public DateTimeOffset CapturedAtUtc => Location.Timestamp == default
         ? DateTimeOffset.UtcNow
         : Location.Timestamp.ToUniversalTime();
 
+    /// <summary>Returns the position in the form that is stored. Values that are not usable are left out.</summary>
     public FieldLocationCaptureEvidence ToEvidence()
     {
         return new FieldLocationCaptureEvidence
@@ -184,8 +230,10 @@ public sealed record FieldLocationFix
     }
 }
 
+/// <summary>Converts captured positions to text, attributes and JSON.</summary>
 public static class FieldLocationMetadataMapper
 {
+    /// <summary>Joins a position from the platform with the details that the app knows about it.</summary>
     public static FieldLocationFix FromMauiLocation(
         MauiLocation location,
         FieldLocationCaptureMetadata? metadata = null)
@@ -214,6 +262,7 @@ public static class FieldLocationMetadataMapper
         };
     }
 
+    /// <summary>Describes the source, accuracy and time of a position in one line of English.</summary>
     public static string FormatEvidence(FieldLocationCaptureEvidence? evidence)
     {
         if (evidence is null)
@@ -255,6 +304,7 @@ public static class FieldLocationMetadataMapper
         return string.Join("; ", parts);
     }
 
+    /// <summary>Returns the English name of a source.</summary>
     public static string FormatSource(FieldLocationSourceKind sourceKind)
     {
         return sourceKind switch
@@ -268,6 +318,7 @@ public static class FieldLocationMetadataMapper
         };
     }
 
+    /// <summary>Adds the attributes of a position. Existing values stay unless <paramref name="overwrite"/> is on.</summary>
     public static void AddAttributes(
         IDictionary<string, object?> values,
         string prefix,
@@ -290,11 +341,13 @@ public static class FieldLocationMetadataMapper
         }
     }
 
+    /// <summary>Returns the attribute prefix for the position of a form field.</summary>
     public static string BuildFieldEvidencePrefix(string valueKey)
     {
         return $"{SanitizeAttributeKey(valueKey)}_gps";
     }
 
+    /// <summary>Whether a form value holds the captured position, within the tolerances.</summary>
     public static bool MatchesFieldLocation(
         FieldGeoPoint point,
         FieldLocationCaptureEvidence evidence,
@@ -316,6 +369,7 @@ public static class FieldLocationMetadataMapper
             accuracyTolerance);
     }
 
+    /// <summary>Returns a photo description followed by the source, accuracy and time of its position.</summary>
     public static string ToAttachmentKeywords(
         string? description,
         FieldLocationCaptureEvidence? evidence)
@@ -341,11 +395,13 @@ public static class FieldLocationMetadataMapper
         return string.Join("; ", parts);
     }
 
+    /// <summary>Returns a position as JSON, or an empty string for <see langword="null"/>.</summary>
     public static string SerializeEvidence(FieldLocationCaptureEvidence? evidence)
     {
         return evidence is null ? string.Empty : JsonSerializer.Serialize(evidence, FieldLocationJsonContext.Default.FieldLocationCaptureEvidence);
     }
 
+    /// <summary>Reads a position from JSON. Returns <see langword="null"/> when the text is empty or not valid.</summary>
     public static FieldLocationCaptureEvidence? DeserializeEvidence(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))

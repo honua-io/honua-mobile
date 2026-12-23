@@ -61,7 +61,8 @@
     <None Include="$(HonuaMapHostDirectory)/**/*" Pack="true" PackagePath="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <Target Name="ValidateMapsPackage" BeforeTargets="GenerateNuspec">
+  <!-- HonuaMapsNeutralPackage packs the net11.0 target alone, for checks that compile against the packages. Never publish it. -->
+  <Target Name="ValidateMapsPackage" BeforeTargets="GenerateNuspec" Condition="'$(HonuaMapsNeutralPackage)' != 'true'">
     <PropertyGroup>
       <_MapsPackFrameworks>;$(TargetFrameworks);</_MapsPackFrameworks>
     </PropertyGroup>

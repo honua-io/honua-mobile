@@ -18,18 +18,25 @@ namespace Honua.Mobile.Maui.Location;
 /// </summary>
 public sealed record HonuaSdkGeofenceWorkflowRequest
 {
+    /// <summary>Geofences to monitor.</summary>
     public IReadOnlyList<SdkGeofenceDefinition> Definitions { get; init; } = [];
 
+    /// <summary>Settings of position updates, or <see langword="null"/> for the defaults.</summary>
     public HonuaBackgroundLocationOptions? BackgroundUpdates { get; init; }
 
+    /// <summary>Permission that monitoring needs.</summary>
     public HonuaLocationAccess RequiredAccess { get; init; } = HonuaLocationAccess.Background;
 
+    /// <summary>Whether these geofences replace the ones that are monitored now.</summary>
     public bool ReplaceExisting { get; init; } = true;
 
+    /// <summary>Whether monitoring may pause while the device saves battery.</summary>
     public bool AllowBatterySaverDeferral { get; init; } = true;
 
+    /// <summary>Shortest time between background positions.</summary>
     public TimeSpan MinimumBackgroundInterval { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>Smallest radius in metres of the wake-up circle that the platform monitors.</summary>
     public double MinimumNativeRadiusMeters { get; init; } = 25;
 
     /// <summary>
@@ -38,10 +45,13 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
     /// </summary>
     public TimeSpan PositionCheckInterval { get; init; } = TimeSpan.FromSeconds(15);
 
+    /// <summary>Reason for the updates, for the platform to show to the user.</summary>
     public string Purpose { get; init; } = "Honua geofence workflow";
 
+    /// <summary>Values that are copied to every event.</summary>
     public IReadOnlyDictionary<string, object?> Metadata { get; init; } = new Dictionary<string, object?>();
 
+    /// <summary>Throws when a value is out of range or two geofences have the same identifier.</summary>
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(Definitions);
@@ -133,12 +143,16 @@ public sealed record HonuaSdkGeofenceWorkflowRequest
 /// </summary>
 public sealed record HonuaSdkGeofenceRegionBinding
 {
+    /// <summary>Identifier of the region that the platform monitors.</summary>
     public required string RegionId { get; init; }
 
+    /// <summary>Identifier of the geofence.</summary>
     public required string GeofenceId { get; init; }
 
+    /// <summary>Geofence with its real shape.</summary>
     public required SdkGeofenceDefinition Definition { get; init; }
 
+    /// <summary>Values that are copied to the events of this geofence.</summary>
     public IReadOnlyDictionary<string, object?> Metadata { get; init; } = new Dictionary<string, object?>();
 }
 
@@ -147,8 +161,10 @@ public sealed record HonuaSdkGeofenceRegionBinding
 /// </summary>
 public sealed record HonuaSdkGeofenceMonitoringPlan
 {
+    /// <summary>Regions for the platform to monitor.</summary>
     public required HonuaGeofenceMonitoringRequest NativeRequest { get; init; }
 
+    /// <summary>Geofence of each region, by region identifier.</summary>
     public required IReadOnlyDictionary<string, HonuaSdkGeofenceRegionBinding> RegionBindings { get; init; }
 }
 
@@ -157,8 +173,10 @@ public sealed record HonuaSdkGeofenceMonitoringPlan
 /// </summary>
 public sealed record HonuaGeofenceWorkflowEvent
 {
+    /// <summary>Identifier of the geofence.</summary>
     public required string GeofenceId { get; init; }
 
+    /// <summary>Identifier of the region that the platform monitors.</summary>
     public required string RegionId { get; init; }
 
     /// <summary>
@@ -166,14 +184,19 @@ public sealed record HonuaGeofenceWorkflowEvent
     /// </summary>
     public HonuaGeofenceTransitionKind? NativeTransition { get; init; }
 
+    /// <summary>Whether the device came in or left.</summary>
     public required SdkGeofenceTransition SdkTransition { get; init; }
 
+    /// <summary>Whether the device is inside now.</summary>
     public required SdkGeofenceStatus SdkStatus { get; init; }
 
+    /// <summary>Position that the event was judged from, or <see langword="null"/> when there was none.</summary>
     public HonuaDeviceLocation? Location { get; init; }
 
+    /// <summary>Time of the event.</summary>
     public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
 
+    /// <summary>Values from the request and the geofence.</summary>
     public IReadOnlyDictionary<string, object?> Metadata { get; init; } = new Dictionary<string, object?>();
 }
 
@@ -182,6 +205,7 @@ public sealed record HonuaGeofenceWorkflowEvent
 /// </summary>
 public interface IHonuaGeofenceWorkflowEventSink
 {
+    /// <summary>Stores or sends an event.</summary>
     ValueTask EnqueueAsync(HonuaGeofenceWorkflowEvent workflowEvent, CancellationToken ct = default);
 }
 
@@ -204,6 +228,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
     private Task _deliveryTask = Task.CompletedTask;
     private int _disposed;
 
+    /// <summary>Creates a controller that sends events to every sink in <paramref name="eventSinks"/>.</summary>
     public HonuaSdkGeofenceWorkflowController(
         HonuaDeviceLocationCoordinator locations,
         HonuaBackgroundLocationLifecycleController lifecycle,
@@ -219,10 +244,13 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         _locations.GeofenceTransitioned += OnGeofenceTransitioned;
     }
 
+    /// <summary>The device came into a geofence or left it.</summary>
     public event EventHandler<HonuaGeofenceWorkflowEvent>? WorkflowEventEmitted;
 
+    /// <summary>Whether monitoring is running.</summary>
     public HonuaBackgroundLocationRuntimeState State => _lifecycle.State;
 
+    /// <summary>Starts to monitor the geofences of a request.</summary>
     public async ValueTask StartAsync(
         HonuaSdkGeofenceWorkflowRequest request,
         CancellationToken ct = default)
@@ -262,6 +290,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
     }
 
+    /// <summary>Stops monitoring.</summary>
     public async ValueTask StopAsync(
         HonuaBackgroundLocationStopReason reason = HonuaBackgroundLocationStopReason.UserStopped,
         CancellationToken ct = default)
@@ -278,6 +307,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
     }
 
+    /// <summary>Pauses or resumes monitoring after a change in the app or the device.</summary>
     public async ValueTask HandleLifecycleEventAsync(
         HonuaLocationLifecycleEvent lifecycleEvent,
         CancellationToken ct = default)
@@ -315,6 +345,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         DeliverPendingEvents();
     }
 
+    /// <summary>Returns the regions that the platform monitors for the geofences of a request.</summary>
     public static HonuaSdkGeofenceMonitoringPlan CreateMonitoringPlan(HonuaSdkGeofenceWorkflowRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -383,6 +414,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
     }
 
+    /// <summary>Stops monitoring and waits for the event that is being sent. Other events are discarded.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -397,6 +429,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         _disposeCts.Dispose();
     }
 
+    /// <summary>Stops monitoring without waiting. Prefer <see cref="DisposeAsync"/>.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
