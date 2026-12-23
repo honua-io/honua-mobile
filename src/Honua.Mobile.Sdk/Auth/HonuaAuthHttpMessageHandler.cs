@@ -85,7 +85,8 @@ public sealed class HonuaAuthHttpMessageHandlerOptions
 /// (<c>Authorization: Bearer</c> or <c>X-API-Key</c>) and enforces transport security so
 /// standalone <c>Honua.Sdk.*</c> clients, map views, and vertical apps share the same mobile
 /// auth and fail-closed session semantics without duplicating HTTP middleware. The handler follows
-/// redirects itself, evaluating every hop, and turns off the transport's own redirect following.
+/// redirects itself, evaluating every hop, and turns off the transport's own redirect following and cookies. To send
+/// a cookie, set the <c>Cookie</c> header on the request.
 /// </summary>
 public sealed class HonuaAuthHttpMessageHandler : DelegatingHandler
 {

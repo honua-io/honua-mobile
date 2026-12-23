@@ -10,6 +10,10 @@ namespace Honua.Mobile.Sdk;
 /// <summary>
 /// Configuration options for <see cref="HonuaMobileClient"/>.
 /// </summary>
+/// <remarks>
+/// The client keeps no cookies: a cookie that the server sets is not sent back. Sign in with <see cref="ApiKey"/>,
+/// <see cref="BearerToken"/> or a token provider.
+/// </remarks>
 public sealed class HonuaMobileClientOptions
 {
     /// <summary>
