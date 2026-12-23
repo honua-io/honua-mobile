@@ -794,7 +794,42 @@ WHERE operation_id IN ({idParameters});
             .ToArray();
     }
 
-    private static IEnumerable<string> ReadFeatureKeys(SqliteDataReader reader)
+    internal static async Task<string?> ReadLayerKeyAsync(SqliteConnection connection, string operationId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT layer_key FROM honua_sync_queue WHERE operation_id = $operation_id;";
+        command.Parameters.AddWithValue("$operation_id", operationId);
+        return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<EditedFeature>> ReadEditedFeaturesAsync(
+        SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT operation_type = 'delete',
+                   added_object_id,
+                   feature_keys_json,
+                   CASE WHEN feature_keys_json IS NULL THEN payload_json END
+            FROM honua_sync_queue
+            WHERE layer_key = $layer_key;
+            """;
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        var edits = new List<EditedFeature>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var keys = ReadFeatureKeys(reader);
+            edits.Add(new EditedFeature(
+                reader.IsDBNull(1) ? keys : [.. keys, reader.GetInt64(1).ToString(CultureInfo.InvariantCulture)],
+                IsDelete: reader.GetBoolean(0)));
+        }
+
+        return edits;
+    }
+
+    /// <summary>Reads the stored keys in column 2, or else the payload in column 3.</summary>
+    private static IReadOnlyCollection<string> ReadFeatureKeys(SqliteDataReader reader)
     {
         if (reader.IsDBNull(2))
         {
@@ -860,7 +895,7 @@ WHERE operation_id IN ({idParameters});
         return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) != 0;
     }
 
-    private static async Task DeleteQueuedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
+    internal static async Task DeleteQueuedOperationAsync(SqliteConnection connection, string operationId, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM honua_sync_queue WHERE operation_id = $operation_id;";

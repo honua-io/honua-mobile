@@ -382,8 +382,11 @@ and `OfflineSyncEngineOptions.MaxAttempts` does not limit temporary failures. To
 a failed edit again, call `IGeoPackageSyncStore.MarkPendingAsync(operationId)`. It
 resets the attempt count and the wait.
 
-A failed edit stays in the queue with its content, but the next download replaces the
-local feature with the server's version. Tell the user about the rejection from
+A download or an expired cache never removes unsent work. A feature with an edit in the
+queue, failed edits included, keeps its local row, and every other feature is refreshed.
+The first download after the edit has left the queue brings the server's version. A store
+that decorates `IGeoPackageSyncStore` must forward `SaveDownloadedFeaturesAsync`, or
+downloads replace edited features. Tell the user about a rejection from
 `SyncRunResult.Failures`.
 
 Edits to one feature are sent in the order they were queued. While an edit waits,

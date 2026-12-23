@@ -166,7 +166,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeReplicaDownload_ExpiredCheckpointKeepsQueueAndCacheUntilNewBaselineSucceeds()
+    public async Task NativeReplicaDownload_ExpiredCheckpointKeepsQueueAndEditedRowWhenNewBaselineSucceeds()
     {
         const string old = """{"attributes":{"OBJECTID":1}}""";
         const string fresh = """{"attributes":{"OBJECTID":2}}""";
@@ -189,7 +189,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             throw new HonuaGrpcException(StatusCode.Unauthenticated, "sign in");
         }));
         var requests = new List<string?>();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Run((checkpoint, token, _) =>
+        await Run((checkpoint, token, _) =>
         {
             requests.Add(checkpoint ?? token);
             if (checkpoint is not null)
@@ -199,24 +199,18 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             return Task.FromResult(token is null
                 ? new NativeReplicaCachePage([fresh], [], "second", null)
                 : new NativeReplicaCachePage([], [], null, "new-checkpoint"));
-        }));
+        });
         Assert.Equal(["old-checkpoint", null, "second"], requests);
-        Assert.Equal([old], await store.GetFeaturesAsync("assets"));
+        Assert.Equal([old, fresh], await store.GetFeaturesAsync("assets"));
         Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
         await Run((checkpoint, token, _) =>
         {
-            Assert.Null(checkpoint);
-            Assert.Equal("second", token);
-            return Task.FromResult(new NativeReplicaCachePage([], [], null, "new-checkpoint"));
-        });
-        Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
-        await Run((checkpoint, token, _) =>
-        {
             Assert.Equal("new-checkpoint", checkpoint);
             Assert.Null(token);
-            return Task.FromResult(new NativeReplicaCachePage([], [], null, "next-checkpoint"));
+            return Task.FromResult(new NativeReplicaCachePage([], [1], null, "next-checkpoint"));
         });
+        Assert.Equal([fresh], await store.GetFeaturesAsync("assets"));
     }
 
     [Fact]
@@ -240,8 +234,10 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             PayloadJson = old,
         };
         await store.EnqueueAsync(operation);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            store.CommitNativeReplicaPageAsync(scope, layer, checkpoint, next, [replacement], [1], default));
+        await store.CommitNativeReplicaPageAsync(
+            scope, layer, checkpoint, new NativeReplicaCursor("checkpoint-1b", null), [], [1], default);
+        checkpoint = new NativeReplicaCursor("checkpoint-1b", null);
+        Assert.Equal([old], await store.GetFeaturesAsync(layer));
         Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
 

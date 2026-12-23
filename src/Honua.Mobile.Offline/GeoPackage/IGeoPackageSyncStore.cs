@@ -215,6 +215,17 @@ public interface IGeoPackageSyncStore
     }
 
     /// <summary>
+    /// Saves features that were downloaded from the server in one transaction. A feature with a queued edit keeps its
+    /// local row until the edit has left the queue. A store that decorates another one must forward this method, or
+    /// downloads replace edited features.
+    /// </summary>
+    /// <param name="layerKey">The layer identifier for the features.</param>
+    /// <param name="featureJsons">The features as the server has them.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task SaveDownloadedFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
+        => UpsertFeaturesAsync(layerKey, featureJsons, ct);
+
+    /// <summary>
     /// Deletes a replicated feature from the local cache.
     /// </summary>
     /// <param name="layerKey">The layer identifier for the feature.</param>
@@ -349,7 +360,7 @@ public interface IGeoPackageSyncStore
     }
 
     /// <summary>
-    /// Evicts expired cached features according to the configured per-layer TTL policy.
+    /// Evicts expired cached features according to the configured per-layer TTL policy. Features with a queued edit stay.
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Number of cached features removed.</returns>

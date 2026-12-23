@@ -1,0 +1,269 @@
+// Copyright (c) Honua, Inc. and contributors.
+// Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace Honua.Mobile.Offline.GeoPackage;
+
+/// <summary>
+/// Brings downloaded features into the cache. A feature with a queued edit keeps its local row, and the server's
+/// version of it is kept in <c>honua_server_features</c> until the edit has left the queue.
+/// </summary>
+public sealed partial class NativeReplicaFeatureStore
+{
+    /// <summary>Saves features from the server in a single transaction, except over features that have a queued edit.</summary>
+    internal async Task SaveDownloadedFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
+        ArgumentNullException.ThrowIfNull(featureJsons);
+
+        var features = ParseFeatures(featureJsons, activity: null);
+        try
+        {
+            await RunInWriteTransactionAsync(
+                connection => SaveServerFeaturesAsync(connection, layerKey, features, ct), ct).ConfigureAwait(false);
+        }
+        catch (SqliteException ex)
+        {
+            throw GeoPackageStorageProblems.WriteFailed(ex);
+        }
+    }
+
+    private async Task RunInWriteTransactionAsync(Func<SqliteConnection, Task> write, CancellationToken ct)
+    {
+        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
+        var connection = lease.Connection;
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            await write(connection).ConfigureAwait(false);
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task SaveServerFeaturesAsync(
+        SqliteConnection connection, string layerKey, IReadOnlyList<CachedFeature> features, CancellationToken ct)
+    {
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var unprotected = new List<CachedFeature>(features.Count);
+        foreach (var feature in features)
+        {
+            var objectId = feature.Parsed.ObjectId;
+            if (edits.IsEdited(objectId, feature.Json))
+            {
+                await KeepServerFeatureAsync(connection, layerKey, objectId, feature.Json, ct).ConfigureAwait(false);
+                if (edits.IsDeleted(objectId, feature.Json) ||
+                    await ReadCachedFeatureJsonAsync(connection, layerKey, objectId, ct).ConfigureAwait(false) is not null)
+                {
+                    continue;
+                }
+            }
+
+            unprotected.Add(feature);
+        }
+
+        await WriteFeaturesCoreAsync(connection, layerKey, unprotected, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Applies one page of changes since the last replica checkpoint.</summary>
+    private async Task ApplyDeltaAsync(
+        SqliteConnection connection,
+        string layerKey,
+        IReadOnlyList<CachedFeature> upserts,
+        IReadOnlyList<long> deletedObjectIds,
+        CancellationToken ct)
+    {
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var editedObjectIds = await edits.ReadCachedObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
+        foreach (var objectId in deletedObjectIds.Where(editedObjectIds.Contains))
+        {
+            await KeepServerFeatureAsync(connection, layerKey, objectId, serverJson: null, ct).ConfigureAwait(false);
+        }
+
+        await RemoveFeaturesBatchAsync(
+            connection, layerKey, deletedObjectIds.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray(), ct).ConfigureAwait(false);
+        await SaveServerFeaturesAsync(connection, layerKey, upserts, ct).ConfigureAwait(false);
+        await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Replaces every cached row of a layer, except the rows of features that have a queued edit.</summary>
+    private async Task ReplaceLayerAsync(
+        SqliteConnection connection, string layerKey, IReadOnlyList<CachedFeature> serverFeatures, CancellationToken ct)
+    {
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var editedObjectIds = await edits.ReadCachedObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var editedJsons = new List<string>();
+        foreach (var objectId in editedObjectIds)
+        {
+            if (await ReadCachedFeatureJsonAsync(connection, layerKey, objectId, ct).ConfigureAwait(false) is { } json)
+            {
+                editedJsons.Add(json);
+            }
+        }
+
+        await ClearOgcFeatureTableIfExistsAsync(connection, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
+        await ExecuteReplicaCommandAsync(connection, """
+            DELETE FROM rtree_honua_features WHERE index_id IN (
+                SELECT index_id FROM honua_feature_index_keys WHERE layer_key = $layer
+            );
+            DELETE FROM honua_feature_index_keys WHERE layer_key = $layer;
+            DELETE FROM honua_features WHERE layer_key = $layer;
+            DELETE FROM honua_feature_layers WHERE layer_key = $layer;
+            UPDATE honua_server_features SET feature_json = NULL WHERE layer_key = $layer;
+            """, ct, ("$layer", layerKey)).ConfigureAwait(false);
+
+        await WriteFeaturesCoreAsync(connection, layerKey, ParseFeatures(editedJsons, activity: null), ct).ConfigureAwait(false);
+        await SaveServerFeaturesAsync(connection, layerKey, serverFeatures, ct).ConfigureAwait(false);
+        await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, GetOgcFeatureTableName(layerKey), ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<string>> ReadStagedFeaturesAsync(SqliteConnection connection, string scope, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT feature_json FROM honua_native_replica_staging WHERE cursor_key = $key ORDER BY object_id;";
+        command.Parameters.AddWithValue("$key", scope);
+        var featureJsons = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            featureJsons.Add(reader.GetString(0));
+        }
+
+        return featureJsons;
+    }
+
+    private async Task WriteFeaturesCoreAsync(
+        SqliteConnection connection, string layerKey, IReadOnlyList<CachedFeature> features, CancellationToken ct)
+    {
+        if (features.Count == 0)
+        {
+            return;
+        }
+
+        var parsed = features.Select(feature => feature.Parsed).ToArray();
+        var featureTableName = GetOgcFeatureTableName(layerKey);
+        var targetSrs = await UpsertFeatureLayerMetadataForBatchAsync(connection, layerKey, parsed, ct).ConfigureAwait(false);
+        var tableState = await EnsureOgcFeatureTableAsync(
+            connection, layerKey, featureTableName, targetSrs, ResolveBatchOgcGeometryTypeName(parsed), ct).ConfigureAwait(false);
+        await EnsureLayerOgcColumnsAsync(connection, layerKey, tableState, parsed, ct).ConfigureAwait(false);
+
+        await using (var writer = CreateFeatureRowWriter(connection, layerKey, tableState, ResolveFeatureExpiresAtUtc(layerKey)))
+        {
+            foreach (var feature in features)
+            {
+                await writer.WriteAsync(feature.Parsed, feature.Json, ct).ConfigureAwait(false);
+            }
+        }
+
+        await RefreshOgcFeatureLayerBoundsAsync(connection, layerKey, featureTableName, ct).ConfigureAwait(false);
+    }
+
+    private static CachedFeature[] ParseFeatures(IReadOnlyList<string> featureJsons, Activity? activity)
+    {
+        var features = new CachedFeature[featureJsons.Count];
+        for (var i = 0; i < features.Length; i++)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(featureJsons[i], $"{nameof(featureJsons)}[{i}]");
+            features[i] = new CachedFeature(featureJsons[i], ParseFeatureCacheRecord(featureJsons[i], activity));
+        }
+
+        return features;
+    }
+
+    /// <summary>Adds the parameters of the condition that hides expired rows and keeps the ones with a queued edit.</summary>
+    private async Task AddExpiryParametersAsync(SqliteConnection connection, SqliteCommand command, string layerKey, CancellationToken ct)
+    {
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        var editedObjectIds = await edits.ReadCachedObjectIdsAsync(connection, layerKey, ct).ConfigureAwait(false);
+        command.Parameters.AddWithValue("$edited_object_ids", $"[{string.Join(',', editedObjectIds)}]");
+        command.Parameters.AddWithValue(
+            "$now_utc", _connectionFactory.Options.TimeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+    }
+
+    /// <param name="connection">Connection with an open transaction.</param>
+    /// <param name="layerKey">The layer of the feature.</param>
+    /// <param name="objectId">The feature.</param>
+    /// <param name="serverJson">The feature on the server, or null when the server no longer has it.</param>
+    /// <param name="ct">Cancellation token.</param>
+    private static Task KeepServerFeatureAsync(
+        SqliteConnection connection, string layerKey, long objectId, string? serverJson, CancellationToken ct)
+        => ExecuteReplicaCommandAsync(connection, """
+            INSERT INTO honua_server_features (layer_key, object_id, feature_json)
+            VALUES ($layer, $object_id, $json)
+            ON CONFLICT (layer_key, object_id) DO UPDATE SET feature_json = excluded.feature_json;
+            """, ct, ("$layer", layerKey), ("$object_id", objectId), ("$json", OfflineSqliteConnectionFactory.ToDbValue(serverJson)));
+
+    /// <summary>
+    /// Shows a server feature that a feature added offline had covered, because both had the same object ID until the
+    /// server gave the added one its own.
+    /// </summary>
+    private async Task RestoreCoveredFeatureAsync(SqliteConnection connection, string layerKey, long objectId, CancellationToken ct)
+    {
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        if (await ReadServerFeatureAsync(connection, layerKey, objectId, ct).ConfigureAwait(false) is { Json: { } json } &&
+            !edits.IsEdited(objectId, json))
+        {
+            await WriteFeaturesCoreAsync(connection, layerKey, ParseFeatures([json], activity: null), ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<ServerFeature?> ReadServerFeatureAsync(
+        SqliteConnection connection, string layerKey, long objectId, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT feature_json FROM honua_server_features WHERE layer_key = $layer_key AND object_id = $object_id;";
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        command.Parameters.AddWithValue("$object_id", objectId);
+        return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) switch
+        {
+            null => null,
+            string json => new ServerFeature(objectId, json),
+            _ => new ServerFeature(objectId, Json: null),
+        };
+    }
+
+    /// <summary>Drops the server's version of every feature in a layer that no longer has a queued edit.</summary>
+    private static async Task ForgetServerFeaturesWithoutEditsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        var serverFeatures = new List<ServerFeature>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT object_id, feature_json FROM honua_server_features WHERE layer_key = $layer_key;";
+            command.Parameters.AddWithValue("$layer_key", layerKey);
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                serverFeatures.Add(new ServerFeature(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
+        }
+
+        if (serverFeatures.Count == 0)
+        {
+            return;
+        }
+
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        foreach (var feature in serverFeatures.Where(feature => !edits.IsEdited(feature.ObjectId, feature.Json ?? "{}")))
+        {
+            await ExecuteReplicaCommandAsync(
+                connection,
+                "DELETE FROM honua_server_features WHERE layer_key = $layer AND object_id = $object_id;",
+                ct,
+                ("$layer", layerKey),
+                ("$object_id", feature.ObjectId)).ConfigureAwait(false);
+        }
+    }
+
+    private readonly record struct CachedFeature(string Json, FeatureCacheRecord Parsed);
+
+    /// <summary>A feature as the server has it. It has no JSON when the server deleted the feature.</summary>
+    private sealed record ServerFeature(long ObjectId, string? Json);
+}

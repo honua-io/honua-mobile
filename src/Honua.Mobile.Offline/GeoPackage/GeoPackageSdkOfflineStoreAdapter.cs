@@ -62,7 +62,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         var featureJsons = page.Result.Features
             .Select(feature => SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs))
             .ToList();
-        await _store.UpsertFeaturesAsync(layerKey, featureJsons, ct).ConfigureAwait(false);
+        await _store.SaveDownloadedFeaturesAsync(layerKey, featureJsons, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -531,12 +531,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             }
         }
 
-        return SerializeCachedFeature(attributes, feature.Geometry, sourceCrs, cacheId, null);
+        // Edits can name the feature by this ID, so the cached row has to keep it.
+        var textId = long.TryParse(feature.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? null : feature.Id;
+        return SerializeCachedFeature(attributes, feature.Geometry, sourceCrs, cacheId, globalId: null, textId);
     }
 
     internal static string SerializeCachedFeature(
         IReadOnlyDictionary<string, JsonElement> attributes, JsonElement? geometry, string? sourceCrs,
-        long? objectId, string? globalId)
+        long? objectId, string? globalId, string? textId = null)
     {
         return SerializeJson(writer =>
         {
@@ -548,6 +550,10 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             if (!string.IsNullOrEmpty(globalId))
             {
                 writer.WriteString("globalId", globalId);
+            }
+            if (!string.IsNullOrEmpty(textId))
+            {
+                writer.WriteString("id", textId);
             }
             writer.WritePropertyName("attributes");
             WriteJsonObject(writer, attributes);

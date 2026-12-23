@@ -157,7 +157,7 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
 
     /// <inheritdoc />
     public Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
-        => SyncQueue.MarkSucceededAsync(operationId, ct);
+        => Features.MarkSucceededAsync(operationId, ct);
 
     /// <summary>
     /// Records server feature IDs for an uploaded operation and removes it from the queue atomically. A feature that
@@ -241,6 +241,10 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
     /// <inheritdoc />
     public Task UpsertFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
         => Features.UpsertFeaturesAsync(layerKey, featureJsons, ct);
+
+    /// <inheritdoc />
+    public Task SaveDownloadedFeaturesAsync(string layerKey, IReadOnlyList<string> featureJsons, CancellationToken ct = default)
+        => Features.SaveDownloadedFeaturesAsync(layerKey, featureJsons, ct);
 
     /// <inheritdoc />
     public Task DeleteFeatureAsync(string layerKey, long objectId, CancellationToken ct = default)

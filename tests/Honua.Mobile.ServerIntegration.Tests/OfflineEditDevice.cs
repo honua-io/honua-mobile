@@ -38,7 +38,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         OfflineSetup setup,
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
         IAuthTokenProvider? tokenProvider = null,
-        int? pageSize = null)
+        int? pageSize = null,
+        TimeSpan? cacheTtl = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
@@ -60,7 +61,13 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             services.AddSingleton(tokenProvider);
         }
 
-        var storeOptions = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, TimeProvider = Clock, AllowUnencryptedStore = true };
+        var storeOptions = new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = _databasePath,
+            TimeProvider = Clock,
+            AllowUnencryptedStore = true,
+            DefaultFeatureCacheTtl = cacheTtl,
+        };
         var syncOptions = new OfflineSyncEngineOptions { ConflictStrategy = conflictStrategy };
         var manifest = CreateManifest(setup switch
         {
@@ -103,6 +110,19 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
         => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
 
+    /// <summary>Changes a feature the way an app does: the cache shows the edit at once and the queue sends it later.</summary>
+    public async Task EditAsync(string operationId, long objectId, string note)
+    {
+        await ShowAsync(CreateFeature(objectId, note));
+        await QueueUpdateAsync(operationId, objectId, note);
+    }
+
+    public async Task DeleteAsync(string operationId, long objectId)
+    {
+        await Store.DeleteFeatureAsync(LayerKey, objectId);
+        await QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Delete) with { DeleteObjectIds = [objectId] });
+    }
+
     public Task QueueAsync(OfflineChangeJournalEntry entry) => Journal.EnqueueAsync(entry);
 
     public OfflineChangeJournalEntry CreateEntry(string operationId, OfflineEditOperationKind kind)
@@ -138,6 +158,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             var attributes = feature.RootElement.GetProperty("attributes");
             return new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
         }).ToArray();
+
+    public async Task<string> ReadNoteAsync(long objectId) => (await ReadCacheAsync()).Single(row => row.ObjectId == objectId).Note;
 
     public Task<SyncRunResult> SyncAsync() => _services.GetRequiredService<IOfflineSyncRunner>().SyncAsync();
 
