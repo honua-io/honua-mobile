@@ -1098,13 +1098,11 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
 
         public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => _inner.EnqueueAsync(operation, ct);
 
-        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => _inner.GetPendingAsync(maxCount, ct);
-
         public Task<int> CountPendingAsync(CancellationToken ct = default) => _inner.CountPendingAsync(ct);
 
         public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => _inner.MarkSucceededAsync(operationId, ct);
 
-        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => _inner.MarkPendingAsync(operationId, ct);
+        public Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default) => _inner.RetryEditAsync(operationId, ct);
 
         public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => _inner.MarkFailedAsync(operationId, failureReason, retryable, ct);
 

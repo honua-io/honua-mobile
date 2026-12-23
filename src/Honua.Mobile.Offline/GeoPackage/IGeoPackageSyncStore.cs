@@ -32,24 +32,13 @@ public interface IGeoPackageSyncStore
         => throw new NotSupportedException("This GeoPackage sync store does not support atomic feature and queue writes.");
 
     /// <summary>
-    /// Claims up to <paramref name="maxCount"/> pending operations, marking them as in-progress.
-    /// Stale claims older than the configured lease timeout are reclaimed.
+    /// Lists the edits in the queue in the order they were queued, with the reason why an edit is still there and, for a
+    /// conflict, the local and the server version. Reading the list changes nothing.
     /// </summary>
-    /// <param name="maxCount">Maximum number of operations to retrieve.</param>
+    /// <param name="state">Only edits in this state, or <see langword="null"/> for all of them.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The claimed operations ordered by priority then creation time.</returns>
-    Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default);
-
-    /// <summary>
-    /// Claims pending operations whose layer keys start with <paramref name="layerKeyPrefix"/>, marking them as in-progress.
-    /// Stale claims older than the configured lease timeout are reclaimed.
-    /// </summary>
-    /// <param name="layerKeyPrefix">Layer key prefix used to partition queued operations.</param>
-    /// <param name="maxCount">Maximum number of operations to retrieve.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The claimed operations ordered by priority then creation time.</returns>
-    Task<IReadOnlyList<OfflineEditOperation>> GetPendingByLayerKeyPrefixAsync(string layerKeyPrefix, int maxCount, CancellationToken ct = default)
-        => throw new NotSupportedException("This GeoPackage sync store does not support partitioned queue claims by layer key prefix.");
+    Task<IReadOnlyList<QueuedOfflineEdit>> ListEditsAsync(OfflineEditState? state = null, CancellationToken ct = default)
+        => throw new NotSupportedException("This GeoPackage sync store does not list its queued edits.");
 
     /// <summary>
     /// Returns the number of operations in pending or retry status.
@@ -74,15 +63,27 @@ public interface IGeoPackageSyncStore
         => throw new NotSupportedException("This sync store does not persist upload acknowledgements.");
 
     /// <summary>
-    /// Queues an operation for a manual retry, clearing its claim, error, scheduled wait and attempt count.
+    /// Queues one edit for a manual retry, clearing its claim, error, scheduled wait and attempt count.
     /// </summary>
-    /// <param name="operationId">The operation ID to reset.</param>
+    /// <param name="operationId">The edit to send again.</param>
     /// <param name="ct">Cancellation token.</param>
-    Task MarkPendingAsync(string operationId, CancellationToken ct = default);
+    /// <returns><see langword="false"/> when the edit is not in the queue or is being sent right now.</returns>
+    Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Removes one edit from the queue without sending it. The cached feature goes back to the server's version, unless
+    /// another edit of it is queued. When the device does not have that version, the next download brings it.
+    /// </summary>
+    /// <param name="operationId">The edit to give up.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><see langword="false"/> when the edit is not in the queue or is being sent right now.</returns>
+    /// <exception cref="InvalidOperationException">The edit adds a feature that has later edits in the queue.</exception>
+    Task<bool> DiscardEditAsync(string operationId, CancellationToken ct = default)
+        => throw new NotSupportedException("This GeoPackage sync store cannot discard a queued edit.");
 
     /// <summary>
     /// Records that an edit is about to go to a server that cannot recognise a repeat of it, such as an add to an
-    /// OGC API Features collection. The record survives a restart. <see cref="MarkPendingAsync"/> clears it.
+    /// OGC API Features collection. The record survives a restart. <see cref="RetryEditAsync"/> clears it.
     /// </summary>
     /// <param name="operationId">The operation about to be sent.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -108,6 +109,17 @@ public interface IGeoPackageSyncStore
     Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default);
 
     /// <summary>
+    /// Records that the server has a different version of the edited feature. The edit stays in the queue until
+    /// <see cref="RetryEditAsync"/> or <see cref="DiscardEditAsync"/>.
+    /// </summary>
+    /// <param name="operationId">The edit in conflict.</param>
+    /// <param name="reason">Human-readable reason for the conflict.</param>
+    /// <param name="errorCode">The error code of the server, when it gave one.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task MarkConflictAsync(string operationId, string reason, int? errorCode, CancellationToken ct = default)
+        => MarkFailedAsync(operationId, reason, retryable: false, ct);
+
+    /// <summary>
     /// Schedules another attempt no earlier than <paramref name="retryAfterUtc"/> without using up an attempt.
     /// Stores that keep no schedule make the operation available again at once.
     /// </summary>
@@ -126,7 +138,7 @@ public interface IGeoPackageSyncStore
     /// <param name="delay">Time to wait before the operation can be claimed again.</param>
     /// <param name="ct">Cancellation token.</param>
     Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
-        => MarkPendingAsync(operationId, ct);
+        => RetryEditAsync(operationId, ct);
 
     /// <summary>
     /// Persists a sync cursor value (e.g., replica ID or server generation number).

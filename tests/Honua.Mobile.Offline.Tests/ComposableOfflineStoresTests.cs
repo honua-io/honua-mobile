@@ -164,7 +164,7 @@ public sealed class ComposableOfflineStoresTests
             });
 
             Assert.Equal(1, await queue.CountPendingAsync());
-            var claimed = await queue.GetPendingAsync(5);
+            var claimed = await queue.ClaimEditsAsync(5);
             Assert.Single(claimed);
 
             await queue.MarkUploadedAsync("edit-1", ["42"]);

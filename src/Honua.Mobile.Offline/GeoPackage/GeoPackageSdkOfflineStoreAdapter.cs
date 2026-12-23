@@ -20,10 +20,12 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     IOfflineFeatureStore,
     IOfflineChangeJournal,
     IOfflineSyncCheckpointStore,
-    IOfflineSyncStateStore
+    IOfflineSyncStateStore,
+    IOfflineConflictStore
 {
     private const string NativeJournalProtocol = "grpc-feature-edit-v1";
     private readonly IGeoPackageSyncStore _store;
+    private readonly GeoPackageSyncStore? _queue;
     private readonly string? _nativeJournalProtocol;
 
     /// <summary>The download in progress for each layer. The sync engine reads the checkpoint, saves the pages and saves the checkpoint.</summary>
@@ -42,9 +44,14 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     }
 
     /// <summary>Creates a journal for the selected feature edit transport.</summary>
-    public GeoPackageSdkOfflineStoreAdapter(IGeoPackageSyncStore store, string? nativeJournalScope)
+    /// <param name="store">Mobile GeoPackage sync store.</param>
+    /// <param name="nativeJournalScope">Key of the server and account of a native replica, or null for the other transports.</param>
+    /// <param name="queue">The store that has the queue, when <paramref name="store"/> decorates it.</param>
+    public GeoPackageSdkOfflineStoreAdapter(
+        IGeoPackageSyncStore store, string? nativeJournalScope, GeoPackageSyncStore? queue = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _queue = queue ?? store as GeoPackageSyncStore;
         _nativeJournalProtocol = nativeJournalScope is null ? null :
             NativeJournalProtocol + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(nativeJournalScope)));
@@ -121,7 +128,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         ArgumentException.ThrowIfNullOrWhiteSpace(packageId);
 
         await _store.InitializeAsync(ct).ConfigureAwait(false);
-        var pending = await _store.GetPendingByLayerKeyPrefixAsync(GetPackageKeyPrefix(packageId), maxCount, ct).ConfigureAwait(false);
+        var queue = _queue ?? throw new InvalidOperationException(
+            $"Queued edits can only be sent from a {nameof(GeoPackageSyncStore)}. Pass the one that the store decorates.");
+        var pending = await queue.ClaimEditsAsync(maxCount, GetPackageKeyPrefix(packageId), ct).ConfigureAwait(false);
         try
         {
             if (pending.Any(operation =>
@@ -154,7 +163,17 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     /// <remarks>The sync engine calls this when the server's version wins a conflict and the queued edit is dropped.</remarks>
     public async Task MarkSucceededAsync(string operationId, CancellationToken ct = default)
     {
-        await _store.MarkSucceededAsync(operationId, ct).ConfigureAwait(false);
+        await _store.ReleaseClaimAsync(operationId, TimeSpan.Zero, ct).ConfigureAwait(false);
+        try
+        {
+            await _store.DiscardEditAsync(operationId, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            await MarkFailedAsync(operationId, ex.Message, ct).ConfigureAwait(false);
+            return;
+        }
+
         MobileSyncTelemetry.RecordConflict("server_wins");
         PushLedger?.RecordSuccess(operationId);
     }
@@ -216,8 +235,90 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     public async Task MarkConflictAsync(OfflineConflictEnvelope conflict, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(conflict);
-        await MarkFailedAsync(conflict.OperationId, conflict.Reason ?? "conflict requires manual review", ct).ConfigureAwait(false);
+        var reason = conflict.Reason ?? "conflict requires manual review";
+        await _store.MarkConflictAsync(conflict.OperationId, reason, conflict.Error?.Code, ct).ConfigureAwait(false);
+        PushLedger?.RecordFailure(new SyncFailure(conflict.OperationId, reason));
         MobileSyncTelemetry.RecordConflict("manual_review");
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The queue keeps the conflict with the edit, so an edit that is already in conflict stays as it is.</remarks>
+    public async Task SaveConflictAsync(OfflineConflictEnvelope conflict, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(conflict);
+        if (!await IsConflictedAsync(conflict.OperationId, cancellationToken).ConfigureAwait(false))
+        {
+            await MarkConflictAsync(conflict, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<OfflineConflictEnvelope>> ListConflictsAsync(
+        string packageId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(packageId);
+        await _store.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        var conflicts = await _store.ListEditsAsync(OfflineEditState.Conflicted, cancellationToken).ConfigureAwait(false);
+        return conflicts
+            .Where(edit => edit.LayerKey.StartsWith(GetPackageKeyPrefix(packageId), StringComparison.Ordinal))
+            .Select(edit => ToConflict(packageId, edit))
+            .ToArray();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Takes the server's version and discards the edit. To send the edit again instead, call
+    /// <see cref="IGeoPackageSyncStore.RetryEditAsync"/>. An edit that is no longer in conflict stays as it is.
+    /// </remarks>
+    public async Task ResolveConflictAsync(string operationId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
+        if (await IsConflictedAsync(operationId, cancellationToken).ConfigureAwait(false))
+        {
+            await _store.DiscardEditAsync(operationId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> IsConflictedAsync(string operationId, CancellationToken ct)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var conflicts = await _store.ListEditsAsync(OfflineEditState.Conflicted, ct).ConfigureAwait(false);
+        return conflicts.Any(edit => edit.OperationId == operationId);
+    }
+
+    private static OfflineConflictEnvelope ToConflict(string packageId, QueuedOfflineEdit edit)
+        => new()
+        {
+            OperationId = edit.OperationId,
+            PackageId = packageId,
+            SourceId = GetSourceIdFromLayerKey(packageId, edit.LayerKey),
+            LocalOperation = ToSdkEntry(packageId, new OfflineEditOperation
+            {
+                OperationId = edit.OperationId,
+                LayerKey = edit.LayerKey,
+                TargetCollection = edit.TargetCollection,
+                OperationType = edit.OperationType
+                    ?? throw new InvalidOperationException($"The queued edit '{edit.OperationId}' has no known operation type."),
+                PayloadJson = edit.PayloadJson,
+                CreatedAtUtc = edit.CreatedAtUtc ?? default,
+                AttemptCount = edit.AttemptCount,
+            }),
+            ServerFeature = edit.ServerFeatureJson is { } json ? ReadFeatureRecord(json) : null,
+            Error = new FeatureEditError { Code = edit.ErrorCode, Message = edit.Reason ?? string.Empty },
+            Reason = edit.Reason,
+            DetectedAtUtc = edit.RefusedAtUtc ?? default,
+        };
+
+    private static FeatureRecord ReadFeatureRecord(string featureJson)
+    {
+        using var document = JsonDocument.Parse(featureJson);
+        var feature = ToFeatureEditFeature(document.RootElement, fallbackId: null);
+        return new FeatureRecord
+        {
+            Id = feature.Id ?? feature.ObjectId?.ToString(CultureInfo.InvariantCulture),
+            Attributes = feature.Attributes,
+            Geometry = feature.Geometry,
+        };
     }
 
     /// <summary>Records that a claimed add is about to go to a server that cannot recognise a repeat of it.</summary>

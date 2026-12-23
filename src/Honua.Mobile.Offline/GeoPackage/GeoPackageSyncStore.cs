@@ -141,15 +141,13 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.EnqueueAsync(operation, ct);
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default)
-        => SyncQueue.GetPendingAsync(maxCount, ct);
+    public Task<IReadOnlyList<QueuedOfflineEdit>> ListEditsAsync(OfflineEditState? state = null, CancellationToken ct = default)
+        => Features.ListEditsAsync(state, ct);
 
-    /// <inheritdoc />
-    public Task<IReadOnlyList<OfflineEditOperation>> GetPendingByLayerKeyPrefixAsync(
-        string layerKeyPrefix,
-        int maxCount,
-        CancellationToken ct = default)
-        => SyncQueue.GetPendingByLayerKeyPrefixAsync(layerKeyPrefix, maxCount, ct);
+    /// <inheritdoc cref="OfflineSyncQueueStore.ClaimEditsAsync"/>
+    internal Task<IReadOnlyList<OfflineEditOperation>> ClaimEditsAsync(
+        int maxCount, string? layerKeyPrefix = null, CancellationToken ct = default)
+        => SyncQueue.ClaimEditsAsync(maxCount, layerKeyPrefix, ct);
 
     /// <inheritdoc />
     public Task<int> CountPendingAsync(CancellationToken ct = default)
@@ -171,8 +169,16 @@ public sealed class GeoPackageSyncStore : IGeoPackageSyncStore, IDisposable, IAs
         => SyncQueue.GetUploadAcknowledgementAsync(operationId, ct);
 
     /// <inheritdoc />
-    public Task MarkPendingAsync(string operationId, CancellationToken ct = default)
-        => SyncQueue.MarkPendingAsync(operationId, ct);
+    public Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default)
+        => SyncQueue.RetryEditAsync(operationId, ct);
+
+    /// <inheritdoc />
+    public Task<bool> DiscardEditAsync(string operationId, CancellationToken ct = default)
+        => Features.DiscardEditAsync(operationId, ct);
+
+    /// <inheritdoc />
+    public Task MarkConflictAsync(string operationId, string reason, int? errorCode, CancellationToken ct = default)
+        => SyncQueue.MarkConflictAsync(operationId, reason, errorCode, ct);
 
     /// <inheritdoc />
     public Task<bool> TryBeginUnrepeatableSendAsync(string operationId, CancellationToken ct = default)

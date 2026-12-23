@@ -41,6 +41,13 @@ internal sealed class QueuedFeatureEdits
         return edits;
     }
 
+    public static QueuedFeatureEdits From(EditedFeature edit)
+    {
+        var edits = new QueuedFeatureEdits();
+        edits.Add(edit);
+        return edits;
+    }
+
     public bool IsEdited(long objectId, string featureJson) => Contains(_editedKeys, objectId, featureJson);
 
     public bool IsDeleted(long objectId, string featureJson) => Contains(_deletedKeys, objectId, featureJson);

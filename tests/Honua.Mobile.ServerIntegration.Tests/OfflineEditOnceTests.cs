@@ -230,7 +230,7 @@ public sealed class OfflineEditOnceTests
         await device.RunScheduledCycleAsync(CycleInterval);
         Assert.Empty(server.Notes);
 
-        await device.Store.MarkPendingAsync("add");
+        await device.Store.RetryEditAsync("add");
         await device.SyncAsync();
 
         Assert.Equal("added", Assert.Single(server.Notes).Value);

@@ -323,33 +323,35 @@ public sealed partial class NativeReplicaFeatureStore
     /// <summary>Drops the server's version of every feature in a layer that no longer has a queued edit.</summary>
     private static async Task ForgetServerFeaturesWithoutEditsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
-        var serverFeatures = new List<ServerFeature>();
-        await using (var command = connection.CreateCommand())
+        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
+        foreach (var feature in await ReadServerFeaturesAsync(connection, layerKey, ct).ConfigureAwait(false))
         {
-            command.CommandText = "SELECT object_id, feature_json, download_id FROM honua_server_features WHERE layer_key = $layer_key;";
-            command.Parameters.AddWithValue("$layer_key", layerKey);
-            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            if (!edits.IsEdited(feature.ObjectId, feature.Json ?? "{}"))
             {
-                serverFeatures.Add(ReadServerFeature(reader));
+                await ExecuteReplicaCommandAsync(
+                    connection,
+                    "DELETE FROM honua_server_features WHERE layer_key = $layer AND object_id = $object_id;",
+                    ct,
+                    ("$layer", layerKey),
+                    ("$object_id", feature.ObjectId)).ConfigureAwait(false);
             }
         }
+    }
 
-        if (serverFeatures.Count == 0)
+    private static async Task<IReadOnlyList<ServerFeature>> ReadServerFeaturesAsync(
+        SqliteConnection connection, string layerKey, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT object_id, feature_json, download_id FROM honua_server_features WHERE layer_key = $layer_key;";
+        command.Parameters.AddWithValue("$layer_key", layerKey);
+        var features = new List<ServerFeature>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            return;
+            features.Add(ReadServerFeature(reader));
         }
 
-        var edits = await QueuedFeatureEdits.ReadAsync(connection, layerKey, ct).ConfigureAwait(false);
-        foreach (var feature in serverFeatures.Where(feature => !edits.IsEdited(feature.ObjectId, feature.Json ?? "{}")))
-        {
-            await ExecuteReplicaCommandAsync(
-                connection,
-                "DELETE FROM honua_server_features WHERE layer_key = $layer AND object_id = $object_id;",
-                ct,
-                ("$layer", layerKey),
-                ("$object_id", feature.ObjectId)).ConfigureAwait(false);
-        }
+        return features;
     }
 
     private readonly record struct CachedFeature(string Json, FeatureCacheRecord Parsed);

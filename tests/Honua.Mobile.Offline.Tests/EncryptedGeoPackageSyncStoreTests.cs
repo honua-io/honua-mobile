@@ -33,7 +33,7 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
 
         var reopened = CreateStore("test-only-encryption-key");
         await reopened.InitializeAsync();
-        var operation = Assert.Single(await reopened.GetPendingAsync(10));
+        var operation = Assert.Single(await reopened.ClaimEditsAsync(10));
         Assert.Equal("encrypted-op", operation.OperationId);
         Assert.Contains(payload, operation.PayloadJson, StringComparison.Ordinal);
         var bytes = await File.ReadAllBytesAsync(_path);
@@ -135,7 +135,7 @@ public sealed class EncryptedGeoPackageSyncStoreTests : IDisposable
         await Assert.ThrowsAsync<OfflineStoreKeyException>(() => CreateStore(incorrectKey).InitializeAsync());
         var recovered = CreateStore("correct-key");
         await recovered.InitializeAsync();
-        Assert.Equal("preserved-op", Assert.Single(await recovered.GetPendingAsync(10)).OperationId);
+        Assert.Equal("preserved-op", Assert.Single(await recovered.ClaimEditsAsync(10)).OperationId);
     }
 
     [Theory]

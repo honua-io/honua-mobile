@@ -222,10 +222,9 @@ public sealed class SdkOfflineRegistrationTests
     {
         public Task InitializeAsync(CancellationToken ct = default) => inner.InitializeAsync(ct);
         public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => inner.EnqueueAsync(operation, ct);
-        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => inner.GetPendingAsync(maxCount, ct);
         public Task<int> CountPendingAsync(CancellationToken ct = default) => inner.CountPendingAsync(ct);
         public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => inner.MarkSucceededAsync(operationId, ct);
-        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => inner.MarkPendingAsync(operationId, ct);
+        public Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default) => inner.RetryEditAsync(operationId, ct);
         public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => inner.MarkFailedAsync(operationId, failureReason, retryable, ct);
         public Task SetSyncCursorAsync(string cursorKey, string cursorValue, CancellationToken ct = default) => inner.SetSyncCursorAsync(cursorKey, cursorValue, ct);
         public Task<string?> GetSyncCursorAsync(string cursorKey, CancellationToken ct = default) => inner.GetSyncCursorAsync(cursorKey, ct);

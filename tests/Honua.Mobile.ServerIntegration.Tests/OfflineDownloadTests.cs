@@ -49,7 +49,7 @@ public sealed class OfflineDownloadTests
         Assert.Equal([new(1, "mine"), new(2, "theirs")], await device.ReadCacheAsync());
 
         server.ReplyTo = _ => EditReply.Accept;
-        await device.Store.MarkPendingAsync("edit");
+        await device.Store.RetryEditAsync("edit");
         var upload = await device.SyncAsync();
         Assert.Equal(1, upload.Succeeded);
         Assert.Equal("mine", server.Notes[1]);

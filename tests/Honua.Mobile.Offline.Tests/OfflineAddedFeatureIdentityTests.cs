@@ -78,9 +78,9 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
         await _store.EnqueueAsync(CreateOperation("next-edit", OfflineOperationType.Update, CreatePayload(-1, "edited again")));
 
         await _store.MarkUploadedAsync("add", ["41"]);
-        var first = await _store.GetPendingAsync(10);
+        var first = await _store.ClaimEditsAsync(10);
         await _store.MarkUploadedAsync("next-add", ["42"]);
-        var second = await _store.GetPendingAsync(10);
+        var second = await _store.ClaimEditsAsync(10);
 
         Assert.Equal(
             [("edit", CreatePayload(41, "edited")), ("other", CreatePayload(7, "other")),
@@ -96,7 +96,7 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
         await _store.EnqueueAsync(CreateOperation("add", OfflineOperationType.Add, CreatePayload(-1, "new")));
         await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-1, "edited")));
 
-        Assert.Equal(["add"], (await _store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+        Assert.Equal(["add"], (await _store.ClaimEditsAsync(10)).Select(operation => operation.OperationId));
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
             CreateOperation("add", OfflineOperationType.Add, """{"feature":{"attributes":{"note":"new"}}}"""), CreateFeature(-1, "new"));
         await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-1, "edited")));
 
-        Assert.Equal(["add"], (await _store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+        Assert.Equal(["add"], (await _store.ClaimEditsAsync(10)).Select(operation => operation.OperationId));
     }
 
     [Theory]
@@ -134,11 +134,11 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
         await using var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions { DatabasePath = _databasePath, AllowUnencryptedStore = true });
         await store.InitializeAsync();
 
-        Assert.Equal(["add"], (await store.GetPendingAsync(10)).Select(operation => operation.OperationId));
+        Assert.Equal(["add"], (await store.ClaimEditsAsync(10)).Select(operation => operation.OperationId));
         await store.MarkUploadedAsync("add", ["41"]);
         Assert.Equal(
             [("edit", CreatePayload(41, "edited")), ("next-add", CreatePayload(-1, "second"))],
-            (await store.GetPendingAsync(10)).Select(operation => (operation.OperationId, operation.PayloadJson)));
+            (await store.ClaimEditsAsync(10)).Select(operation => (operation.OperationId, operation.PayloadJson)));
         Assert.Equal([CreateFeature(41, "edited")], await store.GetFeaturesAsync(LayerKey));
     }
 

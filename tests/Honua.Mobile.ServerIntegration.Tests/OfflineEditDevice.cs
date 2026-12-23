@@ -31,7 +31,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"honua-offline-edits-{Guid.NewGuid():N}.gpkg");
     private readonly FeatureSource _source;
-    private readonly ServiceProvider _services;
+    private readonly ServiceCollection _registrations = [];
+    private ServiceProvider _services;
 
     public OfflineEditDevice(
         EditScenarioServer server,
@@ -45,7 +46,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         _source = setup == OfflineSetup.SdkOverOgc
             ? new FeatureSource { CollectionId = "field" }
             : new FeatureSource { ServiceId = "field", LayerId = 0 };
-        var services = new ServiceCollection()
+        var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
             .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
@@ -88,6 +89,13 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         _services = services.BuildServiceProvider();
     }
 
+    /// <summary>Ends the app and starts it again with the same database.</summary>
+    public async Task RestartAsync()
+    {
+        await _services.DisposeAsync();
+        _services = _registrations.BuildServiceProvider();
+    }
+
     public AdjustableClock Clock { get; } = new();
 
     public EngineLogProvider EngineLog { get; } = new();
@@ -102,6 +110,10 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public IOfflineChangeJournal Journal => _services.GetRequiredService<IOfflineChangeJournal>();
 
+    public Task<IReadOnlyList<OfflineConflictEnvelope>> ListSdkConflictsAsync() => ConflictStore.ListConflictsAsync(PackageId);
+
+    public IOfflineConflictStore ConflictStore => _services.GetRequiredService<IOfflineConflictStore>();
+
     public FeatureSource Source => _source;
 
     public Task QueueAddAsync(string operationId, string note)
@@ -109,6 +121,13 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     public Task QueueUpdateAsync(string operationId, long objectId, string note)
         => QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Update) with { Feature = CreateFeature(objectId, note) });
+
+    /// <summary>Adds a feature the way an app does: the cache shows it at once under a local object ID.</summary>
+    public async Task AddAsync(string operationId, long localObjectId, string note)
+    {
+        await ShowAsync(CreateFeature(localObjectId, note));
+        await QueueAsync(CreateEntry(operationId, OfflineEditOperationKind.Add) with { Feature = CreateFeature(localObjectId, note) });
+    }
 
     /// <summary>Changes a feature the way an app does: the cache shows the edit at once and the queue sends it later.</summary>
     public async Task EditAsync(string operationId, long objectId, string note)

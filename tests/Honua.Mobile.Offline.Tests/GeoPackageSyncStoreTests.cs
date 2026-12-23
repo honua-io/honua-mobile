@@ -202,7 +202,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         });
         Assert.Equal(["old-checkpoint", null, "second"], requests);
         Assert.Equal([old, fresh], await store.GetFeaturesAsync("assets"));
-        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        Assert.Equal(operation.OperationId, Assert.Single(await store.ClaimEditsAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
         await Run((checkpoint, token, _) =>
         {
@@ -238,7 +238,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             scope, layer, checkpoint, new NativeReplicaCursor("checkpoint-1b", null), [], [1], default);
         checkpoint = new NativeReplicaCursor("checkpoint-1b", null);
         Assert.Equal([old], await store.GetFeaturesAsync(layer));
-        Assert.Equal(operation.OperationId, Assert.Single(await store.GetPendingAsync(10)).OperationId);
+        Assert.Equal(operation.OperationId, Assert.Single(await store.ClaimEditsAsync(10)).OperationId);
         await store.MarkSucceededAsync(operation.OperationId);
 
         await ExecuteNonQueryAsync("""
@@ -308,7 +308,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
         await Assert.ThrowsAsync<SqliteException>(() => store.MarkUploadedAsync("retry-42", ["42"]));
 
         var reopened = CreateStore();
-        Assert.Equal("retry-42", Assert.Single(await reopened.GetPendingAsync(10)).OperationId);
+        Assert.Equal("retry-42", Assert.Single(await reopened.ClaimEditsAsync(10)).OperationId);
         Assert.Null(await reopened.GetUploadAcknowledgementAsync("retry-42"));
     }
 
@@ -331,9 +331,39 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
 
         var reopened = CreateStore();
         Assert.Equal(feature, Assert.Single(await reopened.GetFeaturesAsync("assets")));
-        var pending = Assert.Single(await reopened.GetPendingAsync(10));
+        var pending = Assert.Single(await reopened.ClaimEditsAsync(10));
         Assert.Equal(operation.OperationId, pending.OperationId);
         Assert.Equal(feature, pending.PayloadJson);
+    }
+
+    [Fact]
+    public async Task DiscardEditAsync_WithoutAConnectionShowsTheDownloadedFeatureAgain()
+    {
+        const string downloaded = """{"attributes":{"OBJECTID":42,"name":"server"}}""";
+        const string edited = """{"attributes":{"OBJECTID":42,"name":"mine"}}""";
+        var store = CreateStore();
+        await store.InitializeAsync();
+        await store.SaveDownloadedFeaturesAsync("assets", "download-1", [downloaded]);
+        foreach (var operationId in new[] { "first", "second" })
+        {
+            await store.UpsertFeatureAndEnqueueAsync(
+                new OfflineEditOperation
+                {
+                    OperationId = operationId,
+                    LayerKey = "assets",
+                    TargetCollection = "assets",
+                    OperationType = OfflineOperationType.Update,
+                    PayloadJson = edited,
+                },
+                edited);
+        }
+
+        Assert.All(await store.ListEditsAsync(), edit => Assert.Equal((edited, downloaded), (edit.LocalFeatureJson, edit.ServerFeatureJson)));
+        await store.DiscardEditAsync("first");
+        Assert.Equal([edited], await store.GetFeaturesAsync("assets"));
+        await store.DiscardEditAsync("second");
+
+        Assert.Equal([downloaded], await store.GetFeaturesAsync("assets"));
     }
 
     [Fact]
@@ -438,7 +468,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     };
 
     [Fact]
-    public async Task EnqueueAndGetPending_UsesPriorityOrdering()
+    public async Task ClaimEditsAsync_UsesPriorityOrdering()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -465,7 +495,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
         });
 
-        var pending = await store.GetPendingAsync(10);
+        var pending = await store.ClaimEditsAsync(10);
 
         Assert.Equal(2, pending.Count);
         Assert.Equal("op-1", pending[0].OperationId);
@@ -473,7 +503,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task GetPendingAsync_ClaimsRowsToPreventDuplicateProcessing()
+    public async Task ClaimEditsAsync_ClaimsRowsToPreventDuplicateProcessing()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -489,8 +519,8 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var firstClaim = store.GetPendingAsync(1);
-        var secondClaim = store.GetPendingAsync(1);
+        var firstClaim = store.ClaimEditsAsync(1);
+        var secondClaim = store.ClaimEditsAsync(1);
         await Task.WhenAll(firstClaim, secondClaim);
         var firstClaimResult = await firstClaim;
         var secondClaimResult = await secondClaim;
@@ -499,7 +529,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task GetPendingAsync_ReclaimsStaleInProgressOperations()
+    public async Task ClaimEditsAsync_ReclaimsStaleInProgressOperations()
     {
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
@@ -520,22 +550,22 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var firstClaim = await store.GetPendingAsync(1);
+        var firstClaim = await store.ClaimEditsAsync(1);
         Assert.Single(firstClaim);
         Assert.Equal("stale-op", firstClaim[0].OperationId);
 
-        var immediateClaim = await store.GetPendingAsync(1);
+        var immediateClaim = await store.ClaimEditsAsync(1);
         Assert.Empty(immediateClaim);
 
         await SetClaimedAtUtcAsync("stale-op", DateTimeOffset.UtcNow.AddMinutes(-10));
 
-        var reclaimed = await store.GetPendingAsync(1);
+        var reclaimed = await store.ClaimEditsAsync(1);
         Assert.Single(reclaimed);
         Assert.Equal("stale-op", reclaimed[0].OperationId);
     }
 
     [Fact]
-    public async Task GetPendingByLayerKeyPrefixAsync_ClaimsOnlyMatchingLayerKeys()
+    public async Task ClaimEditsAsync_WithLayerKeyPrefix_ClaimsOnlyMatchingLayerKeys()
     {
         var store = CreateStore();
         await store.InitializeAsync();
@@ -562,8 +592,8 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
 
-        var area1Pending = await store.GetPendingByLayerKeyPrefixAsync("sdk-package:area-1:", 10);
-        var area2Pending = await store.GetPendingByLayerKeyPrefixAsync("sdk-package:area-2:", 10);
+        var area1Pending = await store.ClaimEditsAsync(10, "sdk-package:area-1:");
+        var area2Pending = await store.ClaimEditsAsync(10, "sdk-package:area-2:");
 
         Assert.Collection(area1Pending, operation => Assert.Equal("area-1-op", operation.OperationId));
         Assert.Collection(area2Pending, operation => Assert.Equal("area-2-op", operation.OperationId));
@@ -588,7 +618,7 @@ public sealed class GeoPackageSyncStoreTests : IDisposable
 
         var restartedStore = CreateStore();
         await restartedStore.InitializeAsync();
-        var pending = await restartedStore.GetPendingAsync(10);
+        var pending = await restartedStore.ClaimEditsAsync(10);
 
         Assert.Single(pending);
         Assert.Equal("restart-op", pending[0].OperationId);

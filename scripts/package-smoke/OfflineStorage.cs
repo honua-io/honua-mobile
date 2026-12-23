@@ -93,7 +93,7 @@ Require((await reopened.LoadDocumentsAsync("another-collection")).Single() == dr
     "Saving the queued record overwrote a document in another collection.");
 Require((await reopened.GetFeaturesAsync("assets")).Single() == feature,
     "The cached feature did not survive reopening.");
-var pending = (await reopened.GetPendingAsync(10)).Single();
+var pending = (await reopened.ListEditsAsync()).Single();
 Require(pending.OperationId == "package-smoke-42" && pending.PayloadJson == feature,
     "The queued operation did not survive reopening.");
 SqliteConnection.ClearAllPools();

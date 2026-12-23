@@ -566,13 +566,11 @@ public sealed class GeoPackageSdkOfflineStoreAdapterTests : IDisposable
 
         public Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default) => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<OfflineEditOperation>> GetPendingAsync(int maxCount, CancellationToken ct = default) => throw new NotSupportedException();
-
         public Task<int> CountPendingAsync(CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task MarkSucceededAsync(string operationId, CancellationToken ct = default) => throw new NotSupportedException();
 
-        public Task MarkPendingAsync(string operationId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> RetryEditAsync(string operationId, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task MarkFailedAsync(string operationId, string failureReason, bool retryable, CancellationToken ct = default) => throw new NotSupportedException();
 

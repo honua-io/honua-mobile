@@ -770,6 +770,11 @@ LIMIT $limit OFFSET $offset;
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
+            if (operation is not null)
+            {
+                await KeepDownloadedRowAsync(connection, layerKey, feature.ObjectId, ct).ConfigureAwait(false);
+            }
+
             await WriteFeatureCoreAsync(connection, layerKey, feature, featureJson, expiresAtUtc, ct).ConfigureAwait(false);
             if (operation is not null)
             {
