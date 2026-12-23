@@ -1,4 +1,4 @@
-> Historical design: the mobile field packages no longer ship routing, native AR anchoring or a plugin host. See [field runtime scope](field-runtime-scope.md).
+> Historical design: the mobile field packages no longer ship routing, native AR anchoring or a plugin host. See [field runtime scope](../guides/field-runtime-scope.md).
 
 # Native 3D Render Surface Spike
 
@@ -11,7 +11,7 @@ beyond the current CesiumJS-in-WebView approach, so the team can support credibl
 field **AR overlays** and **offline native 3D** without depending on a browser
 runtime for camera-pose compositing. It is a decision document plus follow-up
 ticket split, not an implementation. It follows the same structure as the
-[Mapsui native display adapter spike](../spikes/mapsui-native-display-adapter.md)
+[Mapsui native display adapter spike](mapsui-native-display-adapter.md)
 and respects the ownership boundary in [AGENTS.md](../../AGENTS.md): the SDK owns
 scene discovery/auth/offline/contracts, this repo owns the MAUI runtime adapter,
 and the **platform host owns the renderer**.
@@ -60,7 +60,7 @@ The WebView path cannot credibly do three things the field-AR product needs:
 | Limitation | Why the WebView blocks it |
 |------------|---------------------------|
 | **AR camera compositing** | Field AR requires drawing geospatially-anchored overlays *registered to the live camera feed and device pose*. The anchoring path the team already chose ([native scene anchoring](native-scene-anchoring-requirements.md)) is **native ARKit/ARCore**, not WebXR (WebXR `immersive-ar` coverage is inconsistent across iOS/WebView/managed devices). A `WebView` cannot share an `ARSession`/`ARCore Session` camera texture and pose stream with native AR; you would have to render the overlay natively anyway. |
-| **Offline native rendering** | `<honua-scene>` offline depends on browser cache-storage / service-worker behavior, which iOS and managed Android WebViews purge unpredictably (documented in [Offline 3D Scene Packages](offline-3d-scene-packages.md) > Platform Risks). Native rendering can read validated package assets straight from app-controlled storage with no WebView cache lifetime risk. |
+| **Offline native rendering** | `<honua-scene>` offline depends on browser cache-storage / service-worker behavior, which iOS and managed Android WebViews purge unpredictably (documented in [Offline 3D Scene Packages](../guides/offline-3d-scene-packages.md) > Platform Risks). Native rendering can read validated package assets straight from app-controlled storage with no WebView cache lifetime risk. |
 | **Performance / battery in AR** | A WebView + WebGL + Cesium tile pipeline composited against a 60fps camera feed is a heavy, hard-to-tune path. Native engines (RealityKit/Filament) are built to draw into an AR frame loop with predictable thermal/battery behavior. |
 
 For non-AR, large 3D Tiles scenes the WebView is still the better answer — which
@@ -173,7 +173,7 @@ credible proof requires Xcode + RealityKit (macOS/device) or the Android SDK +
 ARCore + Filament with a physical AR-capable device; none are available in this
 environment, and forcing the native toolchains would burn the spike budget for
 little decision value. This matches the precedent set by the
-[Mapsui spike](../spikes/mapsui-native-display-adapter.md), which deferred its
+[Mapsui spike](mapsui-native-display-adapter.md), which deferred its
 prototype to an implementation slice.
 
 Instead, the illustrative seam below shows the intended integration shape so the
@@ -270,7 +270,7 @@ Mobile relationships:
 
 - [honua-mobile#225][mobile-225]: AR/3D GA physical-device validation — this render surface feeds it.
 - [native scene anchoring requirements](native-scene-anchoring-requirements.md): the AR session/anchoring/calibration model this surface composites against.
-- [offline 3D scene packages](offline-3d-scene-packages.md): the package/asset storage and expiry policy native rendering must honor.
+- [offline 3D scene packages](../guides/offline-3d-scene-packages.md): the package/asset storage and expiry policy native rendering must honor.
 
 ## PR Body Recommendation
 

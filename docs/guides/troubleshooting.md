@@ -1,550 +1,173 @@
 # Troubleshooting Guide
 
-This guide helps resolve common issues when developing with the Honua Mobile SDK.
+## Build problems
 
-## Build and Deployment Issues
+### The MAUI workload is missing
 
-### MAUI Workload Installation
-
-**Problem**: Build errors related to missing MAUI workloads
-
-**Solution**:
 ```bash
-# Install MAUI workloads
 dotnet workload install maui
-
-# Update existing workloads
-dotnet workload update
-
-# Verify installation
 dotnet workload list
 ```
 
-### Package Installation Errors
+### A Honua package is not found
 
-**Problem**: "No packages exist with this id" when adding Honua packages
+Check that `NuGet.config` includes nuget.org, then clear the local cache:
 
-**Solutions**:
-1. Check package version compatibility:
-   ```bash
-   dotnet list package --vulnerable
-   dotnet list package --deprecated
-   ```
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+  </packageSources>
+</configuration>
+```
 
-2. Clear NuGet cache:
-   ```bash
-   dotnet nuget locals all --clear
-   ```
-
-3. Verify package source configuration in `NuGet.config`:
-   ```xml
-   <?xml version="1.0" encoding="utf-8"?>
-   <configuration>
-     <packageSources>
-       <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
-     </packageSources>
-   </configuration>
-   ```
-
-### Platform-Specific Build Errors
-
-**Android Build Failures**:
 ```bash
-# Clean and rebuild
-dotnet clean
-dotnet build -f net11.0-android
-
-# Check Android SDK path
-echo $ANDROID_SDK_ROOT
+dotnet nuget locals all --clear
+dotnet restore
 ```
 
-**iOS Build Failures**:
+### An Android or iOS build fails
+
 ```bash
-# Clean and rebuild
 dotnet clean
-dotnet build -f net11.0-ios
-
-# Verify Xcode installation
-xcode-select --print-path
+dotnet build -f net11.0-android   # check $ANDROID_SDK_ROOT if the SDK is not found
+dotnet build -f net11.0-ios       # check `xcode-select --print-path` if Xcode is not found
 ```
 
-## Runtime Issues
+## The app cannot reach the server
 
-### gRPC Connection Failures
+Send a small query and read the error:
 
-**Problem**: Cannot connect to Honua server
-
-**Diagnostic Steps**:
 ```csharp
-public async Task DiagnoseConnectionAsync()
+using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions.Features;
+
+try
 {
-    try
+    FeatureQueryResult result = await client.QueryAsync(new FeatureQueryRequest
     {
-        // Test basic connectivity
-        var client = new HttpClient();
-        var response = await client.GetAsync("https://your-server.com/health");
-
-        Debug.WriteLine($"HTTP Status: {response.StatusCode}");
-
-        // Test gRPC connection
-        var channel = GrpcChannel.ForAddress("https://your-server.com");
-        var grpcClient = new FeatureService.FeatureServiceClient(channel);
-
-        var request = new GetServiceInfoRequest { ServiceId = "test" };
-        var grpcResponse = await grpcClient.GetServiceInfoAsync(request);
-
-        Debug.WriteLine("gRPC connection successful");
-    }
-    catch (HttpRequestException ex)
-    {
-        Debug.WriteLine($"HTTP Error: {ex.Message}");
-    }
-    catch (RpcException ex)
-    {
-        Debug.WriteLine($"gRPC Error: {ex.Status.Detail}");
-    }
+        Source = new FeatureSource { ServiceId = "inspections", LayerId = 0 },
+        Limit = 1,
+    }, cancellationToken);
+    logger.LogInformation("Received {Count} features.", result.Features.Count);
+}
+catch (HonuaMobileApiException ex)
+{
+    logger.LogError(ex, "The server answered {StatusCode}.", ex.StatusCode);
+}
+catch (HttpRequestException ex)
+{
+    logger.LogError(ex, "The server could not be reached.");
 }
 ```
 
-**Common Solutions**:
-1. Verify server address and port
-2. Check SSL/TLS certificate issues
-3. Ensure API key is correctly configured
-4. Test network connectivity
+- **The error names `BaseUri`:** set `HonuaMobileClientOptions.BaseUri` to your server's address.
+- **401 or 403:** store a valid key or token with `IAuthTokenProvider.StoreTokenAsync(...)`. See
+  the [security guide](security.md).
+- **gRPC fails but HTTP works:** check that the proxy in front of the server passes HTTP/2. When
+  the server uses a separate gRPC port, set `GrpcEndpoint`.
+- **The request times out:** raise `HonuaMobileClientOptions.Timeout`, or ask for fewer rows.
 
-### Permission Issues
+### The certificate is rejected
 
-**Problem**: Camera or location permissions denied
+The device does not trust the server's certificate, or the certificate names another host. Fix the
+certificate on the server. For a local server, install its development certificate on the device or
+emulator. Do not turn validation off in the app.
 
-**Android Solution**:
-```csharp
-public async Task<bool> RequestCameraPermissionAsync()
-{
-    var status = await Permissions.CheckStatusAsync<Permissions.Camera>();
+If `CertificatePins` is set, check that it includes the key of the certificate now in use.
 
-    if (status == PermissionStatus.Denied)
-    {
-        status = await Permissions.RequestAsync<Permissions.Camera>();
-    }
+### Plain HTTP is rejected
 
-    if (status != PermissionStatus.Granted)
-    {
-        await Shell.Current.DisplayAlert("Permission Required",
-            "Camera permission is required for this feature", "OK");
-        return false;
-    }
+Credentials require HTTPS. For a local server, set `AllowInsecureTransportForDevelopment` in the
+debug build, and allow plain HTTP in the platform settings. From the Android emulator, the
+development machine is `10.0.2.2`.
 
-    return true;
-}
-```
+## "Unable to resolve service for type"
 
-**iOS Solution**:
-Check `Info.plist` usage descriptions and request permissions at runtime:
-```csharp
-public async Task<bool> CheckLocationPermissionAsync()
-{
-    var status = await Permissions.CheckStatusAsync<Permissions.LocationWhenInUse>();
-
-    if (status == PermissionStatus.Denied)
-    {
-        // Guide user to settings
-        await Shell.Current.DisplayAlert("Permission Required",
-            "Please enable location access in Settings", "OK");
-        AppInfo.ShowSettingsUI();
-        return false;
-    }
-
-    return status == PermissionStatus.Granted;
-}
-```
-
-### Memory Issues
-
-**Problem**: OutOfMemoryException when handling large datasets or images
-
-**Solutions**:
-
-1. **Implement proper disposal**:
-```csharp
-public async Task ProcessLargeImageAsync(FileResult imageFile)
-{
-    using var stream = await imageFile.OpenReadAsync();
-    using var image = Image.Load(stream);
-
-    // Process image
-    image.Mutate(x => x.Resize(1920, 1080));
-
-    using var outputStream = new MemoryStream();
-    image.SaveAsJpeg(outputStream, new JpegEncoder { Quality = 85 });
-
-    // Memory is automatically freed when using blocks exit
-}
-```
-
-2. **Implement pagination for large datasets**:
-```csharp
-public async Task<List<JsonElement>> LoadFeaturesPagedAsync(int page, int pageSize = 50)
-{
-    using var response = await _client.QueryFeaturesAsync(new QueryFeaturesRequest
-    {
-        ServiceId = "service-id",
-        LayerId = 0,
-        Where = "1=1",
-        ResultOffset = page * pageSize,
-        ResultRecordCount = pageSize,
-    });
-
-    return response.RootElement.GetProperty("features").EnumerateArray()
-        .Select(feature => feature.Clone())
-        .ToList();
-}
-```
-
-3. **Use background processing**:
-```csharp
-public async Task ProcessLargeDatasetAsync()
-{
-    await Task.Run(async () =>
-    {
-        // Process data in background thread
-        var features = await LoadAllFeaturesAsync();
-
-        // Update UI on main thread
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
-            UpdateUI(features);
-        });
-    });
-}
-```
-
-## Data and Synchronization Issues
-
-### Sync Failures
-
-**Problem**: Data not synchronizing between device and server
-
-**Diagnostic Code**:
-```csharp
-public async Task DiagnoseSyncIssuesAsync()
-{
-    var storageInfo = await _client.GetOfflineStorageInfoAsync();
-
-    Debug.WriteLine($"Pending uploads: {storageInfo.PendingUploads}");
-    Debug.WriteLine($"Last sync: {storageInfo.LastSyncTime}");
-    Debug.WriteLine($"Sync status: {storageInfo.SyncStatus}");
-
-    // Check specific feature sync status
-    var feature = await _client.GetFeatureOfflineAsync("feature-id");
-    Debug.WriteLine($"Feature sync status: {feature.SyncStatus}");
-    Debug.WriteLine($"Last modified: {feature.LastModified}");
-}
-```
-
-**Common Solutions**:
-1. Check network connectivity
-2. Verify API credentials
-3. Check for data conflicts
-4. Ensure sufficient storage space
-
-### Database Corruption
-
-**Problem**: SQLite database corruption errors
-
-**Solution**:
-```csharp
-public async Task HandleDatabaseCorruptionAsync()
-{
-    try
-    {
-        // Attempt to repair database
-        await _client.RepairOfflineDatabaseAsync();
-    }
-    catch (DatabaseCorruptedException)
-    {
-        // Backup user data if possible
-        var userData = await _client.ExportUserDataAsync();
-
-        // Clear corrupted database
-        await _client.ClearOfflineDataAsync();
-
-        // Reinitialize and restore user data
-        await _client.InitializeOfflineStorageAsync();
-        await _client.ImportUserDataAsync(userData);
-
-        // Re-download server data
-        await _client.SyncAsync();
-    }
-}
-```
-
-## UI and Performance Issues
-
-### Slow List Performance
-
-**Problem**: Large lists causing UI lag
-
-**Solution**: Implement virtualization and lazy loading:
+Register the SDK before the services that use it:
 
 ```csharp
-public class VirtualizedFeatureList : ObservableObject
-{
-    private const int PageSize = 50;
-    private readonly ObservableCollection<Feature> _features = new();
-
-    public ObservableCollection<Feature> Features => _features;
-
-    [RelayCommand]
-    public async Task LoadMoreFeaturesAsync()
-    {
-        if (IsLoading) return;
-
-        IsLoading = true;
-
-        try
-        {
-            var features = await LoadFeaturesPagedAsync(_features.Count / PageSize, PageSize);
-
-            foreach (var feature in features)
-            {
-                _features.Add(feature);
-            }
-        }
-        finally
-        {
-            IsLoading = false;
-        }
-    }
-}
-```
-
-### Map Rendering Issues
-
-**Problem**: Maps not displaying or poor performance
-
-**Solutions**:
-
-1. **Check map configuration**:
-```csharp
-// Ensure map is properly configured
-<maps:Map x:Name="FieldMap"
-          MapType="Street"
-          IsShowingUser="True"
-          HasZoomEnabled="True"
-          HasScrollEnabled="True" />
-```
-
-2. **Optimize pin display**:
-```csharp
-public void UpdateMapPins(IEnumerable<Feature> features)
-{
-    // Clear existing pins efficiently
-    FieldMap.Pins.Clear();
-
-    // Add new pins in batches
-    var pins = features.Take(100).Select(CreatePin);
-
-    foreach (var pin in pins)
-    {
-        FieldMap.Pins.Add(pin);
-    }
-}
-```
-
-3. **Use clustering for many points**:
-```csharp
-public void SetupMapClustering()
-{
-    // Configure clustering for performance
-    FieldMap.EnableClustering = true;
-    FieldMap.ClusterThreshold = 20;
-}
-```
-
-## Debugging Techniques
-
-### Enable Detailed Logging
-
-```csharp
-public static MauiApp CreateMauiApp()
-{
-    var builder = MauiApp.CreateBuilder();
-
-    builder.Logging.AddDebug();
-    builder.Logging.SetMinimumLevel(LogLevel.Trace);
-
-    builder.Services
-        .AddHonuaMobilePlatformAuth()
-        .AddHonuaMobileSdk(new HonuaMobileClientOptions
-        {
-            BaseUri = new Uri("https://honua.example.com"),
-        });
-
-    return builder.Build();
-}
-```
-
-### Network Traffic Monitoring
-
-```csharp
-public class NetworkMonitor
-{
-    public void LogNetworkActivity()
-    {
-        // Monitor network requests
-        var handler = new LoggingHandler();
-        var httpClient = new HttpClient(handler);
-
-        // Use with gRPC channel
-        var channel = GrpcChannel.ForAddress("https://api.example.com",
-            new GrpcChannelOptions { HttpHandler = handler });
-    }
-}
-
-public class LoggingHandler : DelegatingHandler
-{
-    protected override async Task<HttpResponseMessage> SendAsync(
-        HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        Debug.WriteLine($"Request: {request.Method} {request.RequestUri}");
-
-        var response = await base.SendAsync(request, cancellationToken);
-
-        Debug.WriteLine($"Response: {response.StatusCode}");
-
-        return response;
-    }
-}
-```
-
-### Feature State Debugging
-
-```csharp
-public void DebugFeatureState(Feature feature)
-{
-    Debug.WriteLine($"Feature ID: {feature.Id}");
-    Debug.WriteLine($"Geometry Type: {feature.Geometry?.GeometryType}");
-    Debug.WriteLine($"Attributes Count: {feature.Attributes?.Count}");
-    Debug.WriteLine($"Last Modified: {feature.LastModified}");
-    Debug.WriteLine($"Sync Status: {feature.SyncStatus}");
-
-    if (feature.Attributes != null)
-    {
-        foreach (var attr in feature.Attributes)
-        {
-            Debug.WriteLine($"  {attr.Key}: {attr.Value}");
-        }
-    }
-}
-```
-
-## Common Error Messages
-
-### "Unable to resolve service for type"
-
-**Cause**: Dependency injection not properly configured
-
-**Solution**:
-```csharp
-// Ensure all services are registered
 builder.Services
     .AddHonuaMobilePlatformAuth()
-    .AddHonuaMobileSdk(new HonuaMobileClientOptions { BaseUri = new Uri("https://honua.example.com") });
-
-// For custom services
-builder.Services.AddSingleton<IMyService, MyService>();
+    .AddHonuaMobileSdk(new HonuaMobileClientOptions
+    {
+        BaseUri = new Uri("https://honua.example.com"),
+    });
 ```
 
-### "The request was aborted: The request was canceled"
+Offline sync, map areas and background sync have their own registrations. See
+[offline sync](offline-sync.md).
 
-**Cause**: Request timeout or cancellation
+## Edits do not reach the server
 
-**Solution**:
+Run one sync and read the reasons it returns:
+
 ```csharp
-// Configure longer timeout
-var channel = GrpcChannel.ForAddress("https://api.example.com", new GrpcChannelOptions
-{
-    HttpHandler = new HttpClientHandler(),
-    MaxReceiveMessageSize = 4 * 1024 * 1024, // 4MB
-    MaxSendMessageSize = 4 * 1024 * 1024,
-});
+using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Offline.Sync;
 
-// Use cancellation tokens properly
-using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-var request = new QueryFeaturesRequest
+var runner = services.GetRequiredService<IOfflineSyncRunner>();
+var store = services.GetRequiredService<IGeoPackageSyncStore>();
+
+SyncRunResult result = await runner.SyncAsync(cancellationToken);
+foreach (SyncFailure failure in result.Failures)
 {
-    ServiceId = "service",
-    LayerId = 0,
-    Where = "1=1",
-    OutFields = new[] { "*" },
-};
-using var features = await _client.QueryFeaturesAsync(request, cts.Token);
+    logger.LogWarning("{OperationId}: {Reason}", failure.OperationId, failure.Reason);
+}
+
+int waiting = await store.CountPendingAsync(cancellationToken);
 ```
 
-### "SSL connection could not be established"
+Background sync does not run while `IConnectivityStateProvider` reports that the device is offline.
+Subscribe to `BackgroundSyncOrchestrator.SyncFailed` to see errors that stop a background run.
 
-**Cause**: SSL/TLS certificate issues
+## The offline store does not open
 
-**Solution**:
+- **`OfflineStoreKeyException`:** the key does not match the store, or it is missing from secure
+  storage. The store is unchanged and opens again with its original key. See
+  [encrypted offline storage](encrypted-offline-storage.md#errors).
+- **"Encrypted offline storage requires a SQLCipher-capable native provider":** reference
+  `SQLitePCLRaw.bundle_e_sqlcipher` and no other SQLite bundle. See
+  [select one SQLite provider](../getting-started/installation.md#select-one-sqlite-provider).
+- **SQLite reports a damaged file:** keep the file, because it can hold edits that were not uploaded.
+  Copy it off the device before you try to repair it.
+
+## The map stays empty
+
+Handle the `MapError` event of `HonuaMapView`. Check that the map style and tile addresses are
+reachable from the device and that the device's web view is up to date.
+
+## Camera or location access is denied
+
+Check the usage descriptions in `Info.plist` and the permissions in `AndroidManifest.xml`, then ask
+at the moment the feature is used:
+
 ```csharp
-// For development only - bypass SSL validation
-var handler = new HttpClientHandler();
-#if DEBUG
-handler.ServerCertificateCustomValidationCallback =
-    HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-#endif
-
-var channel = GrpcChannel.ForAddress("https://localhost:5001",
-    new GrpcChannelOptions { HttpHandler = handler });
-```
-
-## Getting Help
-
-### Information to Collect
-
-When reporting issues, include:
-
-1. **Environment Information**:
-```csharp
-public string GetEnvironmentInfo()
+PermissionStatus status = await Permissions.RequestAsync<Permissions.LocationWhenInUse>();
+if (status != PermissionStatus.Granted)
 {
-    return $"""
-        Platform: {DeviceInfo.Platform}
-        Version: {DeviceInfo.VersionString}
-        Model: {DeviceInfo.Model}
-        SDK Version: {typeof(HonuaMobileClient).Assembly.GetName().Version}
-        .NET Version: {Environment.Version}
-        """;
+    AppInfo.ShowSettingsUI();
 }
 ```
 
-2. **Error Details**:
-   - Full exception message and stack trace
-   - Steps to reproduce
-   - Expected vs. actual behavior
+## Turn on detailed logging
 
-3. **Log Files**:
-   - Enable detailed logging
-   - Include relevant log entries
+```csharp
+builder.Logging.AddDebug();
+builder.Logging.SetMinimumLevel(LogLevel.Trace);
+```
 
-### Support Channels
+Do not log request headers. They carry credentials.
 
-- **GitHub Issues**: For bugs and feature requests
-- **Documentation**: Latest documentation and examples
-- **Community Forums**: Community-driven support and discussions
+## Get help
 
-## Prevention Strategies
+Open a [GitHub issue](https://github.com/honua-io/honua-mobile/issues) with the SDK version, the
+device model and OS version, the steps to reproduce, and the full exception with its stack trace.
+Remove keys, tokens and customer data first.
 
-1. **Implement comprehensive error handling**
-2. **Use proper disposal patterns**
-3. **Test on multiple devices and platforms**
-4. **Monitor performance metrics**
-5. **Keep SDK and dependencies updated**
-6. **Follow platform-specific guidelines**
+## Related documentation
 
-## Related Documentation
-
-- [Mobile SDK Overview](../../README.md)
-- [Camera Integration](camera-integration.md)
-- [Offline Sync](offline-sync.md)
-- [Performance Guide](performance.md)
+- [Offline sync](offline-sync.md)
+- [Performance guide](performance.md)
+- [Security guide](security.md)

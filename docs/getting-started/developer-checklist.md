@@ -341,7 +341,6 @@ dotnet build
 
 ### For Teams:
 - [ ] Review [security best practices](../guides/security.md)
-- [ ] Plan migrations with the [migration guide](../guides/migration-guide.md)
 
 ---
 

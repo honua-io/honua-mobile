@@ -57,7 +57,7 @@ The SDK follows an offline-first approach:
 
 ### Storage Technologies
 
-- **Composable SQLCipher-capable SQLite stores**: `EncryptedDocumentOutboxStore` (application documents + CAS-leased immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON features, SQLite R-tree bbox indexing, and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued feature edits and upload acknowledgements), and `SqliteXyzTileStore` (raster basemap tiles), all sharing `OfflineSqliteConnectionFactory`
+- **Composable SQLite stores, [encrypted](encrypted-offline-storage.md) unless the app opts out**: `OfflineDocumentOutboxStore` (application documents + CAS-leased immutable outbox operations), `NativeReplicaFeatureStore` (cached JSON features, SQLite R-tree bbox indexing, and staged native-replica sync), `OfflineCatalogStore` (map area and 3D scene package catalogs + sync cursors), `OfflineSyncQueueStore` (queued feature edits and upload acknowledgements), and `SqliteXyzTileStore` (raster basemap tiles), all sharing `OfflineSqliteConnectionFactory`
 - **`GeoPackageSyncStore` facade**: composes those stores behind `IGeoPackageSyncStore` with OGC GeoPackage spatial feature tables (`gpkg_spatial_ref_sys`, `gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs) alongside R-tree bounding boxes and replica sync metadata
 - **File System**: Local storage for photos, attachments, and downloaded map/scene packages
 
@@ -150,7 +150,7 @@ builder.Services
 
 The adapter partitions cached features and queued edits by SDK package ID and source ID, so multiple offline packages can safely include the same source without overwriting feature rows or claiming each other's pending edits.
 
-`AddHonuaSdkGeoPackageOfflineSync(...)` is the canonical offline sync registration (with `AddHonuaNativeGeoPackageOfflineSync(...)` for the native gRPC replica preview). The legacy mobile-only `OfflineSyncEngine` and `AddHonuaGeoPackageOfflineSync(...)` registration were removed during pre-1.0 alpha consolidation so portable package manifests, feature query/edit clients, journal, checkpoint, sync state, and `Honua.Sdk.Offline.OfflineSyncEngine` stay aligned with `honua-sdk-dotnet`, while this repo owns encrypted SQLite storage, native file placement, connectivity, background scheduling, and permissions.
+`AddHonuaSdkGeoPackageOfflineSync(...)` is the canonical offline sync registration (with `AddHonuaNativeGeoPackageOfflineSync(...)` for the native gRPC replica preview). Portable package manifests, feature query/edit clients, journal, checkpoint, sync state, and `Honua.Sdk.Offline.OfflineSyncEngine` come from `honua-sdk-dotnet`, while this repository owns encrypted SQLite storage, native file placement, connectivity, background scheduling, and permissions.
 
 ## Store raster basemap tiles for offline rendering
 
@@ -163,7 +163,7 @@ bytes. The following example opens a plaintext cache for public tiles.
 ```csharp
 using Honua.Mobile.Offline.MapAreas;
 
-var store = await SqliteXyzTileStore.OpenAsync(
+var store = await SqliteXyzTileStore.OpenUnencryptedAsync(
     Path.Combine(FileSystem.Current.AppDataDirectory, "basemaps", "tiles.sqlite"),
     cancellationToken);
 await store.WriteAsync("streets-v1", zoom, x, y, downloadedTileBytes, cancellationToken);
@@ -212,8 +212,6 @@ SpatiaLite is not bundled for the baseline mobile cache path. Current feature-ca
 ## Lifecycle-Aware Prefetch
 
 `BackgroundPrefetchScheduler` runs optional cache-warming work with bounded concurrency. Call `CancelForLifecycleEventAsync(PrefetchLifecycleEvent.Suspend)` from app suspend handlers and `PrefetchLifecycleEvent.LowMemory` from platform memory-pressure hooks so downloads and cache fills observe cancellation before the OS reclaims resources.
-
-## Configuration
 
 ## Disconnected Field Workflow Acceptance Harness
 
@@ -346,48 +344,24 @@ schema in the selected Honua Server image.
 
 ## Conflict Resolution
 
-`OfflineSyncEngine` defaults to `ManualReview` so conflicting edits are not
-silently overwritten. Apps can set a global v1 strategy and override it per
-layer and operation type:
+`ConflictStrategy` on `Honua.Sdk.Offline.OfflineSyncEngineOptions` defaults to
+`ManualReview`, so conflicting edits are not silently overwritten. Set it when you
+register offline sync:
 
 ```csharp
-var sync = new OfflineSyncEngine(
-    store,
-    uploader,
-    new OfflineSyncEngineOptions
-    {
-        BatchSize = 100,
-        ConflictStrategy = SyncConflictStrategy.ManualReview,
-        ConflictPolicyRules =
-        [
-            new SyncConflictPolicyRule
-            {
-                LayerKey = "critical-assets",
-                OperationType = OfflineOperationType.Update,
-                Strategy = SyncConflictStrategy.ClientWins,
-            },
-            new SyncConflictPolicyRule
-            {
-                LayerKey = "reference-boundaries",
-                Strategy = SyncConflictStrategy.ServerWins,
-            },
-        ],
-    });
-```
+using Honua.Sdk.Offline;
+using Honua.Sdk.Offline.Abstractions;
 
-The mobile-owned v1 strategies are:
-
-```csharp
-public enum SyncConflictStrategy
+var syncOptions = new OfflineSyncEngineOptions
 {
-    ClientWins,   // retry with forceWrite=true
-    ServerWins,   // drop the local operation and accept the server version
-    ManualReview, // mark failed for user/operator resolution
-}
+    BatchSize = 100,
+    ConflictStrategy = OfflineConflictStrategy.ManualReview,
+};
 ```
 
-Rules with both `LayerKey` and `OperationType` are more specific than rules for
-only one dimension. If no rule matches, `ConflictStrategy` is used.
+- `ClientWins` sends the local edit again and overwrites the server version.
+- `ServerWins` drops the local edit and accepts the server version.
+- `ManualReview` keeps the edit for a person to resolve.
 
 ## Pending Queue And Connectivity
 
@@ -404,7 +378,7 @@ queue.
 
 ```csharp
 await using var orchestrator = new BackgroundSyncOrchestrator(
-    sync,
+    offlineSyncRunner,
     connectivityStateProvider,
     new BackgroundSyncOrchestratorOptions
     {
@@ -423,9 +397,6 @@ incremental deltas). Applications that directly call `Honua.Sdk.*` replica clien
 dedicated `HttpClient` can attach mobile authentication and transport security via
 `.AddHttpMessageHandler<HonuaAuthHttpMessageHandler>()` (or
 `HonuaMobileClient.CreateAuthenticatedHttpHandler(...)`).
-
-The legacy mobile-only `DeltaDownloadEngine`, `AddHonuaDeltaReplicaClient`, and
-`DeltaReplicaRegistrationHandler` wrappers were removed during pre-1.0 alpha consolidation.
 
 ## Sync Problems And Telemetry
 
@@ -459,8 +430,7 @@ listener.Start();
 
 GeoPackage storage runs through `GeoPackageSyncStore` and is configured via
 `GeoPackageSyncStoreOptions`. Cleanup of cached feature rows is driven by the
-per-layer TTL policy shown above plus GeoPackage compaction; there is no
-separate `Cleanup` / `ClearOfflineData` API on `HonuaMobileClient`.
+per-layer TTL policy shown above plus GeoPackage compaction.
 
 Sync progress is observed through `IOfflineSyncRunner` results and the
 telemetry counters listed in
@@ -468,49 +438,12 @@ telemetry counters listed in
 
 For end-to-end offline test patterns see
 [`tests/Honua.Mobile.Offline.Tests`](../../tests/Honua.Mobile.Offline.Tests),
-which exercises the real `OfflineSyncEngine`, queue claim/lease semantics, and
-conflict policy rules.
-
-## Performance Tips
-
-1. **Batch Operations**: Group multiple saves/updates together
-2. **Efficient Queries**: Use spatial and attribute indexing
-3. **Background Processing**: Perform sync in background threads
-4. **Smart Caching**: Cache frequently accessed data
-5. **Connection Awareness**: Respect user's data plan and battery
-
-## Troubleshooting
-
-### Common Issues
-
-**Sync failures**
-- Check network connectivity
-- Verify API credentials
-- Review conflict resolution settings
-
-**Storage issues**
-- Monitor available storage space
-- Implement proper cleanup routines
-- Check file permissions
-
-**Performance problems**
-- Optimize query filters
-- Reduce data transfer size
-- Use background processing
-
-## Best Practices
-
-1. **Design for offline-first** from the start
-2. **Provide clear sync status** to users
-3. **Handle conflicts gracefully** with user input when needed
-4. **Implement proper error handling** and retry logic
-5. **Test extensively** in offline scenarios
-6. **Monitor storage usage** and provide cleanup options
+which exercises the SDK sync engine and the queue claim and lease behaviour.
 
 ## Related Documentation
 
 - [Mobile SDK Overview](../../README.md)
-- [Camera Integration](camera-integration.md)
+- [Encrypted Offline Storage](encrypted-offline-storage.md)
 - [Offline 3D Scene Packages](offline-3d-scene-packages.md)
 - [Performance Guide](performance.md)
 - [Troubleshooting](troubleshooting.md)
@@ -533,12 +466,10 @@ reconcile server IDs. Custom stores that do not implement atomic writes throw
 
 ### Recover the server identity after an upload
 
-The mobile `OfflineSyncEngine` commits `OfflineUploadAcknowledgement` and removes
-its queued operation in one transaction. Operations synced through the
-`Honua.Sdk.Offline` journal adapter (`GeoPackageSdkOfflineStoreAdapter`) are
-removed without an acknowledgement, so `GetUploadAcknowledgementAsync` returns
-`null` for them. Read `GetUploadAcknowledgementAsync(operationId)`
-after a restart to recover server IDs before updating an app record's sync state.
+The `Honua.Sdk.Offline` journal adapter (`GeoPackageSdkOfflineStoreAdapter`) commits
+`OfflineUploadAcknowledgement` and removes its queued operation in one transaction.
+Read `GetUploadAcknowledgementAsync(operationId)` after a restart to recover server IDs
+before updating an app record's sync state.
 A failed acknowledgement write keeps the queued operation available for retry.
 Acknowledgements survive repeated sync and initialization; operation IDs cannot
 be reused after acknowledgement. Use a new operation ID for each later edit.
@@ -551,36 +482,10 @@ still own their record mapping, attachment completion and history. Retained resu
 currently have no automatic expiry. Blank server IDs are ignored. If an operation
 is no longer queued and has no acknowledgement, `MarkUploadedAsync` throws rather
 than silently dropping its server IDs; if an acknowledgement already exists, the
-call keeps the stored IDs. In `OfflineSyncEngine` that exception ends the sync run:
-uploads already acknowledged in the run stay recorded, and the remaining claimed
-operations return to pending for the next run. `GetUploadAcknowledgementAsync` returns `null` on a
+call keeps the stored IDs. `GetUploadAcknowledgementAsync` returns `null` on a
 database created before acknowledgements were added, until `InitializeAsync` runs.
 
 Custom stores and decorators that do not override `MarkUploadedAsync` keep
 working: the default implementation calls `MarkSucceededAsync` and does not
 retain server IDs. Forward `MarkUploadedAsync` and `GetUploadAcknowledgementAsync`
 to retain them.
-
-### Geo gRPC replay for queued adds
-
-For the mobile GeoPackage queue and mobile uploader, deployments with durable
-Geo gRPC edit receipts can set
-`GeoPackageSyncStoreOptions.QueueFeatureServerAddsForGeoGrpc` and
-`HonuaMobileClientOptions.SupportsDurableGrpcEditReceipts` to `true`.
-This requires a Honua Server deployment that honors Geo gRPC edit idempotency
-keys, persists receipts for at least 24 hours, and keeps replay on the same
-endpoint, database, tenant, and authenticated actor. Use an RPC timeout of five
-minutes or less and keep client and server clocks synchronized.
-
-Eligible new ordinary FeatureServer adds then persist a `geogrpc` protocol marker when
-enqueued. Supply scalar JSON attributes and geometry in the layer coordinate
-system with the `spatialReference` member omitted. Adds carrying an explicit
-geometry spatial reference continue over HTTP. Previously queued
-FeatureServer edits use their original HTTP transport. Updates, deletes, and
-the SDK-owned offline journal keep their existing transport behavior.
-
-The queue records its first possible dispatch time before network I/O. An add
-captured while offline can wait for connectivity before this window starts.
-If confirmation is lost, retries use the original key over Geo gRPC for up to
-23 hours from that timestamp. After the window or when confirmation cannot be
-recovered, check the server for the edit before manually requeuing.

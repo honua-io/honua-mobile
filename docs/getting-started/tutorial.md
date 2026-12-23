@@ -285,7 +285,6 @@ validation. Completing this tutorial does not establish production readiness.
 ## Next Steps (Choose Your Adventure)
 
 ### 🎯 **Perfect for Beginners**: Explore Components
-- [📷 Camera Integration Guide](../guides/camera-integration.md)
 - [🔄 Offline Sync Guide](../guides/offline-sync.md)
 
 ### 🚀 **Ready for More**: Advanced Features
@@ -294,7 +293,6 @@ validation. Completing this tutorial does not establish production readiness.
 
 ### 🏗️ **Going Production**: Enterprise Features
 - [⚡ Performance Optimization](../guides/performance.md)
-- [🔀 Migration Guide](../guides/migration-guide.md)
 
 ### 👨‍💻 **Developer Deep Dive**: Technical Details
 - [📚 Core API Reference](../api/core.md)

@@ -17,7 +17,7 @@ This repository owns mobile SDK packages, MAUI integration, offline field workfl
 - Map WebView host: `src/Honua.Mobile.MapHost/`
 - Apps and examples: `apps/`, `examples/`, `templates/`
 - Tests: `tests/`, `src/Honua.Mobile.MapHost/tests/`
-- 3D/offline/capture docs: `docs/guides/offline-3d-scene-packages.md`, `docs/guides/protected-3d-scene-auth.md`, `docs/guides/field-ai-assisted-capture.md`
+- 3D and offline docs: `docs/guides/offline-3d-scene-packages.md`, `docs/guides/protected-3d-scene-auth.md`
 - No-cloud field parity docs: `docs/guides/no-cloud-field-parity-information-model.md`
 
 ## 3D Status
