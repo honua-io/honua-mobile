@@ -267,27 +267,33 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
 
     /// <summary>
     /// Runs the background sync that starts when the network returns. A gRPC channel that failed to connect waits
-    /// before it tries again, so the network returns once more after a run that could not reach the server.
+    /// before it tries again, so the network returns once more after a run that could not reach the server. By then the
+    /// edit that the run had to put back is due.
     /// </summary>
     private static async Task ReturnToTheNetworkAsync(OfflineEditDevice device)
     {
         using var timeout = new CancellationTokenSource(BackgroundSyncTimeout);
-        SyncCompletedEventArgs run;
-        do
+        await RunSyncOnReturnAsync(device, timeout.Token);
+        while (await device.Store.CountPendingAsync() > 0)
         {
-            var completed = new TaskCompletionSource<SyncCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void Complete(object? sender, SyncCompletedEventArgs args) => completed.TrySetResult(args);
             device.Connectivity.IsOnline = false;
-            device.BackgroundSync.SyncCompleted += Complete;
-            device.Connectivity.IsOnline = true;
-            run = await completed.Task.WaitAsync(timeout.Token);
-            device.BackgroundSync.SyncCompleted -= Complete;
-            Assert.Null(run.Error);
+            device.Clock.Advance(TimeSpan.FromHours(1));
             await Task.Delay(TimeSpan.FromMilliseconds(200), timeout.Token);
+            await RunSyncOnReturnAsync(device, timeout.Token);
         }
-        while (run.Result!.PausedBy is { Category: MobileSyncProblemCategory.Unreachable });
 
         await device.BackgroundSync.StopAsync();
+    }
+
+    private static async Task RunSyncOnReturnAsync(OfflineEditDevice device, CancellationToken ct)
+    {
+        var completed = new TaskCompletionSource<SyncCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Complete(object? sender, SyncCompletedEventArgs args) => completed.TrySetResult(args);
+        device.BackgroundSync.SyncCompleted += Complete;
+        device.Connectivity.IsOnline = true;
+        var run = await completed.Task.WaitAsync(ct);
+        device.BackgroundSync.SyncCompleted -= Complete;
+        Assert.Null(run.Error);
     }
 
     private async Task<IReadOnlyDictionary<long, ReplicaRow>> AssertDeviceMatchesServerAsync(OfflineEditDevice device)
