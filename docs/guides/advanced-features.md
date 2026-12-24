@@ -17,7 +17,7 @@ This guide covers advanced composition patterns using shipped types in `Honua.Mo
 
 Feature layers need two registrations. `AddHonuaMobileSdk` adds the clients that read, edit and attach to features. `UseHonuaMaps` adds the map view, which owns its controller. A page that wants its own controller takes a `Func<HonuaMapController>`, calls it and disposes the result:
 
-```csharp
+```csharp wrapper=startup
 using Honua.Mobile.Maui;
 using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Sdk;
@@ -25,7 +25,7 @@ using Honua.Mobile.Sdk;
 builder.UseHonuaMaps();
 builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
 {
-    BaseUri = new Uri("https://your-honua-server.example"),
+    BaseUri = new Uri("https://honua.example.com"),
 });
 ```
 
@@ -33,7 +33,7 @@ Without a feature query client, adding a feature layer throws an `InvalidOperati
 
 Configure source-backed vector, raster, or feature layers and annotations on `HonuaMapController` using `HonuaNativeMapScene` and `HonuaNativeMapLayer`:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Maui.Annotations;
 using Honua.Mobile.Maui.Display;
 using Honua.Mobile.Maui.Maps;
@@ -89,7 +89,7 @@ When bound to `HonuaMapView` (`MapView.Controller = controller`), `HonuaMapContr
 
 A layer loads every page of features in the view, up to 10,000 features. Set `HonuaMapsOptions.MaxFeaturesPerLayer` in `UseHonuaMaps` to change the limit. `LayerLoaded` on the view gives the loaded count, and `IsPartial` is `true` when the server has more features in the view. A layer is also partial when its server ignores the paging offset, or returns pages so small that loading stops after about 100 of them:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Maui.Controls;
 
 public static void ShowPartialLayers(HonuaMapView mapView, Action<string> showMessage)
@@ -106,7 +106,7 @@ public static void ShowPartialLayers(HonuaMapView mapView, Action<string> showMe
 
 A layer that cannot be loaded raises `MapError` on the view once for each failed query, with the code `QueryFailed`. The other layers still draw. Handle the event to tell the user that the map is incomplete:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Maui.Controls;
 using Honua.Mobile.Maui.Maps;
 
@@ -126,12 +126,12 @@ public static void ShowLayerErrors(HonuaMapView mapView, Action<string> showMess
 
 Download immutable 3D scene packages into local storage with `ScenePackageDownloader` and track them in `IGeoPackageSyncStore`:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.ScenePackages;
 using Honua.Sdk.Abstractions.Scenes;
 
-public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
+public static async Task<ScenePackageDownloadResult> StageOfflineSceneAsync(
     HttpClient authenticatedHttpClient,
     IGeoPackageSyncStore syncStore,
     HonuaScenePackageManifest manifest,
@@ -140,7 +140,7 @@ public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
     CancellationToken ct = default)
 {
     var downloader = new ScenePackageDownloader(authenticatedHttpClient, syncStore);
-    var result = await downloader.DownloadAsync(
+    return await downloader.DownloadAsync(
         new ScenePackageDownloadRequest
         {
             Manifest = manifest,
@@ -148,8 +148,6 @@ public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
             OutputDirectory = cacheRoot,
         },
         ct);
-
-    return result.Record;
 }
 ```
 
@@ -157,7 +155,7 @@ public static async Task<ScenePackageRecord> StageOfflineSceneAsync(
 
 Ingest external Bluetooth/USB/serial instruments or NFC asset tags through `Honua.Mobile.Sdk.Sensors` and aggregate rolling measurement windows before attaching readings to a feature edit:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Sdk.Sensors;
 using Honua.Mobile.Sdk.Sensors.Nfc;
 
@@ -181,7 +179,7 @@ public static IReadOnlyList<NfcRecord> ParseAssetTag(ReadOnlySpan<byte> rawNdefM
 
 Bridge `Honua.Sdk.Geometry.HonuaGeofenceDefinition` geometries to OS-level geofence monitoring using `HonuaSdkGeofenceWorkflowController`. The OS wakes the app near a site; the controller then checks the position against the real shape until the device leaves:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Maui.Location;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Geometry;
@@ -240,7 +238,7 @@ Dispose `HonuaSdkGeofenceWorkflowController` with `await workflowController.Disp
 
 `GeoPackageSyncStore` composes `NativeReplicaFeatureStore`, `OfflineSyncQueueStore`, `OfflineCatalogStore`, and `OfflineDocumentOutboxStore` over a shared `OfflineSqliteConnectionFactory`. The store is [encrypted](encrypted-offline-storage.md) unless `AllowUnencryptedStore` is set. Cached layers are persisted as standard OGC GeoPackage feature tables (`gpkg_contents` `data_type = 'features'`, `gpkg_geometry_columns`, and GeoPackage Standard Binary WKB geometry blobs). Desktop GIS tools can read an unencrypted store directly:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Geometry;
 
@@ -320,7 +318,7 @@ Configure `Honua.Sdk.Offline.OfflineSyncEngineOptions` with `OfflineConflictStra
 
 Capture redacted, deduplicated crash and non-fatal exception reports offline with `LocalMobileExceptionReporter` and `FileMobileExceptionReportQueue`:
 
-```csharp
+```csharp wrapper=members
 using Honua.Mobile.Maui.Diagnostics;
 
 public static async Task RecordHandledSyncFailureAsync(

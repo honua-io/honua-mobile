@@ -1,75 +1,34 @@
-# Developer Onboarding Checklist
+# Developer checklist
 
-Welcome to Honua Mobile SDK development! This checklist ensures you have everything needed for a smooth development experience.
+Work through this list on a new computer. Each step names how to check it.
 
-## 🎯 Quick Setup (15 minutes)
+## Tools
 
-### ✅ Step 1: Development Environment
+- [ ] **.NET 11 SDK**, the version in [`global.json`](../../global.json). Check: `dotnet --version`
+- [ ] **MAUI workload** for your platform, for example
+      `dotnet workload install maui-android --version 11.0.100.1`. Check: `dotnet workload list`
+- [ ] **Android**: an emulator or device with API level 24 or later. Check: `adb devices`
+- [ ] **iOS**: macOS, Xcode 27.2 or later and a simulator. A device also needs an Apple
+      developer account.
+- [ ] **Windows**: Windows 10 version 1809 or later, with developer mode on
 
-**Install Required Tools:**
-- [ ] **Visual Studio 2022** 17.8+ with .NET MAUI workload
-  - [Download Visual Studio](https://visualstudio.microsoft.com/downloads/)
-  - ✅ .NET Multi-platform App UI development workload
-  - ✅ Azure development workload (for cloud features)
-- [ ] **.NET 11.0 SDK** or later
-  - [Download .NET](https://dotnet.microsoft.com/download/dotnet/10.0)
-  - Verify: `dotnet --version` should show 10.0 or higher
-- [ ] **Git** for version control
-  - [Download Git](https://git-scm.com/)
+## First app
 
-**Platform-Specific Requirements:**
-- [ ] **iOS Development** (macOS only):
-  - [ ] Xcode 27.2+ from Mac App Store
-  - [ ] iOS Simulator or physical iOS device
-  - [ ] Apple Developer Account (for device testing)
-- [ ] **Android Development**:
-  - [ ] Android SDK with API Level 24+ (installed with Visual Studio)
-  - [ ] Android Emulator or physical device
-  - [ ] Enable Developer Options and USB Debugging on physical device
-- [ ] **Windows Development**:
-  - [ ] Windows 11 SDK (latest)
-  - [ ] Enable Developer Mode in Windows Settings
+- [ ] Install the template from the root of a `honua-mobile` checkout:
 
-### ✅ Step 2: Install Honua Templates
+      dotnet new install ./templates/honua-fieldcollector
 
-```bash
-# Set the path to your local honua-mobile checkout
-dotnet new install /path/to/honua-mobile/templates/honua-fieldcollector
+- [ ] Create an app and name your server. To start a server on your computer first, see the
+      [template guide](../../templates/honua-fieldcollector/README.md).
 
-# Verify installation
-dotnet new list | grep honua
-```
+      dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
 
-**Expected Output:**
-```
-honua-fieldcollector    Field Data Collection App    C#    MAUI/Mobile/Geospatial
-```
+- [ ] Build it: `dotnet build`
+- [ ] Run it on a device: `dotnet build -t:Run -f net11.0-android`
 
-### ✅ Step 3: Create Your First App
+`--serverEndpoint` writes the address into `MauiProgram.cs`. Change it there at any time:
 
-```bash
-# Create test application
-dotnet new honua-fieldcollector -n HonuaTestApp --serverEndpoint https://honua.example.com
-cd HonuaTestApp
-
-# Build to verify setup
-dotnet build
-```
-
-**Expected Output:**
-```
-Build succeeded.
-    0 Warning(s)
-    0 Error(s)
-```
-
-### ✅ Step 4: Name Your Server
-
-`--serverEndpoint` wrote your server's address into `MauiProgram.cs`. To start a local
-server first, see [Quick Start](../../templates/honua-fieldcollector/README.md#-quick-start)
-in the template README. Change the address there at any time:
-
-```csharp
+```csharp wrapper=startup
 builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
 {
     BaseUri = new Uri("https://honua.example.com"),
@@ -77,300 +36,45 @@ builder.Services.AddHonuaMobileSdk(new HonuaMobileClientOptions
 });
 ```
 
-### ✅ Step 5: Test Your Setup
+The app works when:
 
-```bash
-# Run on your preferred platform
-dotnet build -t:Run -f net11.0-android     # Android
-dotnet build -t:Run -f net11.0-ios         # iOS (macOS only)
-dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
-```
+- [ ] the map appears and shows your position
+- [ ] an inspection that you save appears in the recent activity
+- [ ] **Sync Now** sends it, and a query on the server returns it
+- [ ] an inspection that you save in airplane mode is sent after you reconnect
 
-**Success Indicators:**
-- [ ] App launches without errors
-- [ ] GPS indicator shows location accuracy
-- [ ] Form loads with demo fields
-- [ ] Camera button responds
-- [ ] Sync status shows connected
+## Your app
 
----
-
-## 🚀 Advanced Setup (30 minutes)
-
-### ✅ Step 6: Set Up Your Own Server
-
-- [ ] Clone Honua Server repository
-- [ ] Follow [server setup guide](https://github.com/honua-io/honua-server)
-- [ ] Configure PostgreSQL database
-- [ ] Generate API key
-- [ ] Update mobile app configuration
-
-### ✅ Step 7: Custom Form Schema
-
-Create a form schema on your server:
-
-```json
-{
-  "id": "my_custom_form",
-  "title": "Custom Data Collection",
-  "description": "Tailored for my specific use case",
-  "fields": [
-    {
-      "id": "site_name",
-      "type": "text",
-      "label": "Site Name",
-      "required": true,
-      "placeholder": "Enter site name"
-    },
-    {
-      "id": "location",
-      "type": "location",
-      "label": "GPS Location",
-      "required": true,
-      "requiredAccuracy": 5.0
-    },
-    {
-      "id": "photos",
-      "type": "photo",
-      "label": "Site Photos",
-      "required": false,
-      "maxPhotos": 5
-    }
-  ]
-}
-```
-
-Update your app to use the custom form:
+- [ ] Do the [tutorial](tutorial.md), which explains each part of an offline app
+- [ ] Change the service and layers in `MauiProgram.cs` to yours
+- [ ] Set the name and identifier of the app in the project file:
 
 ```xml
-<honua:HonuaFeatureForm FormId="my_custom_form" ... />
-```
-
-### ✅ Step 8: Configure App Branding
-
-**Update App Identity:**
-```xml
-<!-- In .csproj file -->
 <ApplicationTitle>My Field App</ApplicationTitle>
 <ApplicationId>com.mycompany.fieldapp</ApplicationId>
 ```
 
-**Customize Colors:**
-```xml
-<!-- In App.xaml -->
-<Color x:Key="Primary">#1976D2</Color>  <!-- Your brand color -->
+- [ ] Set your colors in `App.xaml`:
+
+```xaml wrapper=resources
+<Color x:Key="Primary">#1976D2</Color>
 <Color x:Key="Secondary">#FFC107</Color>
 ```
 
-**Replace App Icon:**
-- Replace files in `Resources/AppIcon/`
-- Use 1024x1024 PNG format for source
+- [ ] Replace the icon in `Resources/AppIcon`
 
-### ✅ Step 9: Set Up CI/CD (Optional)
+## Before you give the app to others
 
-**GitHub Actions Workflow:**
-```yaml
-# .github/workflows/build.yml
-name: Build and Test
+- [ ] Users [sign in](../guides/security.md). No API key is in the code.
+- [ ] The app uses HTTPS and does not allow plain HTTP
+- [ ] Location and camera have a usage text on each platform, and the app works when the
+      user refuses them
+- [ ] Data survives a restart in airplane mode and [syncs](../guides/offline-sync.md) later
+- [ ] The app shows changes that the server refused, and conflicts
+- [ ] You have a way to receive [error reports](../guides/mobile-exception-reporting.md)
 
-on: [push, pull_request]
+## Help
 
-jobs:
-  build:
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@v4
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v3
-      with:
-        dotnet-version: '8.0.x'
-
-    - name: Restore dependencies
-      run: dotnet restore
-
-    - name: Build
-      run: dotnet build --configuration Release
-
-    - name: Test
-      run: dotnet test
-```
-
----
-
-## 💡 Development Best Practices
-
-### ✅ Code Organization
-
-**Recommended Project Structure:**
-```
-MyFieldApp/
-├── Views/                 # XAML pages
-├── ViewModels/            # MVVM view models
-├── Services/              # Business logic
-├── Models/                # Data models
-├── Converters/            # Value converters
-├── Resources/             # Images, fonts, styles
-└── Platforms/             # Platform-specific code
-```
-
-### ✅ Performance Guidelines
-
-**Memory Management:**
-- [ ] Use `IAsyncEnumerable` for large datasets
-- [ ] Dispose of resources properly
-- [ ] Avoid memory leaks in event handlers
-- [ ] Use weak references for event subscriptions
-
-**Network Optimization:**
-- [ ] Implement proper retry logic
-- [ ] Use compression for large payloads
-- [ ] Cache frequently accessed data
-- [ ] Handle offline scenarios gracefully
-
-### ✅ Security Best Practices
-
-**API Key Security:**
-- [ ] Never hardcode API keys in source code
-- [ ] Use secure storage for credentials
-- [ ] Implement key rotation
-- [ ] Use HTTPS for all communications
-
-**Data Protection:**
-- [ ] Encrypt sensitive data at rest
-- [ ] Implement proper authentication
-- [ ] Validate all user inputs
-- [ ] Use privacy controls for photos
-
-### ✅ Testing Strategy
-
-**Unit Tests:**
-```csharp
-[Test]
-public async Task QueryFeatures_WithValidQuery_ReturnsFeatures()
-{
-    // Arrange
-    var runner = new Mock<IOfflineSyncRunner>();
-    runner
-        .Setup(service => service.SyncAsync(It.IsAny<CancellationToken>()))
-        .ReturnsAsync(new SyncRunResult { Loaded = 0 });
-
-    // Act
-    var result = await runner.Object.SyncAsync();
-
-    // Assert
-    Assert.AreEqual(0, result.Loaded);
-}
-```
-
-**Integration Tests:**
-- [ ] Test end-to-end scenarios
-- [ ] Verify offline/online sync
-- [ ] Test platform-specific features
-- [ ] Validate form submission workflows
-
----
-
-## 🔧 Troubleshooting Guide
-
-### Common Issues & Solutions
-
-**Build Errors:**
-
-❌ **"Could not load type 'Plugin.BLE.Abstractions.DeviceState'"**
-```bash
-# Solution: Clean and restore packages
-dotnet clean
-dotnet restore
-dotnet build
-```
-
-❌ **"Android SDK not found"**
-- Open Visual Studio Installer
-- Modify installation → Individual Components
-- Select Android SDK Setup (API level 34)
-
-❌ **"iOS build failed: No code signing identity"**
-- Open Xcode
-- Preferences → Accounts → Add Apple ID
-- Select team in project settings
-
-**Runtime Issues:**
-
-❌ **"GPS not working"**
-- Verify location permissions in device settings
-- Check that location services are enabled
-- Ensure GPS accuracy requirements are realistic
-
-❌ **"Photos not saving"**
-- Verify camera permissions
-- Check storage space
-- Ensure write permissions for app directory
-
-❌ **"Sync failing"**
-- Verify internet connectivity
-- Check API key validity
-- Confirm server endpoint accessibility
-
-### Getting Help
-
-**Documentation:**
-- [ ] [API Reference](../api/core.md)
-- [ ] [Troubleshooting Guide](../guides/troubleshooting.md)
-
-**Community Support:**
-- [ ] [GitHub Discussions](https://github.com/honua-io/honua-server/discussions)
-- [ ] [GitHub Issues](https://github.com/honua-io/honua-mobile/issues)
-
-**Professional Support:**
-- [ ] [Support options](https://honua.io/support.html)
-
----
-
-## 🎯 Next Steps
-
-### For Beginners:
-- [ ] Complete the [5-minute tutorial](tutorial.md)
-- [ ] Explore [example applications](../../examples/)
-- [ ] Join [GitHub Discussions](https://github.com/honua-io/honua-server/discussions)
-
-### For Advanced Developers:
-- [ ] Review [advanced features](../guides/advanced-features.md)
-- [ ] Explore [offline sync strategies](../guides/offline-sync.md)
-- [ ] Optimize with the [performance guide](../guides/performance.md)
-
-### For Teams:
-- [ ] Review [security best practices](../guides/security.md)
-
----
-
-## ✅ Checklist Summary
-
-**Essential Setup (Required):**
-- [ ] ✅ Development environment installed
-- [ ] ✅ Honua templates installed
-- [ ] ✅ First app created and running
-- [ ] ✅ Demo server connection working
-- [ ] ✅ Basic functionality verified
-
-**Advanced Setup (Recommended):**
-- [ ] ✅ Custom server configured
-- [ ] ✅ Custom form schema created
-- [ ] ✅ App branding applied
-- [ ] ✅ Advanced features enabled
-- [ ] ✅ Testing strategy implemented
-
-**Production Readiness (For Deployment):**
-- [ ] ✅ Security best practices implemented
-- [ ] ✅ Performance optimization applied
-- [ ] ✅ CI/CD pipeline configured
-- [ ] ✅ Monitoring and analytics set up
-- [ ] ✅ User acceptance testing completed
-
----
-
-**🎉 Welcome to the Honua developer community!**
-
-Use the validation checklist above to record the results for your target platforms before distributing your app.
-
-**[📚 Explore Documentation](../guides/README.md) • [💻 Browse Examples](../../examples/) • [💬 Discussions](https://github.com/honua-io/honua-server/discussions)**
+- [Troubleshooting](../guides/troubleshooting.md)
+- [Advanced features](../guides/advanced-features.md) and [performance](../guides/performance.md)
+- [Issues](https://github.com/honua-io/honua-mobile/issues)

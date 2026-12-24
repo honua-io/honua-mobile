@@ -1,344 +1,447 @@
-# 5-Minute Tutorial: Build Your First Field Data Collection App
+# Tutorial: a field app that works offline
 
-In just 5 minutes, you'll build an open-source field data collection app that
-demonstrates the core field workflow: a form, a map and offline capture.
+Build a small app from an empty project. It reads inspection sites from a Honua server,
+shows them on a map, keeps them on the device, changes one of them without a network and
+sends the change when the network is back.
 
-## What You'll Build
+You need:
 
-A professional mobile app with:
-- ✅ Dynamic forms from server schemas
-- ✅ GPS location tracking with accuracy
-- ✅ Photo capture with metadata
-- ✅ Offline data storage and sync
-- ✅ Cross-platform (iOS, Android, Windows)
+- the .NET 11 SDK and the MAUI workload (see [installation](installation.md))
+- Node.js 24, to build the map
+- Docker with Compose v2, and Python 3, to run a server on your computer
+- an Android emulator or device. The app code is the same on iOS and Windows.
 
-**End Result**: A field data collection app prototype you can extend and
-validate for your own workflow.
+Work in one empty folder. At the end it holds `honua-server`, `honua-mobile`, `packages`
+and `FieldTutorial`.
 
-## Step 1: Create Project (30 seconds)
+## 1. Start a server
 
 ```bash
-# Set the path to your local honua-mobile checkout
-dotnet new install /path/to/honua-mobile/templates/honua-fieldcollector
-
-# Create your field collection app
-dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
-cd MyFieldApp
+git clone https://github.com/honua-io/honua-server.git
+git clone https://github.com/honua-io/honua-mobile.git
+cd honua-server
+export HONUA_DEV_GRANT_EDITION=Pro
+python3 scripts/docker/quickstart.py
 ```
 
-**What happened**: You now have a complete .NET MAUI project with all Honua SDK components pre-configured!
+The first start builds the server, so allow a few minutes. Saving edits needs the Pro
+edition; `HONUA_DEV_GRANT_EDITION` turns it on for a server that you use for development.
 
-## Step 2: Configure Connection (60 seconds)
+Load the sample data, which has three sites and two work zones, and restart the server so
+that it reads them:
 
-Open `MauiProgram.cs` and configure your server connection:
+```bash
+docker compose exec -T postgres psql -U honua_user -d honua_dev < ../honua-mobile/tests/seed/mobile-offline-demo-v1.sql
+docker compose restart honua
+cd ..
+```
+
+The server now answers at `http://localhost:8080` for HTTP and `http://localhost:8081` for
+gRPC.
+
+## 2. Create the project
+
+This page describes the packages in the same checkout, which can be newer than the ones on
+nuget.org. Build them into a folder:
+
+```bash
+cd honua-mobile
+npm ci --prefix src/Honua.Mobile.MapHost
+npm run build --prefix src/Honua.Mobile.MapHost
+bash scripts/pack-local.sh ../packages 0.1.0-local --android
+cd ..
+```
+
+Create an app that uses them:
+
+```bash
+dotnet new maui -n FieldTutorial
+cd FieldTutorial
+dotnet new nugetconfig
+dotnet nuget add source ../packages --name honua-local --configfile nuget.config
+dotnet add package Microsoft.Maui.Controls --version 11.0.10
+dotnet add package Honua.Mobile.Maui.Maps --version 0.1.0-local
+dotnet add package SQLitePCLRaw.bundle_e_sqlcipher --version 2.1.11
+```
+
+A new project uses the MAUI version of the installed workload, which can be older than the
+one that the map needs, so the first package command sets it. `Honua.Mobile.Maui.Maps` brings the map, the client and the offline store.
+`SQLitePCLRaw.bundle_e_sqlcipher` is the database that the encrypted store needs.
+
+You built the packages for Android, so build the app for Android too. In
+`FieldTutorial.csproj`, replace the three `TargetFrameworks` lines with one:
+
+```xml
+<TargetFrameworks>net11.0-android</TargetFrameworks>
+```
+
+Android refuses plain HTTP. Allow it while you use a server on your own computer: add
+`android:usesCleartextTraffic="true"` to the `application` element in
+`Platforms/Android/AndroidManifest.xml`. Remove it again before you use a real server over
+HTTPS.
+
+## 3. Name the server and the data
+
+Replace `MauiProgram.cs`:
 
 ```csharp
 using Honua.Mobile.Maui;
+using Honua.Mobile.Maui.Maps;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.Offline.Abstractions;
+
+namespace FieldTutorial;
 
 public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder();
-        var offlineDb = Path.Combine(FileSystem.Current.AppDataDirectory, "honua-fieldcollector.gpkg");
-
         builder
             .UseMauiApp<App>()
-            .ConfigureFonts(fonts => fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular"));
+            .UseHonuaMaps();
 
         builder.Services
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = new Uri("https://honua.example.com"),
+                BaseUri = new Uri("http://localhost:8080"),
+                GrpcEndpoint = new Uri("http://localhost:8081"),
                 ApiKey = "your-api-key-here",
+                AllowInsecureTransportForDevelopment = true,
             })
-            .AddHonuaSdkGeoPackageOfflineSync(
-                new GeoPackageSyncStoreOptions { DatabasePath = offlineDb },
-                new OfflinePackageManifest
+            .AddHonuaNativeGeoPackageOfflineSync(
+                new GeoPackageSyncStoreOptions
                 {
-                    PackageId = "mobile-offline-field-ops-v1",
-                    DisplayName = "Mobile Offline Field Operations",
-                    Sources =
-                    [
-                        new OfflineSourceDescriptor
-                        {
-                            SourceId = "mobile_offline_demo/FeatureServer/68910",
-                            Source = new SourceDescriptor
-                            {
-                                Id = "mobile-offline-field-sites",
-                                Protocol = FeatureProtocolIds.Grpc,
-                                Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
-                            },
-                            Where = "1=1",
-                            OutFields = ["objectid", "globalid", "site_name", "status", "priority", "assigned_to", "inspection_date", "sync_version", "offline_action", "notes"],
-                            ReturnGeometry = true,
-                            PageSize = 100,
-                        },
-                    ],
-                });
+                    DatabasePath = Path.Combine(FileSystem.Current.AppDataDirectory, "sites.gpkg"),
+                },
+                Sites.OfflinePackage,
+                accountScope: "tutorial")
+            .AddHonuaBackgroundSync(new() { RunImmediately = false })
+            .AddTransient<MapPage>()
+            .AddTransient<OfflinePage>();
 
         return builder.Build();
     }
 }
 ```
 
-**💡 No server yet?** Start one in a container on your own machine: see
-[Quick Start](../../templates/honua-fieldcollector/README.md#-quick-start) in the
-template README. The manifest above expects a service named `mobile_offline_demo` with
-the editable layer `68910`; change both to match a service on your server.
+- `AddHonuaMobileSdk` adds the client. The SDK has no built-in server: it talks only to the
+  address that you give it.
+- `ApiKey` is needed to save edits. For this server, use the value of `HONUA_ADMIN_PASSWORD`
+  in `honua-server/.env`. Never build a key into an app that you give to others: let users
+  sign in, as the [security guide](../guides/security.md) shows.
+- `AddHonuaNativeGeoPackageOfflineSync` adds the store on the device and the sync.
+  `accountScope` keeps the data of one account apart from the next one.
+- `AddHonuaBackgroundSync` syncs while the app runs and when the network comes back.
 
-## Step 3: Build the Data Collection UI (90 seconds)
+Add `Sites.cs`, which says where the sites are on the server and on the device:
 
-Replace `MainPage.xaml` content:
+```csharp
+using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Offline.Abstractions;
 
-```xml
+namespace FieldTutorial;
+
+public static class Sites
+{
+    public const string PackageId = "field-tutorial";
+    public const string SourceId = "sites";
+    public const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
+
+    public static FeatureSource Source { get; } = new() { ServiceId = "mobile_offline_demo", LayerId = 68910 };
+
+    public static OfflinePackageManifest OfflinePackage { get; } = new()
+    {
+        PackageId = PackageId,
+        Sources =
+        [
+            new OfflineSourceDescriptor
+            {
+                SourceId = SourceId,
+                Source = new SourceDescriptor
+                {
+                    Id = SourceId,
+                    Protocol = FeatureProtocolIds.Grpc,
+                    Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
+                },
+            },
+        ],
+    };
+}
+```
+
+## 4. Query the sites and show them on a map
+
+Delete `MainPage.xaml` and `MainPage.xaml.cs`, and add `MapPage.xaml`:
+
+```xaml
 <?xml version="1.0" encoding="utf-8" ?>
-<ContentPage x:Class="MyFieldApp.MainPage"
+<ContentPage x:Class="FieldTutorial.MapPage"
              xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:honua="http://schemas.honua.com/mobile/2024"
-             Title="Field Data Collection">
-
-    <Grid RowDefinitions="Auto,*,Auto">
-
-        <!-- 📍 GPS Status Header -->
-        <honua:HonuaLocationIndicator Grid.Row="0"
-                                     ShowAccuracy="true"
-                                     RequiredAccuracy="5.0"
-                                     BackgroundColor="#E3F2FD"
-                                     Padding="15" />
-
-        <!-- 📝 Dynamic Data Collection Form -->
-        <ScrollView Grid.Row="1">
-            <honua:HonuaFeatureForm x:Name="DataForm"
-                                   FormId="field-site-inspection"
-                                   AllowDrafts="true"
-                                   ShowProgress="true"
-                                   FormSubmitted="OnDataCollected"
-                                   ValidationChanged="OnValidationChanged"
-                                   Padding="20" />
-        </ScrollView>
-
-        <!-- 🔄 Sync Status Footer -->
-        <honua:HonuaSyncStatus Grid.Row="2"
-                              ShowDetails="true"
-                              EnableManualSync="true"
-                              BackgroundColor="#F5F5F5"
-                              Padding="15" />
-
+             xmlns:honua="clr-namespace:Honua.Mobile.Maui.Controls;assembly=Honua.Mobile.Maui.Maps"
+             Title="Map">
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="12" Padding="16">
+        <Button Text="Load sites" Clicked="OnLoadClicked" />
+        <Label x:Name="StatusLabel" Grid.Row="1" Text="Not loaded" />
+        <honua:HonuaMapView x:Name="Map" Grid.Row="2" LayerLoaded="OnLayerLoaded" MapError="OnMapError" />
     </Grid>
-
 </ContentPage>
 ```
 
-## Step 4: Handle Data Collection (60 seconds)
-
-Update `MainPage.xaml.cs` with event handlers:
+Add `MapPage.xaml.cs`:
 
 ```csharp
-namespace MyFieldApp;
+using Honua.Mobile.Maui.Display;
+using Honua.Mobile.Maui.Maps;
+using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.Abstractions.Features;
 
-public partial class MainPage : ContentPage
+namespace FieldTutorial;
+
+public partial class MapPage : ContentPage
 {
-    private int _recordsCollected = 0;
+    private readonly HonuaMobileClient _client;
+    private readonly HonuaMapController _controller;
 
-    public MainPage()
+    public MapPage(HonuaMobileClient client, Func<HonuaMapController> createController)
     {
         InitializeComponent();
+        _client = client;
+        _controller = createController();
+        Map.Controller = _controller;
     }
 
-    private async void OnDataCollected(object sender, EventArgs e)
+    private async void OnLoadClicked(object? sender, EventArgs e) => await LoadAsync();
+
+    public async Task LoadAsync()
     {
-        _recordsCollected++;
-
-        // 🎉 Data automatically includes GPS, photos, sensor readings!
-        var formData = ReadFormData(e);
-
-        // Show success message
-        await DisplayAlert("Success! 🎉",
-            $"Record {_recordsCollected} saved successfully!\n\n" +
-            $"📍 Location: {formData.GetValueOrDefault("location", "Not captured")}\n" +
-            $"📷 Photos: {GetPhotoCount(formData)} attached\n" +
-            $"📊 Total fields: {formData.Count}",
-            "Continue Collecting");
-
-        // 🔄 Form automatically syncs to server and clears for next record
-    }
-
-    private void OnValidationChanged(object sender, EventArgs e)
-    {
-        // Real-time validation feedback
-        if (!ReadProperty<bool>(e, "IsValid"))
+        try
         {
-            // Form automatically shows validation errors
+            var result = await _client.QueryAsync(new FeatureQueryRequest
+            {
+                Source = Sites.Source,
+                Filter = "status = 'open'",
+                Fields = ["site_name", "status"],
+            });
+            var names = result.Features.Select(site => site.Attributes["site_name"].GetString());
+            StatusLabel.Text = $"Open sites: {string.Join(", ", names)}";
+
+            await _controller.SetCameraAsync(new HonuaCameraUpdate
+            {
+                Center = new(21.35, -157.97),
+                Zoom = 9,
+            });
+            await _controller.SetSceneAsync(new HonuaNativeMapScene
+            {
+                Layers =
+                [
+                    new HonuaNativeMapLayer { Id = "sites", Source = Sites.OfflinePackage.Sources[0].Source },
+                ],
+            });
+        }
+        catch (HonuaTransportException)
+        {
+            StatusLabel.Text = "The server cannot be reached. Is it running?";
+        }
+        catch (HonuaException ex)
+        {
+            StatusLabel.Text = $"The server refused the request: {ex.Message}";
         }
     }
 
-    private int GetPhotoCount(Dictionary<string, object> formData)
+    private void OnLayerLoaded(object? sender, HonuaMapLayerLoad layer)
+        => Title = $"Map ({layer.LoadedCount} sites)";
+
+    private void OnMapError(object? sender, HonuaMapErrorEventArgs error)
+        => StatusLabel.Text = error.Message;
+}
+```
+
+`QueryAsync` returns the sites as data. The map asks for its own features: it loads the ones
+in view and loads again when the user moves the map.
+
+## 5. Take the sites offline, change one and sync
+
+Add `OfflinePage.xaml`:
+
+```xaml
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage x:Class="FieldTutorial.OfflinePage"
+             xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             Title="Offline">
+    <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="12" Padding="16">
+        <Button Text="Sync" Clicked="OnSyncClicked" />
+        <Button Grid.Row="1" Text="Close the first open site" Clicked="OnCloseSiteClicked" />
+        <Label x:Name="StatusLabel" Grid.Row="2" Text="Press Sync to download the sites" />
+        <CollectionView x:Name="SiteList" Grid.Row="3" />
+    </Grid>
+</ContentPage>
+```
+
+Add `OfflinePage.xaml.cs`:
+
+```csharp
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Honua.Mobile.Offline.GeoPackage;
+using Honua.Mobile.Offline.Sync;
+using Honua.Sdk.Abstractions.Features;
+using Honua.Sdk.Offline.Abstractions;
+
+namespace FieldTutorial;
+
+public partial class OfflinePage : ContentPage
+{
+    private readonly IGeoPackageSyncStore _store;
+    private readonly IOfflineChangeJournal _journal;
+    private readonly BackgroundSyncOrchestrator _sync;
+
+    public OfflinePage(IGeoPackageSyncStore store, IOfflineChangeJournal journal, BackgroundSyncOrchestrator sync)
     {
-        return formData.Values
-            .OfType<List<object>>()
-            .SelectMany(x => x)
-            .Count(x => x.ToString().Contains("photo"));
+        InitializeComponent();
+        _store = store;
+        _journal = journal;
+        _sync = sync;
     }
 
-    private static Dictionary<string, object> ReadFormData(EventArgs args)
+    protected override async void OnAppearing()
     {
-        return ReadProperty<Dictionary<string, object>>(args, "FormData") ?? [];
+        base.OnAppearing();
+        await ShowSitesAsync();
     }
 
-    private static T? ReadProperty<T>(object source, string propertyName)
+    private async void OnSyncClicked(object? sender, EventArgs e) => await SyncAsync();
+
+    private async void OnCloseSiteClicked(object? sender, EventArgs e) => await CloseFirstOpenSiteAsync();
+
+    public async Task SyncAsync()
     {
-        var value = source.GetType().GetProperty(propertyName)?.GetValue(source);
-        return value is T typed ? typed : default;
+        try
+        {
+            var run = await _sync.RunOnceIfOnlineAsync();
+            StatusLabel.Text = run switch
+            {
+                null => "No network. Your changes are kept and sent later.",
+                { PausedBy: { } problem } => $"Your changes are kept. {problem.Message}",
+                { Failed: > 0 } => $"Sync did not finish. {run.Failures[0].Reason}",
+                _ => $"In sync. Changes sent: {run.Succeeded}",
+            };
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = $"Sync failed. Your changes are kept. {ex.Message}";
+        }
+
+        await ShowSitesAsync();
+    }
+
+    public async Task CloseFirstOpenSiteAsync()
+    {
+        foreach (var json in await _store.GetFeaturesAsync(Sites.LayerKey))
+        {
+            var site = JsonNode.Parse(json)!;
+            var attributes = site["attributes"]!;
+            if (attributes["status"]!.GetValue<string>() != "open")
+            {
+                continue;
+            }
+
+            await _journal.EnqueueAsync(new OfflineChangeJournalEntry
+            {
+                OperationId = Guid.NewGuid().ToString("N"),
+                PackageId = Sites.PackageId,
+                SourceId = Sites.SourceId,
+                Source = Sites.Source,
+                OperationKind = OfflineEditOperationKind.Update,
+                Feature = new FeatureEditFeature
+                {
+                    ObjectId = site["objectId"]!.GetValue<long>(),
+                    Attributes = new Dictionary<string, JsonElement>
+                    {
+                        ["status"] = JsonSerializer.SerializeToElement("closed"),
+                    },
+                },
+            });
+            attributes["status"] = "closed";
+            await _store.UpsertFeatureAsync(Sites.LayerKey, site.ToJsonString());
+
+            StatusLabel.Text = $"Changes that wait for the next sync: {await _store.CountPendingAsync()}";
+            await ShowSitesAsync();
+            break;
+        }
+    }
+
+    private async Task ShowSitesAsync()
+    {
+        await _store.InitializeAsync();
+        var sites = new List<string>();
+        foreach (var json in await _store.GetFeaturesAsync(Sites.LayerKey))
+        {
+            using var site = JsonDocument.Parse(json);
+            var attributes = site.RootElement.GetProperty("attributes");
+            sites.Add($"{attributes.GetProperty("site_name")}: {attributes.GetProperty("status")}");
+        }
+
+        SiteList.ItemsSource = sites;
     }
 }
 ```
 
-## Step 5: Run Your App! (60 seconds)
+Replace `AppShell.xaml` so that the app shows both pages:
 
-```bash
-# Build and run
-dotnet build
-
-# Run on your preferred platform
-dotnet build -t:Run -f net11.0-android     # Android
-dotnet build -t:Run -f net11.0-ios         # iOS (Mac only)
-dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
+```xaml
+<?xml version="1.0" encoding="utf-8" ?>
+<Shell x:Class="FieldTutorial.AppShell"
+       xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+       xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+       xmlns:local="clr-namespace:FieldTutorial"
+       Title="Field tutorial">
+    <TabBar>
+        <ShellContent Title="Map" ContentTemplate="{DataTemplate local:MapPage}" />
+        <ShellContent Title="Offline" ContentTemplate="{DataTemplate local:OfflinePage}" />
+    </TabBar>
+</Shell>
 ```
 
-**🎉 Congratulations!** You now have a professional field data collection app!
+Closing a site does two things. `EnqueueAsync` puts the change in a queue that survives a
+restart of the app, and `UpsertFeatureAsync` changes the copy on the device so that the user
+sees the result at once. `RunOnceIfOnlineAsync` sends the queue and downloads what changed on
+the server.
 
-## What You Just Built
+## 6. Run it
 
-### 🏆 Professional Features (Out of the Box)
-
-**Dynamic Form Generation**:
-- Form fields automatically generated from server schema
-- 15+ field types: text, numbers, photos, GPS, dropdowns, signatures
-- Real-time validation with user-friendly error messages
-- Progress tracking and completion percentage
-
-**GPS Integration**:
-- Real-time location accuracy display with color coding
-- Automatic GPS metadata for all records
-- Configurable accuracy requirements
-- Works offline and syncs location when connected
-
-**Photo Management**:
-- Professional camera interface with GPS tagging
-- Automatic photo compression and optimization
-- AI-powered face blurring for privacy (if enabled)
-- Thumbnail previews and batch management
-
-**Offline-First Architecture**:
-- All data stored locally in GeoPackage format (OGC standard)
-- Intelligent sync when network available
-- Conflict resolution with user-friendly UI
-- Works completely offline for days/weeks
-
-**Cross-Platform Native Performance**:
-- iOS: MapKit, ARKit, CoreLocation integration
-- Android: Google Maps, ARCore, Location Services
-- Windows: MapControl, Camera, Geolocation APIs
-- Consistent UX across all platforms
-
-## Testing Your App
-
-### Demo Data Collection
-
-1. **Launch the app** - GPS accuracy indicator appears
-2. **Fill out the form** - Watch progress bar update in real-time
-3. **Take photos** - GPS metadata automatically added
-4. **Submit data** - Instant sync to server
-5. **Go offline** - Continue collecting, auto-sync when online
-
-### Verify Sync
+Start an emulator or connect a device. Send its ports 8080 and 8081 to your computer, then
+start the app:
 
 ```bash
-# Install the supported Honua command-line client once.
-npm install --global @honua/sdk-js
-
-# Point it at your deployment and use the same API key as the app.
-export HONUA_BASE_URL=https://honua.example.com
-export HONUA_API_KEY=your-api-key
-
-# Verify that synchronized records are queryable.
-honua query mobile_offline_demo/68910 --where "1=1" --limit 25 --format geojson
+adb reverse tcp:8080 tcp:8080
+adb reverse tcp:8081 tcp:8081
+dotnet build -t:Run -f net11.0-android
 ```
 
-You can also inspect the synchronized layer in the server dashboard at
-<https://honua.example.com/dashboard>.
+1. On **Map**, press **Load sites**. The status shows
+   `Open sites: Pump Station Alpha, Generator Pad Charlie`, and the title counts the three
+   sites on the map. The map has no background, because the app names no map style.
+2. On **Offline**, press **Sync**. The list shows three sites.
+3. Turn on airplane mode and press **Close the first open site**. Pump Station Alpha is now
+   `closed` on the device, and one change waits. **Sync** says that there is no network.
+4. Turn airplane mode off, wait a few seconds and press **Sync**. The status shows `In sync`.
+   It counts no change if the app has already sent it by itself when the network came back.
+5. On **Map**, press **Load sites** again. Only Generator Pad Charlie is still open: the
+   change is on the server.
 
-## Capability and Validation Status
+Stop the server with `docker compose stop honua` in `honua-server` and press **Load sites**
+to see how the app reports a server that it cannot reach.
 
-Use the [feature map](../features/README.md),
-[validation strategy](../guides/validation-strategy.md), and
-[mobile SDK backlog roadmap](../guides/mobile-sdk-backlog-roadmap.md) to check
-which capabilities are implemented and which still need platform or app journey
-validation. Completing this tutorial does not establish production readiness.
+## Next steps
 
-## Next Steps (Choose Your Adventure)
-
-### 🎯 **Perfect for Beginners**: Explore Components
-- [🔄 Offline Sync Guide](../guides/offline-sync.md)
-
-### 🚀 **Ready for More**: Advanced Features
-- [🚀 Advanced Features](../guides/advanced-features.md)
-- [🔐 Security & Authentication](../guides/security.md)
-
-### 🏗️ **Going Production**: Enterprise Features
-- [⚡ Performance Optimization](../guides/performance.md)
-
-### 👨‍💻 **Developer Deep Dive**: Technical Details
-- [📚 Core API Reference](../api/core.md)
-- [🔧 Troubleshooting](../guides/troubleshooting.md)
-
-## Troubleshooting
-
-### App Won't Start
-```bash
-# Clean and rebuild
-dotnet clean
-dotnet restore
-dotnet build
-```
-
-### GPS Not Working
-- **Android**: Check location permissions in Settings
-- **iOS**: Allow location access when prompted
-- **All**: Ensure device has GPS enabled
-
-### Photos Not Saving
-- **Android**: Grant camera and storage permissions
-- **iOS**: Allow camera access when prompted
-- **Check**: Device has sufficient storage space
-
-### Sync Issues
-- **Check**: Internet connectivity
-- **Verify**: API key is correct
-- **Test**: Server endpoint is accessible
-
-## Community & Support
-
-### Get Help
-- 💬 **[GitHub Discussions](https://github.com/honua-io/honua-server/discussions)** - Questions and help
-- 📖 **[Documentation](../guides/README.md)** - Comprehensive guides
-- 🐛 **[GitHub Issues](https://github.com/honua-io/honua-mobile/issues)** - Bug reports
-- 🛟 **[Support options](https://honua.io/support.html)** - Commercial and direct help
-
----
-
-## Next Steps Before Distribution
-
-Review the [security guide](../guides/security.md), configure the server and form
-schema for your use case, and run the applicable platform and offline-sync
-journeys described in the [validation strategy](../guides/validation-strategy.md).
-Record the results before distributing a build.
-
-**[🚀 Release Promotion](../guides/mobile-release-promotion.md) • [🎨 SDK Quick Start](../../README.md#quick-start) • [👥 Discussions](https://github.com/honua-io/honua-server/discussions)**
-
+- [Offline sync](../guides/offline-sync.md): conflicts, refused changes and background work
+- [Security](../guides/security.md): sign users in instead of using a key
+- [Maps and location](../guides/native-display-and-location.md): layers, styles and position
+- [Field collector template](../../templates/honua-fieldcollector/README.md): a larger app to
+  start from

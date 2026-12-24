@@ -112,8 +112,7 @@ Criteria: native 3D Tiles rendering *today*, terrain, AR overlay compositing
 ### Notes per candidate
 
 **(b) Platform-native RealityKit (iOS) + Filament (Android) — recommended.**
-This matches how Esri's native ARKit/ARCore AR overlays and tabletop AR are
-built (native engine inside the platform AR session), and it matches the
+This runs a native engine inside the platform AR session, and it matches the
 team's already-accepted native-AR-first anchoring decision. RealityKit is the
 modern Apple AR rendering stack (`ARView` does camera + lighting + occlusion
 compositing for us; SceneKit is the older fallback). Filament is Google's
@@ -176,57 +175,17 @@ little decision value. This matches the precedent set by the
 [Mapsui spike](mapsui-native-display-adapter.md), which deferred its
 prototype to an implementation slice.
 
-Instead, the illustrative seam below shows the intended integration shape so the
-first implementation ticket starts from a concrete contract rather than a blank
-page. **This is illustrative pseudo-scaffold, not compiled code, and is not
-checked into `src/`.** It deliberately reuses the existing `SceneAnchoring`
-types.
+Instead, this is the intended shape of the seam. None of these types exists. They would
+live in a shared `SceneRendering` namespace, with a RealityKit handler on iOS and a
+Filament handler on Android, registered by dependency injection.
 
-```csharp
-// ILLUSTRATIVE ONLY — not a compiled file. Shows the intended seam.
-// Would live in Honua.Mobile.Maui.SceneRendering (shared), with platform
-// handlers in the app/host (RealityKit on iOS, Filament on Android),
-// registered via DI exactly like IHonuaNativeArSceneAnchorAdapter.
-
-namespace Honua.Mobile.Maui.SceneRendering;
-
-using Honua.Mobile.Maui.SceneAnchoring;
-
-/// Lightweight, renderer-neutral overlay payload (sourced from SDK contracts,
-/// e.g. honua-server#841 extruded features / overlay payload). The render
-/// surface never resolves scene metadata or geometry itself.
-public sealed record HonuaSceneOverlay
-{
-    public required string SceneId { get; init; }
-    public IReadOnlyList<HonuaOverlayPoint> Points { get; init; } = [];
-    public IReadOnlyList<HonuaOverlayPolyline> Polylines { get; init; } = [];
-    public IReadOnlyList<HonuaOverlayExtrusion> Extrusions { get; init; } = [];
-    public IReadOnlyList<HonuaOverlayLabel> Labels { get; init; } = [];
-}
-
-/// Platform-native render surface. RealityKit (iOS) / Filament (Android).
-/// Consumes the calibration transform produced by the anchoring controller.
-public interface IHonuaNativeSceneRenderSurface
-{
-    HonuaNativeArRuntime Runtime { get; }
-
-    /// AR mode: draw the overlay registered to the live camera using the
-    /// scene->AR-world transform from control-point calibration.
-    ValueTask RenderArOverlayAsync(
-        HonuaSceneOverlay overlay,
-        HonuaSceneToArTransform transform,
-        HonuaNativeArReadiness readiness,
-        CancellationToken ct = default);
-
-    /// Offline / non-AR mode: draw the same overlay in a plain native 3D view
-    /// from validated package assets, no camera feed required.
-    ValueTask RenderOfflinePreviewAsync(
-        HonuaSceneOverlay overlay,
-        CancellationToken ct = default);
-
-    ValueTask ClearAsync(CancellationToken ct = default);
-}
-```
+- An immutable overlay record carries the scene ID and the points, polylines, extrusions
+  and labels to draw. The render surface never resolves scene metadata or geometry itself.
+- An AR call draws the overlay on the live camera with the transform from scene to AR world
+  that control-point calibration gives.
+- An offline call draws the same overlay in a native 3D view without a camera, from
+  validated package assets.
+- A clear call removes the overlay.
 
 The first implementation ticket should turn this sketch into a real shared
 abstraction + one platform (Android/Filament) handler that loads a small overlay
