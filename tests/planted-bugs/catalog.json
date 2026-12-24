@@ -231,7 +231,7 @@
     "id": "too-many-pages-look-complete",
     "file": "src/Honua.Mobile.Sdk/HonuaMobileClient.RestReads.cs",
     "text": "throw new HonuaIncompletePagesException(ex.Message, ex);",
-    "replacement": "return (false, null);",
+    "replacement": "return (false, new RestRead { HasSentRequest = true });",
     "tests": [
       "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.LayerWithMorePagesThanAClientReads_IsPartial",
       "Honua.Mobile.ServerIntegration.Tests.LiveLayerReadTests.ReadingMorePagesThanTheClientFollows_EndsWithAnError"
