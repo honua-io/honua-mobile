@@ -29,8 +29,7 @@ app-specific tests have been removed. Location evidence is retained in the
 shared MAUI SDK. Diagnostics integration tests now call the shared SDK directly;
 the live integration suite still verifies upload and queued-report delivery.
 The reference `Honua.Mobile.App` and field collector template remain SDK examples.
-Distribution workflows target that reference app only. Historical UI sketches
-under `docs/design-handoff` describe the retired app.
+Distribution workflows target that reference app only.
 
 ## M1 adoption and founder acceptance
 

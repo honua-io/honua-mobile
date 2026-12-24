@@ -25,7 +25,7 @@ SCOPES = {
     ),
     "packaging": (
         rf"{BUILD_SETTINGS}|build/|(src|apps)/.*\.(csproj|props|targets)$|src/Honua\.Mobile\.MapHost/package(-lock)?\.json"
-        r"|scripts/check-maps-package\.py|\.github/workflows/(ci|publish-dotnet-mobile)\.yml"
+        r"|scripts/check(-maps-package|_package_docs)\.py|\.github/workflows/(ci|publish-dotnet-mobile)\.yml"
     ),
 }
 

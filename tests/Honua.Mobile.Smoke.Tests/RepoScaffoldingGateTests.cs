@@ -36,7 +36,7 @@ public sealed partial class RepoScaffoldingGateTests
     public void SampleAndMockFiles_UseOnlyReservedExampleDomainsInEmailAddresses()
     {
         var root = RepositoryRoot.Path;
-        string[] sampleFolders = ["docs/design-handoff", "examples", "templates", "tests/fixtures", "tests/seed", "tests/Honua.Mobile.Sdk.Tests/Fixtures", "contracts/fixtures"];
+        string[] sampleFolders = ["examples", "templates", "tests/fixtures", "tests/seed", "tests/Honua.Mobile.Sdk.Tests/Fixtures", "contracts/fixtures"];
         string[] textExtensions = [".cs", ".html", ".json", ".md", ".sql", ".svg", ".txt", ".xaml", ".xml"];
         const string emailOutsideReservedDomains =
             @"[\w.%+-]+@(?!(?:[\w-]+\.)*(?:example\.(?:com|net|org)|example|invalid|localhost|test)\b(?![.-]\w))[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
@@ -49,7 +49,7 @@ public sealed partial class RepoScaffoldingGateTests
             .Where(file => Regex.IsMatch(File.ReadAllText(file), emailOutsideReservedDomains, RegexOptions.IgnoreCase))
             .Select(file => Path.GetRelativePath(root, file));
 
-        Assert.Contains(files, file => file.EndsWith("mock.html", StringComparison.Ordinal));
+        Assert.Contains(files, file => file.EndsWith("mobile-offline-demo-v1.sql", StringComparison.Ordinal));
         Assert.Empty(violations);
     }
 

@@ -10,49 +10,55 @@ using Honua.Mobile.Offline.Sync;
 namespace Honua.Mobile.Maui.Maps.Tests;
 
 /// <summary>
-/// Reads every guide and reports names that no built or referenced assembly declares.
+/// Reads the README files and every page in docs, except design studies of types that do not exist yet, and reports names that no built or referenced assembly declares.
 /// </summary>
 public sealed partial class GuideDocsAccuracyTests
 {
     private static readonly ApiNames Api = ApiNames.FromReferencedAssemblies();
+    private static readonly HashSet<string> BuildProperties = ReadBuildProperties();
 
     public static TheoryData<string> Guides
     {
         get
         {
             var data = new TheoryData<string>();
-            foreach (var path in Directory.EnumerateFiles(GuidesDirectory, "*.md").Order(StringComparer.Ordinal))
+            var root = RepositoryRoot.Path;
+            var pages = Directory.EnumerateFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories)
+                .Where(path => !Path.GetRelativePath(root, path).StartsWith(Path.Combine("docs", "spikes"), StringComparison.Ordinal))
+                .Append(Path.Combine(root, "README.md"))
+                .Append(Path.Combine(root, "templates", "honua-fieldcollector", "README.md"));
+            foreach (var page in pages.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).Order(StringComparer.Ordinal))
             {
-                data.Add(Path.GetFileName(path));
+                data.Add(page);
             }
 
             return data;
         }
     }
 
-    private static string GuidesDirectory
-        => Path.Combine(RepositoryRoot.Path, "docs", "guides");
+    private static string ReadPage(string page)
+        => File.ReadAllText(Path.Combine(RepositoryRoot.Path, page));
 
     [Theory]
     [MemberData(nameof(Guides))]
     public void Guide_UsesOnlyNamesThatExist(string guide)
     {
-        var missing = FindMissingNames(File.ReadAllText(Path.Combine(GuidesDirectory, guide)));
+        var missing = FindMissingNames(ReadPage(guide));
 
-        Assert.True(missing.Count == 0, $"docs/guides/{guide} uses names that do not exist: {string.Join(", ", missing)}");
+        Assert.True(missing.Count == 0, $"{guide} uses names that do not exist: {string.Join(", ", missing)}");
     }
 
     [Theory]
     [MemberData(nameof(Guides))]
     public void Guide_QualifiedHonuaNamesExist(string guide)
     {
-        var markdown = File.ReadAllText(Path.Combine(GuidesDirectory, guide));
+        var markdown = ReadPage(guide);
         var missing = Names(QualifiedHonuaName(), markdown)
             .Where(name => !Api.Namespaces.Contains(name) && !Api.Types.Contains(name.Split('.')[^1]) && !IsTelemetrySource(name) && !IsInRepository(name))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        Assert.True(missing.Length == 0, $"docs/guides/{guide} names {string.Join(", ", missing)}, which do not exist.");
+        Assert.True(missing.Length == 0, $"{guide} names {string.Join(", ", missing)}, which do not exist.");
     }
 
     [Theory]
@@ -74,7 +80,7 @@ public sealed partial class GuideDocsAccuracyTests
     public void AdvancedFeaturesGuide_DoesNotNameTypesThatNeverShipped(string typeName)
         => Assert.DoesNotContain(
             typeName,
-            File.ReadAllText(Path.Combine(GuidesDirectory, "advanced-features.md")),
+            ReadPage("docs/guides/advanced-features.md"),
             StringComparison.Ordinal);
 
     [Theory]
@@ -86,6 +92,11 @@ public sealed partial class GuideDocsAccuracyTests
     [InlineData("```csharp\nusing Honua.Imaginary;\n```", "Honua.Imaginary")]
     [InlineData("```xml\n<honua:HonuaImaginaryView />\n```", "HonuaImaginaryView")]
     [InlineData("Subscribe to `BackgroundSyncOrchestrator.ImaginaryEvent`.", "BackgroundSyncOrchestrator.ImaginaryEvent")]
+    [InlineData("`HonuaMobileClient.SyncCompleted` belongs to another type.", "HonuaMobileClient.SyncCompleted")]
+    [InlineData("Place a `HonuaImaginaryForm` on the page.", "HonuaImaginaryForm")]
+    [InlineData("Call `HonuaImaginaryForm.Submit`.", "HonuaImaginaryForm")]
+    [InlineData("Place an `ImaginaryFormView` on the page.", "ImaginaryFormView")]
+    [InlineData("Read `HonuaMobileClient.Imaginary.Deep`.", "HonuaMobileClient.Imaginary")]
     public void MissingName_IsReported(string markdown, string expected)
         => Assert.Contains(expected, FindMissingNames(markdown));
 
@@ -105,9 +116,21 @@ public sealed partial class GuideDocsAccuracyTests
             ```
             """));
 
+    [Theory]
+    [InlineData("`BackgroundSyncOrchestrator.SyncCompleted`")]
+    [InlineData("`HonuaMapView.IsVisible` is a member of a base type.")]
+    [InlineData("`Permissions.LocationWhenInUse` is a nested type.")]
+    public void ExistingMember_IsAccepted(string markdown)
+        => Assert.Empty(FindMissingNames(markdown));
+
     private static IReadOnlyCollection<string> FindMissingNames(string markdown)
     {
         var missing = new SortedSet<string>(StringComparer.Ordinal);
+        var allCode = string.Concat(CodeBlock().Matches(markdown).Select(block => block.Groups["code"].Value));
+        var declaredTypes = new[] { TypeDeclaration(), UsingAlias(), NamedElement() }
+            .SelectMany(pattern => Names(pattern, allCode))
+            .Append("App")
+            .ToHashSet(StringComparer.Ordinal);
         foreach (Match block in CodeBlock().Matches(markdown))
         {
             var code = block.Groups["code"].Value;
@@ -118,7 +141,6 @@ public sealed partial class GuideDocsAccuracyTests
             }
 
             code = CommentOrString().Replace(code, "\"\"");
-            var declaredTypes = Names(TypeDeclaration(), code).Concat(Names(UsingAlias(), code)).ToHashSet(StringComparer.Ordinal);
             var declaredMethods = Names(MethodDeclaration(), code).ToHashSet(StringComparer.Ordinal);
 
             missing.UnionWith(Names(HonuaNamespace(), code).Where(name => !Api.Namespaces.Contains(name)));
@@ -133,8 +155,9 @@ public sealed partial class GuideDocsAccuracyTests
         }
 
         missing.UnionWith(InlineMember().Matches(markdown)
-            .Where(match => Api.Types.Contains(match.Groups["type"].Value) && !Api.Members.Contains(match.Groups["member"].Value))
+            .Where(match => Api.Types.Contains(match.Groups["type"].Value) && !Api.HasMember(match.Groups["type"].Value, match.Groups["member"].Value))
             .Select(match => $"{match.Groups["type"].Value}.{match.Groups["member"].Value}"));
+        missing.UnionWith(Names(InlineTypeName(), markdown).Where(name => !Api.Types.Contains(name) && !Api.Members.Contains(name) && !BuildProperties.Contains(name)));
         return missing;
     }
 
@@ -143,6 +166,16 @@ public sealed partial class GuideDocsAccuracyTests
 
     private static bool IsInRepository(string name)
         => new[] { ".", "src", "tests", "apps", "tools" }.Any(directory => Path.Exists(Path.Combine(RepositoryRoot.Path, directory, name)));
+
+    private static HashSet<string> ReadBuildProperties()
+    {
+        var root = RepositoryRoot.Path;
+        return new[] { "*.props", "*.csproj" }
+            .SelectMany(pattern => new[] { root, Path.Combine(root, "build"), Path.Combine(root, "apps", "Honua.Mobile.App") }
+                .SelectMany(directory => Directory.EnumerateFiles(directory, pattern)))
+            .SelectMany(file => Names(BuildProperty(), File.ReadAllText(file)))
+            .ToHashSet(StringComparer.Ordinal);
+    }
 
     private static IEnumerable<string> Names(Regex pattern, string code)
         => pattern.Matches(code).SelectMany(match => match.Groups["name"].Captures).Select(capture => capture.Value);
@@ -156,8 +189,11 @@ public sealed partial class GuideDocsAccuracyTests
     [GeneratedRegex(@"`(?<name>Honua(?:\.[A-Za-z0-9_]+)+)`")]
     private static partial Regex QualifiedHonuaName();
 
-    [GeneratedRegex(@"`(?<type>[A-Z]\w*)\.(?<member>[A-Z]\w*)(?![\w.])")]
+    [GeneratedRegex(@"`(?<type>[A-Z]\w*)\.(?<member>[A-Z]\w*)(?!\w|\.[a-z])")]
     private static partial Regex InlineMember();
+
+    [GeneratedRegex(@"`(?<name>I?Honua[A-Z]\w*|[A-Z]\w*(?:Indicator|View))(?=`|\.[A-Z])")]
+    private static partial Regex InlineTypeName();
 
     [GeneratedRegex(@"<honua:(?<name>\w+)")]
     private static partial Regex HonuaControl();
@@ -170,6 +206,12 @@ public sealed partial class GuideDocsAccuracyTests
 
     [GeneratedRegex(@"^\s*using\s+(?<name>\w+)\s*=", RegexOptions.Multiline)]
     private static partial Regex UsingAlias();
+
+    [GeneratedRegex(@"\bx:(?:Name=""|Class=""[\w.]*\.)(?<name>\w+)")]
+    private static partial Regex NamedElement();
+
+    [GeneratedRegex(@"[<(](?<name>Honua\w+)")]
+    private static partial Regex BuildProperty();
 
     [GeneratedRegex(@"[\w>\]?]\s+(?<name>[A-Z]\w*)(?:<\w+>)?\s*\([^;{]*?\)\s*(?:where[^{]*)?(?:=>|\{)")]
     private static partial Regex MethodDeclaration();
@@ -192,6 +234,33 @@ public sealed partial class GuideDocsAccuracyTests
 
     private sealed record ApiNames(HashSet<string> Types, HashSet<string> Members, HashSet<string> Namespaces)
     {
+        private readonly Dictionary<string, HashSet<string>> _membersByType = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> _baseTypes = new(StringComparer.Ordinal);
+
+        /// <summary>Whether a type with this name declares or inherits the member.</summary>
+        public bool HasMember(string type, string member)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>([type]);
+            while (pending.TryPop(out var current))
+            {
+                if (_membersByType.GetValueOrDefault(current)?.Contains(member) == true)
+                {
+                    return true;
+                }
+
+                if (visited.Add(current))
+                {
+                    foreach (var baseType in _baseTypes.GetValueOrDefault(current) ?? [])
+                    {
+                        pending.Push(baseType);
+                    }
+                }
+            }
+
+            return false;
+        }
+
         public bool IsNamespaceRoot(string name)
             => Namespaces.Any(ns => ns == name || ns.StartsWith(name + ".", StringComparison.Ordinal));
 
@@ -224,19 +293,66 @@ public sealed partial class GuideDocsAccuracyTests
                     continue;
                 }
 
-                Types.Add(metadata.GetString(type.Name).Split('`')[0]);
+                var name = ReadName(metadata, type.Name);
+                Types.Add(name);
                 Namespaces.Add(metadata.GetString(type.Namespace));
-                Members.UnionWith(type.GetMethods()
-                    .Select(metadata.GetMethodDefinition)
-                    .Where(method => (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Family)
-                    .Select(method => metadata.GetString(method.Name)));
-                Members.UnionWith(type.GetProperties().Select(handle => metadata.GetString(metadata.GetPropertyDefinition(handle).Name)));
-                Members.UnionWith(type.GetEvents().Select(handle => metadata.GetString(metadata.GetEventDefinition(handle).Name)));
-                Members.UnionWith(type.GetFields()
+                var members = ReadMembers(metadata, type).ToArray();
+                Members.UnionWith(members);
+                AddTo(_membersByType, name, members);
+                AddTo(
+                    _baseTypes,
+                    name,
+                    type.GetInterfaceImplementations()
+                        .Select(handle => metadata.GetInterfaceImplementation(handle).Interface)
+                        .Append(type.BaseType)
+                        .Where(handle => !handle.IsNil)
+                        .Select(handle => ReadTypeName(metadata, handle)));
+                if (type.GetDeclaringType() is { IsNil: false } declaringType)
+                {
+                    AddTo(_membersByType, ReadName(metadata, metadata.GetTypeDefinition(declaringType).Name), [name]);
+                }
+            }
+        }
+
+        private static IEnumerable<string> ReadMembers(MetadataReader metadata, TypeDefinition type)
+            => type.GetMethods()
+                .Select(metadata.GetMethodDefinition)
+                .Where(method => (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Family)
+                .Select(method => metadata.GetString(method.Name))
+                .Concat(type.GetProperties().Select(handle => metadata.GetString(metadata.GetPropertyDefinition(handle).Name)))
+                .Concat(type.GetEvents().Select(handle => metadata.GetString(metadata.GetEventDefinition(handle).Name)))
+                .Concat(type.GetFields()
                     .Select(metadata.GetFieldDefinition)
                     .Where(field => (field.Attributes & FieldAttributes.FieldAccessMask) is FieldAttributes.Public)
                     .Select(field => metadata.GetString(field.Name)));
+
+        private static string ReadTypeName(MetadataReader metadata, EntityHandle type)
+        {
+            switch (type.Kind)
+            {
+                case HandleKind.TypeDefinition:
+                    return ReadName(metadata, metadata.GetTypeDefinition((TypeDefinitionHandle)type).Name);
+                case HandleKind.TypeReference:
+                    return ReadName(metadata, metadata.GetTypeReference((TypeReferenceHandle)type).Name);
+                default:
+                    var signature = metadata.GetBlobReader(metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+                    return signature.ReadSignatureTypeCode() == SignatureTypeCode.GenericTypeInstance && signature.ReadByte() != 0
+                        ? ReadTypeName(metadata, signature.ReadTypeHandle())
+                        : string.Empty;
             }
+        }
+
+        private static string ReadName(MetadataReader metadata, StringHandle name)
+            => metadata.GetString(name).Split('`')[0];
+
+        private static void AddTo(Dictionary<string, HashSet<string>> namesByType, string type, IEnumerable<string> names)
+        {
+            if (!namesByType.TryGetValue(type, out var known))
+            {
+                namesByType[type] = known = new HashSet<string>(StringComparer.Ordinal);
+            }
+
+            known.UnionWith(names);
         }
     }
 }

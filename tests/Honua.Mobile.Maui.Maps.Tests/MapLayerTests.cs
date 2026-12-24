@@ -128,6 +128,19 @@ public sealed class MapLayerTests
         Assert.Equal(new HonuaMapLayerLoad("hydrants", 3, IsPartial: false), Assert.Single(map.Loads));
     }
 
+    [Fact]
+    public async Task OgcLayerWithARepeatingNextLink_DrawsTheLoadedPagesAndIsPartial()
+    {
+        await using var server = await StartServerAsync(new() { FeatureCount = 3000, RepeatsNextLink = true });
+        await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
+
+        await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
+        await map.MoveCameraAsync();
+
+        Assert.Empty(map.Errors);
+        Assert.Equal(new HonuaMapLayerLoad("hydrants", 2000, IsPartial: true), Assert.Single(map.Loads));
+    }
+
     [Theory]
     [InlineData(GeoServicesRest, 1000)]
     [InlineData(OgcApiFeatures, 1010)]
@@ -495,6 +508,7 @@ public sealed class MapLayerTests
             PageCap = scenario.PageCap,
             AnswersOnlyIn = scenario.AnswersOnlyIn,
             AlwaysLinksToNextPage = scenario.AlwaysLinksToNextPage,
+            RepeatsNextLink = scenario.RepeatsNextLink,
             IgnoresOffset = scenario.IgnoresOffset,
             ReplyToQuery = () => Task.FromResult(scenario.QueryStatus),
         };
@@ -523,6 +537,8 @@ public sealed class MapLayerTests
         public int? AnswersOnlyIn { get; init; }
 
         public bool AlwaysLinksToNextPage { get; init; }
+
+        public bool RepeatsNextLink { get; init; }
 
         public bool IgnoresOffset { get; init; }
 

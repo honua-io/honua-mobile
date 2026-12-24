@@ -12,34 +12,41 @@ public sealed class HonuaAnnotationLayer
     private readonly Dictionary<string, HonuaAnnotation> _annotations = new(StringComparer.Ordinal);
     private HonuaAnnotationStyle _defaultStyle = HonuaAnnotationStyle.Default;
 
+    /// <summary>Style of annotations that are drawn without one of their own.</summary>
     public HonuaAnnotationStyle DefaultStyle => _defaultStyle;
 
+    /// <summary>Copy of the annotations in the layer.</summary>
     public IReadOnlyList<HonuaAnnotation> Annotations => _annotations.Values.ToArray();
 
+    /// <summary>Sets the fill color of annotations drawn from now on.</summary>
     public HonuaAnnotationLayer SetFillColor(string fillColor)
     {
         _defaultStyle = _defaultStyle.SetFillColor(fillColor);
         return this;
     }
 
+    /// <summary>Sets the line color of annotations drawn from now on.</summary>
     public HonuaAnnotationLayer SetStrokeColor(string strokeColor)
     {
         _defaultStyle = _defaultStyle.SetStrokeColor(strokeColor);
         return this;
     }
 
+    /// <summary>Sets the line width of annotations drawn from now on.</summary>
     public HonuaAnnotationLayer SetStrokeWidth(double strokeWidth)
     {
         _defaultStyle = _defaultStyle.SetStrokeWidth(strokeWidth);
         return this;
     }
 
+    /// <summary>Sets the opacity of annotations drawn from now on, from 0 to 1.</summary>
     public HonuaAnnotationLayer SetOpacity(double opacity)
     {
         _defaultStyle = _defaultStyle.SetOpacity(opacity);
         return this;
     }
 
+    /// <summary>Adds a point.</summary>
     public HonuaAnnotation DrawPoint(
         HonuaMapCoordinate coordinate,
         string? id = null,
@@ -55,6 +62,7 @@ public sealed class HonuaAnnotationLayer
             metadata));
     }
 
+    /// <summary>Adds a line through the coordinates.</summary>
     public HonuaAnnotation DrawPolyline(
         IEnumerable<HonuaMapCoordinate> coordinates,
         string? id = null,
@@ -70,6 +78,7 @@ public sealed class HonuaAnnotationLayer
             metadata));
     }
 
+    /// <summary>Adds a polygon with the coordinates as its outer ring.</summary>
     public HonuaAnnotation DrawPolygon(
         IEnumerable<HonuaMapCoordinate> coordinates,
         string? id = null,
@@ -85,6 +94,7 @@ public sealed class HonuaAnnotationLayer
             metadata));
     }
 
+    /// <summary>Adds text at a position.</summary>
     public HonuaAnnotation DrawText(
         HonuaMapCoordinate coordinate,
         string text,
@@ -106,6 +116,7 @@ public sealed class HonuaAnnotationLayer
             metadata));
     }
 
+    /// <summary>Adds an annotation. Its <see cref="HonuaAnnotation.Id"/> must not be in the layer yet.</summary>
     public HonuaAnnotation AddAnnotation(HonuaAnnotation annotation)
     {
         ArgumentNullException.ThrowIfNull(annotation);
@@ -121,6 +132,7 @@ public sealed class HonuaAnnotationLayer
         return stored;
     }
 
+    /// <summary>Replaces the annotation that has the same <see cref="HonuaAnnotation.Id"/> and keeps its creation time.</summary>
     public HonuaAnnotation UpdateAnnotation(HonuaAnnotation annotation)
     {
         ArgumentNullException.ThrowIfNull(annotation);
@@ -141,6 +153,7 @@ public sealed class HonuaAnnotationLayer
         return updated;
     }
 
+    /// <summary>Replaces an annotation with the result of <paramref name="update"/>.</summary>
     public HonuaAnnotation UpdateAnnotation(string annotationId, Func<HonuaAnnotation, HonuaAnnotation> update)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
@@ -160,12 +173,14 @@ public sealed class HonuaAnnotationLayer
         return UpdateAnnotation(updated);
     }
 
+    /// <summary>Removes an annotation. Returns <see langword="false"/> when the layer does not hold it.</summary>
     public bool RemoveAnnotation(string annotationId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
         return _annotations.Remove(annotationId);
     }
 
+    /// <summary>Returns the annotations whose bounds overlap the box.</summary>
     public IReadOnlyList<HonuaAnnotation> GetAnnotationsInBounds(HonuaAnnotationBounds bounds)
     {
         return _annotations.Values
@@ -173,6 +188,7 @@ public sealed class HonuaAnnotationLayer
             .ToArray();
     }
 
+    /// <summary>Returns the annotations of one kind.</summary>
     public IReadOnlyList<HonuaAnnotation> GetAnnotationsByType(HonuaAnnotationType type)
     {
         return _annotations.Values
@@ -180,6 +196,7 @@ public sealed class HonuaAnnotationLayer
             .ToArray();
     }
 
+    /// <summary>Removes every annotation.</summary>
     public void Clear() => _annotations.Clear();
 
     private HonuaAnnotation CreateAnnotation(

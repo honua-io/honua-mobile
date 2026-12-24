@@ -4,7 +4,7 @@
 
 Name the fields, limit the rows, and leave out geometry when the screen does not draw it:
 
-```csharp
+```csharp wrapper=method
 using Honua.Mobile.Sdk;
 using Honua.Sdk.Abstractions.Features;
 
@@ -24,7 +24,7 @@ For a map, set `Bbox` to the visible extent so that the server filters by locati
 
 `QueryPagesAsync` yields one page at a time, so memory holds only the current page:
 
-```csharp
+```csharp wrapper=method
 await foreach (FeatureQueryResult page in client.QueryPagesAsync(request, cancellationToken))
 {
     foreach (FeatureRecord feature in page.Features)
@@ -39,7 +39,7 @@ await foreach (FeatureQueryResult page in client.QueryPagesAsync(request, cancel
 `IGeoPackageSyncStore` reads cached layers without loading them whole. Pass a bounding box to
 use the spatial index:
 
-```csharp
+```csharp wrapper=method
 await foreach (string featureJson in store.StreamFeaturesAsync(layerKey, cancellationToken))
 {
     Show(featureJson);
@@ -62,7 +62,7 @@ new connection; the keys that the SDK creates skip that step.
 
 Choose a sync interval that suits the battery and data plan of the device:
 
-```csharp
+```csharp wrapper=startup
 builder.Services.AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions
 {
     SyncInterval = TimeSpan.FromMinutes(15),

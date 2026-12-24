@@ -84,6 +84,11 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
 
+      - name: Check the server address
+        env:
+          SERVER_ADDRESS: ${{ inputs.server_address }}
+        run: python3 scripts/ci/check_server_address.py "${SERVER_ADDRESS}"
+
       - name: Resolve app target
         id: app
         shell: bash

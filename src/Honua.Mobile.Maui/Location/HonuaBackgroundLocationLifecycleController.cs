@@ -21,6 +21,7 @@ public sealed class HonuaBackgroundLocationLifecycleController : IDisposable, IA
     private int _disposed;
     private HonuaBackgroundLocationRuntimeState _state = HonuaBackgroundLocationRuntimeState.Stopped;
 
+    /// <summary>Creates a controller that starts and stops location work through <paramref name="locations"/>.</summary>
     public HonuaBackgroundLocationLifecycleController(
         HonuaDeviceLocationCoordinator locations,
         ILogger<HonuaBackgroundLocationLifecycleController>? logger = null)

@@ -28,6 +28,9 @@ public interface IGeoPackageSyncStore
     /// <param name="ct">Cancellation token.</param>
     Task EnqueueAsync(OfflineEditOperation operation, CancellationToken ct = default);
 
+    /// <summary>
+    /// Saves a feature on the device and queues its edit in one transaction, so neither exists without the other.
+    /// </summary>
     Task UpsertFeatureAndEnqueueAsync(OfflineEditOperation operation, string featureJson, CancellationToken ct = default)
         => throw new NotSupportedException("This GeoPackage sync store does not support atomic feature and queue writes.");
 
@@ -56,9 +59,13 @@ public interface IGeoPackageSyncStore
 
     // The default keeps stores and decorators written before acknowledgements working: it completes the
     // upload through MarkSucceededAsync without retaining server IDs. Override it to retain them.
+    /// <summary>Removes an uploaded edit from the queue and keeps the identifiers that the server gave its features.</summary>
     Task MarkUploadedAsync(string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct = default)
         => MarkSucceededAsync(operationId, ct);
 
+    /// <summary>
+    /// Returns what the server answered to an uploaded edit, or <see langword="null"/> when the store holds no answer.
+    /// </summary>
     Task<OfflineUploadAcknowledgement?> GetUploadAcknowledgementAsync(string operationId, CancellationToken ct = default)
         => throw new NotSupportedException("This sync store does not persist upload acknowledgements.");
 

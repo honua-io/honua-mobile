@@ -24,7 +24,7 @@ public static class HonuaCertificatePinning
     private const string Sha256Prefix = "sha256/";
 
     /// <summary>
-    /// Default connection lifetime applied by <see cref="CreatePinnedSocketsHttpHandler"/> so
+    /// Default connection lifetime applied by <see cref="CreatePinnedSocketsHttpHandler(HonuaMobileClientOptions)"/> so
     /// long-lived singleton clients recycle pooled connections across DNS and mobile network transitions.
     /// </summary>
     public static readonly TimeSpan DefaultPooledConnectionLifetime = TimeSpan.FromMinutes(2);

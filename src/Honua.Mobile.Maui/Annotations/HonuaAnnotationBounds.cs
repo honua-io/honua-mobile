@@ -8,6 +8,7 @@ namespace Honua.Mobile.Maui.Annotations;
 /// </summary>
 public readonly record struct HonuaAnnotationBounds
 {
+    /// <summary>Creates a box from its edges in degrees. Each minimum must not exceed its maximum.</summary>
     public HonuaAnnotationBounds(
         double minLongitude,
         double minLatitude,
@@ -33,26 +34,33 @@ public readonly record struct HonuaAnnotationBounds
         MaxLatitude = maxLatitude;
     }
 
+    /// <summary>Western edge in degrees.</summary>
     public double MinLongitude { get; }
 
+    /// <summary>Southern edge in degrees.</summary>
     public double MinLatitude { get; }
 
+    /// <summary>Eastern edge in degrees.</summary>
     public double MaxLongitude { get; }
 
+    /// <summary>Northern edge in degrees.</summary>
     public double MaxLatitude { get; }
 
+    /// <summary>Whether a coordinate lies inside the box or on its edge.</summary>
     public bool Contains(HonuaMapCoordinate coordinate) =>
         coordinate.Longitude >= MinLongitude
         && coordinate.Longitude <= MaxLongitude
         && coordinate.Latitude >= MinLatitude
         && coordinate.Latitude <= MaxLatitude;
 
+    /// <summary>Whether two boxes overlap or touch.</summary>
     public bool Intersects(HonuaAnnotationBounds other) =>
         MinLongitude <= other.MaxLongitude
         && MaxLongitude >= other.MinLongitude
         && MinLatitude <= other.MaxLatitude
         && MaxLatitude >= other.MinLatitude;
 
+    /// <summary>Returns the smallest box that holds every coordinate. At least one is required.</summary>
     public static HonuaAnnotationBounds FromCoordinates(IEnumerable<HonuaMapCoordinate> coordinates)
     {
         ArgumentNullException.ThrowIfNull(coordinates);

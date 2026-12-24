@@ -39,7 +39,7 @@ dotnet build -f net11.0-ios       # check `xcode-select --print-path` if Xcode i
 
 Send a small query and read the error:
 
-```csharp
+```csharp wrapper=method
 using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
 
@@ -87,7 +87,7 @@ development machine is `10.0.2.2`.
 
 Register the SDK before the services that use it:
 
-```csharp
+```csharp wrapper=startup
 builder.Services
     .AddHonuaMobilePlatformAuth()
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
@@ -103,7 +103,7 @@ Offline sync, map areas and background sync have their own registrations. See
 
 Run one sync and read the reasons it returns:
 
-```csharp
+```csharp wrapper=method
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 
@@ -144,7 +144,7 @@ reachable from the device and that the device's web view is up to date.
 Check the usage descriptions in `Info.plist` and the permissions in `AndroidManifest.xml`, then ask
 at the moment the feature is used:
 
-```csharp
+```csharp wrapper=method
 PermissionStatus status = await Permissions.RequestAsync<Permissions.LocationWhenInUse>();
 if (status != PermissionStatus.Granted)
 {
@@ -154,7 +154,7 @@ if (status != PermissionStatus.Granted)
 
 ## Turn on detailed logging
 
-```csharp
+```csharp wrapper=startup
 builder.Logging.AddDebug();
 builder.Logging.SetMinimumLevel(LogLevel.Trace);
 ```

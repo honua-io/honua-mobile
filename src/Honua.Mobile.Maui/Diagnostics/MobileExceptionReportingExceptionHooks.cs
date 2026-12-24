@@ -16,6 +16,9 @@ public sealed class MobileExceptionReportingExceptionHooks : IDisposable
     private readonly ILogger<MobileExceptionReportingExceptionHooks>? _logger;
     private int _registered;
 
+    /// <summary>
+    /// Creates hooks that send exceptions to <paramref name="reporter"/>. Call <see cref="Register"/> to start.
+    /// </summary>
     public MobileExceptionReportingExceptionHooks(
         IMobileExceptionReporter reporter,
         ILogger<MobileExceptionReportingExceptionHooks>? logger = null)
@@ -24,6 +27,7 @@ public sealed class MobileExceptionReportingExceptionHooks : IDisposable
         _logger = logger;
     }
 
+    /// <summary>Starts reporting unhandled exceptions and unobserved task exceptions. A second call does nothing.</summary>
     public void Register()
     {
         if (Interlocked.Exchange(ref _registered, 1) == 1)
@@ -35,6 +39,7 @@ public sealed class MobileExceptionReportingExceptionHooks : IDisposable
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }
 
+    /// <summary>Stops reporting.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _registered, 0) == 0)

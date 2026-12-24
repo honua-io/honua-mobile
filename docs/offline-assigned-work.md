@@ -150,7 +150,7 @@ before running the script:
 | Environment variable | Input |
 | --- | --- |
 | `HONUA_ASSET_E2E_SERVER_CHECKOUT` | Server source checkout matching the published build |
-| `HONUA_ASSET_E2E_SERVER_PUBLISH` | Directory containing the published `Honua.Server` executable |
+| `HONUA_ASSET_E2E_SERVER_PUBLISH` | Directory containing the published server executable |
 | `HONUA_ASSET_E2E_FIELD_CHECKOUT` | Field checkout with the published workbook fixture under `scripts/e2e/fixtures` |
 | `HONUA_ASSET_E2E_NUGET_CONFIG` | Absolute path to a NuGet config resolving the pinned `Honua.Sdk.Field` package |
 | `HONUA_ASSET_E2E_TASK_SDK_VERSION` | Exact `Honua.Sdk.Field` NuGet version (use `7.0.0` for this release) |

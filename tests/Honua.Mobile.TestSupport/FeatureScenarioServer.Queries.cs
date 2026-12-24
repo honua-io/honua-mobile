@@ -57,6 +57,9 @@ public sealed partial class FeatureScenarioServer
     /// <summary>Whether every OGC API Features page with features links to a next page, also after the last feature.</summary>
     public bool AlwaysLinksToNextPage { get; set; }
 
+    /// <summary>Whether every OGC API Features page after the first links to itself as the next page.</summary>
+    public bool RepeatsNextLink { get; set; }
+
     /// <summary>EPSG code of the coordinates in every answer, whatever the client asks for.</summary>
     public int? AnswersOnlyIn { get; set; }
 
@@ -254,7 +257,8 @@ public sealed partial class FeatureScenarioServer
             : ReadText(context, "crs") ?? FeaturePosition.Crs84;
         context.Response.Headers["Content-Crs"] = $"<{crs}>";
         var nextQuery = context.Request.Query.ToDictionary(pair => pair.Key, pair => (string?)pair.Value.ToString());
-        nextQuery["offset"] = (offset + page.Rows.Length).ToString(CultureInfo.InvariantCulture);
+        var nextOffset = RepeatsNextLink && offset > 0 ? offset : offset + page.Rows.Length;
+        nextQuery["offset"] = nextOffset.ToString(CultureInfo.InvariantCulture);
         var next = QueryHelpers.AddQueryString($"{context.Request.Scheme}://{context.Request.Host}{context.Request.Path}", nextQuery);
         await context.Response.WriteAsJsonAsync(new
         {

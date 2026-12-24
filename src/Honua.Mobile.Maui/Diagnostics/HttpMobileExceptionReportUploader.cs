@@ -18,6 +18,7 @@ public sealed class HttpMobileExceptionReportUploader : IMobileExceptionReportUp
     private readonly IReadOnlyList<IMobileExceptionReportUploadRequestCustomizer> _requestCustomizers;
     private readonly ILogger<HttpMobileExceptionReportUploader>? _logger;
 
+    /// <summary>Creates an uploader that posts to <see cref="MobileExceptionReportingOptions.UploadEndpoint"/>.</summary>
     public HttpMobileExceptionReportUploader(
         HttpMessageHandler transport,
         MobileExceptionReportingOptions options,
@@ -26,6 +27,9 @@ public sealed class HttpMobileExceptionReportUploader : IMobileExceptionReportUp
     {
     }
 
+    /// <summary>
+    /// Creates an uploader whose requests are completed by <paramref name="requestCustomizers"/> before they are sent.
+    /// </summary>
     public HttpMobileExceptionReportUploader(
         HttpMessageHandler transport,
         MobileExceptionReportingOptions options,
@@ -40,6 +44,7 @@ public sealed class HttpMobileExceptionReportUploader : IMobileExceptionReportUp
         _logger = logger;
     }
 
+    /// <inheritdoc />
     public async Task<bool> UploadAsync(MobileExceptionReport report, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(report);

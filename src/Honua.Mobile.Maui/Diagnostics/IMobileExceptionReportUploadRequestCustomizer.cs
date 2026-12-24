@@ -9,5 +9,6 @@ namespace Honua.Mobile.Maui.Diagnostics;
 /// </summary>
 public interface IMobileExceptionReportUploadRequestCustomizer
 {
+    /// <summary>Changes the upload request of a report before it is sent.</summary>
     void Customize(HttpRequestMessage request, MobileExceptionReport report);
 }
