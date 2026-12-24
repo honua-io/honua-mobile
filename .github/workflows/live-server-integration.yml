@@ -114,8 +114,8 @@ jobs:
             --results-directory ./TestResults \
             --blame-hang-timeout 5m
 
-      - name: Refuse skipped tests
-        run: python3 scripts/ci/check_test_skips.py ./TestResults --allow-none
+      - name: Refuse skipped tests without a reason
+        run: python3 scripts/ci/check_test_skips.py ./TestResults
 
       - name: Collect container logs on failure
         if: failure()
