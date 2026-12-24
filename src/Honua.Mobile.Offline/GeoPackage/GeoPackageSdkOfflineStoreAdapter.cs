@@ -88,6 +88,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         var layerKey = GetPackageSourceKey(page.PackageId, page.SourceId);
         var sourceCrs = ResolveSourceCrs(page);
         var featureJsons = page.Result.Features
+            .Take(999)
             .Select(feature => SerializeFeatureRecord(feature, page.Result.ObjectIdFieldName, sourceCrs))
             .ToList();
         var download = _downloadsByPage.TryGetValue(page.Result, out var recorded) ? recorded : new OfflineDownload();
