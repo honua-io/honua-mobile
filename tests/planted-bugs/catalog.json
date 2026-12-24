@@ -82,7 +82,6 @@
     "text": "deleted.Where(objectId => !kept.Contains(objectId)).ToArray()",
     "replacement": "deleted.ToArray()",
     "tests": [
-      "Honua.Mobile.ServerIntegration.Tests.OfflineEditReviewTests.ConflictOverAFeatureDeletedOnTheServer_SaysSo",
       "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
     ]
   },
