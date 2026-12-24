@@ -14,7 +14,7 @@ def check(address: str) -> subprocess.CompletedProcess[str]:
 
 class ServerAddressTests(unittest.TestCase):
     def test_accepts_the_https_address_of_a_server(self) -> None:
-        for address in ("https://honua.example.com", "https://honua.example.com:8443/maps/", "https://10.0.0.5", "https://[::1]:8443"):
+        for address in ("https://honua.example.com", "https://honua.example.com:8443/maps/", "https://10.0.0.5", "https://maps-1.example.com.", "https://[::1]:8443"):
             with self.subTest(address):
                 self.assertEqual(0, check(address).returncode, check(address).stdout)
 
@@ -24,6 +24,9 @@ class ServerAddressTests(unittest.TestCase):
             "https://user:password@honua.example.com", "https://honua.example.com?key=1", "https://honua.example.com#maps",
             "https://honua.example.com:port", "https://honua example.com",
             "https://.", "https://honua\\example.com", "https://honua.example.com?", "https://honua.example.com#",
+            "https://<your-server>", "https://${SERVER}", "https://honua..example.com", "https://.honua.example.com",
+            "https://honua.example.com,", "https://https://honua.example.com", "https://honua.example.com:", "https://-honua.example.com",
+            "https://999.0.0.1", "https://honua.example.com:99999", "https://[::1",
         )
         for address in refused:
             with self.subTest(address):

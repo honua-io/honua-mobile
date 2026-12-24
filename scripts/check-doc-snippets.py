@@ -38,12 +38,13 @@ OTHER_LANGUAGES = {"bash", "json", "markdown", "mermaid", "powershell", "sh", "t
 CSHARP_CODE = re.compile(
     r"^\s*(?:using [A-Z][\w.]*;|(?:var|await|public|private|protected|internal)\s.*[;={]\s*$|await [\w.]+\()"
     r"|\bnew Honua\w+\s*[({]|\bbuilder\.\w+\.?\w*\(|\bservices\.Add\w+\(", re.MULTILINE)
+STATEMENT = re.compile(r"[\w)\]}\"];[ \t]*$", re.MULTILINE)
 MAUI_MARKUP = re.compile(
     r"clr-namespace:|<honua:|schemas\.microsoft\.com/dotnet/2021/maui|\bx:(?:Key|Name|Class|DataType)="
     r"|<(?:Border|Button|CollectionView|ContentPage|ContentView|DataTemplate|Entry|Grid|Image|Label|Picker|ScrollView|Shell|ShellContent"
     r"|Slider|StackLayout|Style|Switch|HorizontalStackLayout|VerticalStackLayout)[\s/>]")
 CONDITION = re.compile(r"^\s*#\s*(if|elif|else)\b(.*)$", re.MULTILINE)
-CODE_OUTSIDE_OF_A_FENCE = re.compile(r"<pre\b", re.IGNORECASE)
+CODE_OUTSIDE_OF_A_FENCE = re.compile(r"(?<!`)<pre\b", re.IGNORECASE)
 
 
 class SnippetError(Exception):
@@ -122,8 +123,12 @@ def is_closing(line: str, fence: str) -> bool:
     return len(text) >= len(fence) and set(text) == {fence[0]}
 
 
-def holds_code(text: str) -> bool:
-    return bool(CSHARP_CODE.search(text) or MAUI_MARKUP.search(text))
+def holds_code(text: str, language: str = "text") -> bool:
+    if MAUI_MARKUP.search(text):
+        return True
+    if language == "typescript":
+        return False
+    return bool(CSHARP_CODE.search(text) or (language == "text" and STATEMENT.search(text)))
 
 
 def create_block(page: str, line: int, info: list[str], code: str) -> Block:
@@ -138,7 +143,7 @@ def create_block(page: str, line: int, info: list[str], code: str) -> Block:
         if language not in SNIPPET or not (match := re.fullmatch(r"wrapper=([a-z][a-z0-9-]*)", option)):
             raise SnippetError(f"{place}: '{option}' is not a block option")
         block.wrapper = match[1]
-    if language not in SNIPPET and holds_code(code):
+    if language not in SNIPPET and holds_code(code, language):
         raise SnippetError(f"{place}: label C# as csharp and MAUI markup as xaml, so that the block is compiled")
     if language == "csharp" and any((keyword, condition.strip()) != ("if", "DEBUG") for keyword, condition in CONDITION.findall(code)):
         raise SnippetError(f"{place}: only #if DEBUG is compiled; describe other branches in words")

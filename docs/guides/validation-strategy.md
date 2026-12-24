@@ -152,9 +152,9 @@ Known coverage gaps, with the owner ticket where one exists:
 page against packages that it packs from the checkout. The `doc-snippets` job of `ci.yml`
 runs it on every pull request, also when only a document changed. It needs no mobile workload.
 
-- Every fence names a known language: `csharp`, `xaml`, `xml`, `bash`, `text` and so on. A
-  block that looks like C# or MAUI markup fails under another label, and so does code
-  outside of a fence.
+- Every fence names a known language: `csharp`, `xaml`, `xml`, `bash`, `text` and so on. The
+  check also refuses common C# and MAUI markup under another label or outside of a fence.
+  That is a guard against mistakes, not a proof, so choose the label with care.
 - A block is a complete file, or a fragment that names the file in
   `tests/Honua.Mobile.DocSnippets/wrappers` that it belongs in. Write the name after the
   language: `wrapper=startup` for service registration, `wrapper=method` for statements,

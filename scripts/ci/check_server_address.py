@@ -6,23 +6,28 @@ An app that is built without a usable address stops at its first start.
 
 from __future__ import annotations
 
+from ipaddress import ip_address
+import re
 import sys
-from urllib.parse import urlsplit
+
+ADDRESS = re.compile(r"https://(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?(?:/[A-Za-z0-9._~%-]+)*/?")
+LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
 def is_server_address(address: str) -> bool:
+    match = ADDRESS.fullmatch(address)
+    return match is not None and is_host(match["host"]) and (match["port"] is None or 0 < int(match["port"]) <= 65535)
+
+
+def is_host(host: str) -> bool:
+    labels = host.removesuffix(".").split(".")
+    if not host.startswith("[") and not labels[-1].isdigit():
+        return all(LABEL.fullmatch(label) for label in labels)
     try:
-        parts = urlsplit(address)
-        parts.port
+        ip_address(host.strip("[]"))
     except ValueError:
         return False
-    return (
-        address.isprintable()
-        and not set(" \\?#") & set(address)
-        and parts.scheme == "https"
-        and bool((parts.hostname or "").strip("."))
-        and "@" not in parts.netloc
-    )
+    return True
 
 
 def main() -> int:

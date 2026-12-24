@@ -41,7 +41,7 @@ class ReadBlocksTests(unittest.TestCase):
                 self.assertEqual(["Run();\n"], [block.code for block in self.read(markdown)[0]])
 
     def test_a_fence_inside_a_longer_fence_is_content(self) -> None:
-        self.assertEqual(["```csharp\nRun();\n```\n"], [block.code for block in self.read("````text\n```csharp\nRun();\n```\n````\n")[0]])
+        self.assertEqual(["```csharp\nsample\n```\n"], [block.code for block in self.read("````text\n```csharp\nsample\n```\n````\n")[0]])
 
     def test_a_block_without_a_language_is_refused(self) -> None:
         self.assert_refused("```\nRun();\n```\n", "name the language")
@@ -53,7 +53,7 @@ class ReadBlocksTests(unittest.TestCase):
 
     def test_code_under_another_label_is_refused(self) -> None:
         for block in ("text\nusing Honua.Mobile.Sdk;", "text\nawait client.QueryAsync(request)", "text\nbuilder.Services.AddHonuaScenes()",
-                      "text\nvar count = 1;", "xml\n<honua:HonuaMapView />", "xml\n<Grid><Label Text=\"a\" /></Grid>",
+                      "text\nvar count = 1;", "text\nclient.QueryAsync(request);", "xml\n<honua:HonuaMapView />", "xml\n<Grid><Label Text=\"a\" /></Grid>",
                       "xml\n<Color x:Key=\"Primary\">#000000</Color>"):
             with self.subTest(block=block):
                 self.assert_refused(f"```{block}\n```\n", "label C# as csharp")
@@ -73,11 +73,14 @@ class ReadBlocksTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assert_refused(f"Text\n\n{code}\n", "put code in a fence")
 
+    def test_a_tag_that_the_text_names_is_accepted(self) -> None:
+        self.assertEqual([], self.read("Do not use `<pre>` here.\n")[1])
+
     def test_prose_in_a_nested_list_is_accepted(self) -> None:
         self.assertEqual([], self.read("- networks\n\n    public in some places (for example a VPN)\n")[1])
 
     def test_text_that_only_looks_like_code_is_accepted(self) -> None:
-        for block in ("text\n1 change waits", "text\nawait the answer of the server (at most 10 s)", "typescript\nconst a = 1;", "mermaid\ngraph TD", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):
+        for block in ("text\n1 change waits", "text\nawait the answer of the server (at most 10 s)", "typescript\nawait client.load();", "mermaid\ngraph TD", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):
             with self.subTest(block=block):
                 self.assertEqual([], self.read(f"```{block}\n```\n")[1])
 
