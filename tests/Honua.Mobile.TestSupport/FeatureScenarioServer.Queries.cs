@@ -33,13 +33,16 @@ public sealed partial class FeatureScenarioServer
     /// <summary>Decides, from the zero-based number of the page, whether a download loses its connection there.</summary>
     public Func<int, bool> InterruptsDownloadAt { get; set; } = _ => false;
 
+    /// <summary>Whether every gRPC query loses its connection, while the REST transports work.</summary>
+    public bool InterruptsGrpcQueries { get; set; }
+
     /// <summary>Whether a query for features by their IDs loses its connection.</summary>
     public bool InterruptsQueriesById { get; set; }
 
     /// <summary>Whether a query for features by their IDs gets an empty page, although more features follow.</summary>
     public bool HoldsBackFeaturesById { get; set; }
 
-    /// <summary>Whether every REST page has the first features, whatever offset the client asks for.</summary>
+    /// <summary>Whether every requested page has the first features, whatever offset the client asks for.</summary>
     public bool IgnoresOffset { get; set; }
 
     /// <summary>Whether every OGC API Features page with features links to a next page, also after the last feature.</summary>
@@ -63,7 +66,7 @@ public sealed partial class FeatureScenarioServer
             return;
         }
 
-        var response = new DownloadReplicaPageResponse();
+        var response = new DownloadReplicaPageResponse { SpatialReference = new SpatialReference { Wkid = FeaturePosition.Wgs84 } };
         response.Upserts.Add(page.Rows.Select(row => ToGrpcFeature(row, FeaturePosition.Wgs84)));
         if (page.HasMore)
         {
@@ -84,7 +87,7 @@ public sealed partial class FeatureScenarioServer
             return;
         }
 
-        var page = ReadPage(query.Found, query.Offset, query.Limit);
+        var page = ReadPage(query.Found, IgnoresOffset ? 0 : query.Offset, query.Limit);
         if (await IsInterruptedAsync(context, page))
         {
             return;
@@ -96,7 +99,7 @@ public sealed partial class FeatureScenarioServer
             ExceededTransferLimit = page.HasMore,
             SpatialReference = new SpatialReference { Wkid = query.Epsg },
         };
-        response.Features.Add(page.Rows.Select(row => ToGrpcFeature(row, query.Epsg)));
+        response.Features.Add(page.Rows.Select(row => query.IsDistinct ? ToDistinctRow(row.Value) : ToGrpcFeature(row, query.Epsg)));
         await WriteGrpcMessageAsync(context, response);
     }
 
@@ -137,10 +140,16 @@ public sealed partial class FeatureScenarioServer
         bool IsLast() => !page.HasMore || remaining <= 0 || page.Rows.Length == 0;
     }
 
-    /// <summary>Reads a query and finds its features, or refuses it.</summary>
+    /// <summary>Reads a query and finds its features, or fails it.</summary>
     private async Task<GrpcQuery?> ReadGrpcQueryAsync(HttpContext context)
     {
         var request = QueryFeaturesRequest.Parser.ParseFrom((await ReadBodyAsync(context))[GrpcFrameHeaderLength..]);
+        if (InterruptsGrpcQueries)
+        {
+            context.Abort();
+            return null;
+        }
+
         if (await IsRefusedAsync(context, request.LayerId))
         {
             return null;
@@ -150,7 +159,8 @@ public sealed partial class FeatureScenarioServer
             FindFeatures(request.ObjectIds, request.SpatialFilter is { } filter ? position => position.IsIn(filter) : null),
             (int)request.ResultOffsetLong,
             request.ResultRecordCountLong > 0 ? (int)request.ResultRecordCountLong : null,
-            AnswersOnlyIn ?? (request.OutSr is { Wkid: > 0 } outSr ? outSr.Wkid : FeaturePosition.Wgs84));
+            AnswersOnlyIn ?? (request.OutSr is { Wkid: > 0 } outSr ? outSr.Wkid : FeaturePosition.Wgs84),
+            request.ReturnDistinct);
     }
 
     private async Task HandleRestQueryAsync(HttpContext context)
@@ -333,6 +343,14 @@ public sealed partial class FeatureScenarioServer
         return feature;
     }
 
+    /// <summary>A row of distinct values stands for no single feature, so the server gives every one the identifier zero.</summary>
+    private static Feature ToDistinctRow(string note)
+    {
+        var row = new Feature { Id = 0 };
+        row.Attributes["note"] = new AttributeValue { StringValue = note };
+        return row;
+    }
+
     private object ToOgcFeature(long objectId, string note, string crs)
         => new
         {
@@ -346,5 +364,5 @@ public sealed partial class FeatureScenarioServer
 
     private sealed record DownloadPage(KeyValuePair<long, string>[] Rows, int NextOffset, bool HasMore, bool IsQueryById);
 
-    private sealed record GrpcQuery(FoundFeatures Found, int Offset, int? Limit, int Epsg);
+    private sealed record GrpcQuery(FoundFeatures Found, int Offset, int? Limit, int Epsg, bool IsDistinct);
 }
