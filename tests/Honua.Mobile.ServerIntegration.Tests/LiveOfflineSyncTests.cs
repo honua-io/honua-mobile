@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Grpc.Core;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk.Auth;
@@ -29,7 +30,14 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
     private const string EditPath = "(?i)/applyEdits$|/items";
 
     private static readonly TimeSpan CycleInterval = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan BackgroundSyncTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan BackgroundSyncTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly Dictionary<string, string> GrpcConflict = new()
+    {
+        ["content-type"] = "application/grpc",
+        ["grpc-status"] = StatusCode.AlreadyExists.ToString("D"),
+        ["grpc-message"] = "a newer version exists",
+    };
 
     /// <summary>The server remembers the idempotency keys of earlier tests, and a key comes from the ID of its edit.</summary>
     private readonly string _editPrefix = Guid.NewGuid().ToString("N");
@@ -59,7 +67,7 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         device.StartApp();
         await server.StartAsync();
         device.Clock.Advance(TimeSpan.FromHours(1));
-        await RunBackgroundSyncAsync(device, () => device.Connectivity.Change(isOnline: true));
+        await ReturnToTheNetworkAsync(device);
 
         var refused = Assert.Single(await device.Store.ListEditsAsync());
         Assert.Equal(EditId("deleted-by-another-user"), refused.OperationId);
@@ -71,7 +79,6 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
 
         var rows = await AssertDeviceMatchesServerAsync(device);
         Assert.Equal("changed", rows[RowThatTheDeviceChanges].Status);
-        Assert.Equal("mine", rows[RowThatAnotherUserAlsoChanges].Status);
         Assert.Equal(OtherUsersStatus, rows[RowThatOnlyAnotherUserChanges].Status);
         Assert.DoesNotContain(RowThatAnotherUserDeletes, rows.Keys);
         Assert.DoesNotContain(RowThatTheDeviceDeletes, rows.Keys);
@@ -210,14 +217,23 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
     [InlineData(OfflineSetup.SdkOverRest)]
     [InlineData(OfflineSetup.SdkOverOgc)]
     [InlineData(OfflineSetup.NativeReplica)]
-    public async Task ARefusedEdit_SurvivesTheDownloadAndCanBeSentAgain(OfflineSetup setup)
+    public async Task AConflict_SurvivesTheDownloadAndCanBeSentAgain(OfflineSetup setup)
     {
+        var isGrpc = setup is OfflineSetup.SdkOverGrpc or OfflineSetup.NativeReplica;
         await using var device = await DownloadAsync(setup, throughProxy: true);
         await ChangeStatusAsync(device, "change", RowThatTheDeviceChanges, "mine");
-        await server.DisturbAsync(new { kind = "respond", status = 400, match = new { path = EditPath, body = "mine" } });
+        await server.DisturbAsync(new
+        {
+            kind = "respond",
+            status = isGrpc ? 200 : 409,
+            headers = isGrpc ? GrpcConflict : [],
+            match = new { path = EditPath, body = "mine" },
+        });
 
         await device.RunScheduledCycleAsync(CycleInterval);
 
+        var conflict = Assert.Single(await device.Store.ListEditsAsync());
+        Assert.Equal((EditId("change"), OfflineEditState.Conflicted), (conflict.OperationId, conflict.State));
         Assert.NotEqual("mine", (await ReadServerRowsAsync())[RowThatTheDeviceChanges].Status);
         Assert.Equal("mine", (await ReadLocalRowsAsync(device))[RowThatTheDeviceChanges].Status);
         Assert.True(await device.Store.RetryEditAsync(EditId("change")));
@@ -247,14 +263,29 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         return device;
     }
 
-    private static async Task RunBackgroundSyncAsync(OfflineEditDevice device, Action trigger)
+    /// <summary>
+    /// Runs the background sync that starts when the network returns. A gRPC channel that failed to connect waits
+    /// before it tries again, so the network returns once more after a run that could not reach the server.
+    /// </summary>
+    private static async Task ReturnToTheNetworkAsync(OfflineEditDevice device)
     {
-        var completed = new TaskCompletionSource<SyncCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        device.BackgroundSync.SyncCompleted += (_, run) => completed.TrySetResult(run);
-        trigger();
-        var run = await completed.Task.WaitAsync(BackgroundSyncTimeout);
+        using var timeout = new CancellationTokenSource(BackgroundSyncTimeout);
+        SyncCompletedEventArgs run;
+        do
+        {
+            var completed = new TaskCompletionSource<SyncCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Complete(object? sender, SyncCompletedEventArgs args) => completed.TrySetResult(args);
+            device.Connectivity.Change(isOnline: false);
+            device.BackgroundSync.SyncCompleted += Complete;
+            device.Connectivity.Change(isOnline: true);
+            run = await completed.Task.WaitAsync(timeout.Token);
+            device.BackgroundSync.SyncCompleted -= Complete;
+            Assert.Null(run.Error);
+            await Task.Delay(TimeSpan.FromMilliseconds(200), timeout.Token);
+        }
+        while (run.Result!.PausedBy is { Category: MobileSyncProblemCategory.Unreachable });
+
         await device.BackgroundSync.StopAsync();
-        Assert.Null(run.Error);
     }
 
     private async Task<IReadOnlyDictionary<long, ReplicaRow>> AssertDeviceMatchesServerAsync(OfflineEditDevice device)

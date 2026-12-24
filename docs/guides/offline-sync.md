@@ -360,8 +360,10 @@ schema in the selected Honua Server image.
 ## Conflict Resolution
 
 `ConflictStrategy` on `Honua.Sdk.Offline.OfflineSyncEngineOptions` defaults to
-`ManualReview`, so conflicting edits are not silently overwritten. Set it when you
-register offline sync:
+`ManualReview`. A conflict is an edit that the server refuses as one (409 or 412). The
+client does not compare versions itself: when the server accepts an edit to a feature
+that somebody else changed since the download, the edit replaces that change. Set the
+strategy when you register offline sync:
 
 ```csharp wrapper=startup
 using Honua.Sdk.Offline;
