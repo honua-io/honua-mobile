@@ -63,10 +63,10 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         }
 
         Assert.Equal(5, await device.Store.CountPendingAsync());
-        device.Connectivity.Change(isOnline: false);
+        device.Clock.Advance(TimeSpan.FromHours(1));
+        device.Connectivity.IsOnline = false;
         device.StartApp();
         await server.StartAsync();
-        device.Clock.Advance(TimeSpan.FromHours(1));
         await ReturnToTheNetworkAsync(device);
 
         var refused = Assert.Single(await device.Store.ListEditsAsync());
@@ -275,9 +275,9 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         {
             var completed = new TaskCompletionSource<SyncCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             void Complete(object? sender, SyncCompletedEventArgs args) => completed.TrySetResult(args);
-            device.Connectivity.Change(isOnline: false);
+            device.Connectivity.IsOnline = false;
             device.BackgroundSync.SyncCompleted += Complete;
-            device.Connectivity.Change(isOnline: true);
+            device.Connectivity.IsOnline = true;
             run = await completed.Task.WaitAsync(timeout.Token);
             device.BackgroundSync.SyncCompleted -= Complete;
             Assert.Null(run.Error);

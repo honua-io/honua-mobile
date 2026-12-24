@@ -29,8 +29,8 @@ public sealed class HonuaMobileSdkFeatureClient :
     public string ProviderName => "honua-mobile";
 
     /// <summary>
-    /// Whether queries of the source go over gRPC, where <see cref="QueryPagesAsync"/> is one call and the limit of a
-    /// request counts for all its pages. On the other transports each page is a call and the limit is its size.
+    /// Whether queries of the source go over gRPC, where <see cref="QueryPagesAsync"/> without a page size is one call.
+    /// On the other transports each page is a call.
     /// </summary>
     internal bool QueriesOverGrpc(FeatureSource source)
         => string.IsNullOrWhiteSpace(source.CollectionId) && _client.CanUseGrpcForQueries;

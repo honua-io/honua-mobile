@@ -41,7 +41,7 @@ public sealed class FeatureServerEditTests
     [MemberData(nameof(EditNames))]
     public async Task Edit_SendsTheRequestOfTheDotNetClient(string editName)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         using var http = new HttpClient { BaseAddress = server.RestUri };
@@ -58,7 +58,7 @@ public sealed class FeatureServerEditTests
     [Fact]
     public async Task GeoJsonGeometry_IsSentAsGeoServicesJson()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         var feature = Feature with
@@ -82,7 +82,7 @@ public sealed class FeatureServerEditTests
     [Fact]
     public async Task DeletesWithOneUnusableId_SendNothing()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         server.Seed(7, "keep");
@@ -99,7 +99,7 @@ public sealed class FeatureServerEditTests
     [InlineData(OfflineSetup.SdkOverGrpc)]
     public async Task MissingSource_GivesTheSameErrorForQueryAndEdit(OfflineSetup transport)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, transport);
         await server.StartAsync();
         var source = new FeatureSource { ServiceId = "field" };
@@ -166,15 +166,12 @@ public sealed class FeatureServerEditTests
     }
 
     private static HonuaMobileClient CreateClient(HttpStatusCode status, string answer)
-        => new(new FixedAnswer(status, answer), new HonuaMobileClientOptions
+        => new(new StubHttpMessageHandler(_ => new HttpResponseMessage(status)
+        {
+            Content = new StringContent(answer, Encoding.UTF8, "application/json"),
+        }), new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://field.test"),
             PreferGrpcForFeatureEdits = false,
         });
-
-    private sealed class FixedAnswer(HttpStatusCode status, string answer) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(answer, Encoding.UTF8, "application/json") });
-    }
 }

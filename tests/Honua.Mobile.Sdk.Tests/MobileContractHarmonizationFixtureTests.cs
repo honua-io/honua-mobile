@@ -366,7 +366,7 @@ public sealed class MobileContractHarmonizationFixtureTests
     private static ContractFixture LoadFixture()
     {
         var path = Path.Combine(
-            FindRepositoryRoot(),
+            RepositoryRoot.Path,
             "contracts",
             "fixtures",
             "mobile-sdk-contract-harmonization.v1.json");
@@ -378,25 +378,9 @@ public sealed class MobileContractHarmonizationFixtureTests
     private static ContractFamily FindFamily(ContractFixture fixture, string id)
         => fixture.ModelFamilies.Single(family => string.Equals(family.Id, id, StringComparison.Ordinal));
 
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Honua.Mobile.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException("Could not locate Honua.Mobile.sln from the test output directory.");
-    }
-
     private static string LoadSdkTrainVersion()
     {
-        var path = Path.Combine(FindRepositoryRoot(), "Directory.Build.props");
+        var path = Path.Combine(RepositoryRoot.Path, "Directory.Build.props");
         var document = XDocument.Load(path);
         return document.Descendants("HonuaSdkDotNetTrainVersion").Single().Value;
     }

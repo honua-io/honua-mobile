@@ -27,7 +27,7 @@ public sealed class OfflineEditContentTests
     [MemberData(nameof(EditsOnEveryTransport))]
     public async Task QueuedEdit_SendsTheSameBytesAsTheOnlineEdit(OfflineSetup setup, string editName)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         var (kind, edit) = CreateEdits(setup)[editName];
@@ -62,7 +62,7 @@ public sealed class OfflineEditContentTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task DeletingThreeFeaturesOffline_DeletesAllThree(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         for (var objectId = 1; objectId <= 4; objectId++)
@@ -84,7 +84,7 @@ public sealed class OfflineEditContentTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task WaitingDelete_HoldsBackLaterEditsOfEveryFeatureItNames(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.Note.Length == 0 ? EditReply.ServerError : EditReply.Accept,
         };
@@ -106,7 +106,7 @@ public sealed class OfflineEditContentTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task UpdateNamedOnlyByObjectId_KeepsItsPlaceInTheOrder(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.Note == "older" ? EditReply.ServerError : EditReply.Accept,
         };

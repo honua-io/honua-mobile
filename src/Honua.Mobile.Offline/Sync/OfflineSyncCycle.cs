@@ -34,7 +34,7 @@ internal sealed class OfflineSyncCycle
     {
         await _runLock.WaitAsync(ct).ConfigureAwait(false);
         using var activity = MobileSyncTelemetry.ActivitySource.StartActivity("mobile.sync.run");
-        var startedAt = DateTimeOffset.UtcNow;
+        var startedAt = _journal.Now;
         var resultLabel = "canceled";
         try
         {
@@ -142,7 +142,7 @@ internal sealed class OfflineSyncCycle
     private async Task SaveStateAsync(OfflineSyncPhase phase, DateTimeOffset startedAt, string? error, CancellationToken ct)
     {
         var lastSucceededAt = phase == OfflineSyncPhase.Completed
-            ? DateTimeOffset.UtcNow
+            ? _journal.Now
             : (await _journal.GetStateAsync(_packageId, ct: ct).ConfigureAwait(false))?.LastSucceededAtUtc;
         await _journal.SaveStateAsync(
             new OfflineSyncState

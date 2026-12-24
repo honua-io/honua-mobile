@@ -513,7 +513,7 @@ orchestrator.SyncCompleted += (_, run) =>
 ```
 
 An error in a handler is logged and does not stop later runs. A failure entry for a
-download carries the source or package ID in `OperationId`. The registration methods
+download carries the source ID in `OperationId`. The registration methods
 also pass the app's logger to the sync engine.
 
 The mobile sync layer emits:

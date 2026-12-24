@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http;
+
 namespace Honua.Mobile.ServerIntegration.Tests;
 
 /// <summary>A download brings the cache to the state of the server and leaves unsent work alone.</summary>
@@ -34,7 +36,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.NativeReplica, true)]
     public async Task Pull_KeepsLocalEdit(OfflineSetup setup, bool isRejected)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => isRejected ? EditReply.BadRequest : EditReply.ServerError };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => isRejected ? EditReply.BadRequest : EditReply.ServerError };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -64,7 +66,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task Pull_KeepsLocalDelete(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.ServerError };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.ServerError };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -85,7 +87,7 @@ public sealed class OfflineDownloadTests
     public async Task Expiry_KeepsEditedRow(OfflineSetup setup)
     {
         var timeToLive = TimeSpan.FromHours(1);
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup, cacheTtl: timeToLive);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -157,7 +159,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.SdkOverOgc)]
     public async Task PullWithAFeatureLimit_KeepsFeaturesBeyondTheLimit(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup, pageSize: 2, maxFeatureCount: 3);
         foreach (var objectId in new[] { 5, 6, 7 })
         {
@@ -236,7 +238,7 @@ public sealed class OfflineDownloadTests
     [Fact]
     public async Task UploadedAdd_IsShownOnce_WhenTheServerRefusesItsLocalId()
     {
-        await using var server = new EditScenarioServer { ItemIdPrefix = "site-" };
+        await using var server = new FeatureScenarioServer { ItemIdPrefix = "site-" };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -330,6 +332,60 @@ public sealed class OfflineDownloadTests
         Assert.Equal(LayerSize - 2, (await device.ReadCacheAsync()).Count);
     }
 
+    [Fact]
+    public async Task Pull_RemovesServerDeletes_WhenTheServerAllowsFewerRecordsThanTheLookupAsksFor()
+    {
+        await using var server = new FeatureScenarioServer { PageCap = 30, GrpcRecordLimit = 30 };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverGrpc);
+        await server.StartAsync();
+        server.SeedLayer(200);
+        await device.SyncAsync();
+        for (var objectId = 1; objectId <= 150; objectId++)
+        {
+            server.Remove(objectId);
+        }
+
+        Assert.Empty((await device.SyncAsync()).Failures);
+
+        Assert.Equal(Enumerable.Range(151, 50).Select(id => (long)id), (await device.ReadCacheAsync()).Select(row => row.ObjectId).Order());
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    [InlineData(StatusCodes.Status422UnprocessableEntity)]
+    public async Task Pull_RemovesNothing_WhenTheServerRefusesTheLookupForAnotherReasonThanTheId(int status)
+    {
+        await using var server = new FeatureScenarioServer();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        server.SeedLayer(3);
+        await device.SyncAsync();
+        server.Remove(1);
+        server.RefusesQueriesByIdWith = status;
+
+        Assert.Single((await device.SyncAsync()).Failures);
+
+        Assert.Equal([1, 2, 3], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    public async Task SourceThatTheServerDoesNotHave_IsReported_AndLaterSourcesAreDownloaded(OfflineSetup setup)
+    {
+        await using var server = new FeatureScenarioServer { OnlyLayerId = 0 };
+        await using var device = new OfflineEditDevice(server, setup, missingLayerId: 9);
+        await server.StartAsync();
+        server.SeedLayer(3);
+
+        var result = await device.SyncAsync();
+
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal(OfflineEditDevice.MissingSourceId, failure.OperationId);
+        Assert.False(failure.Retryable);
+        Assert.Equal(3, (await device.ReadCacheAsync()).Count);
+    }
+
     [Theory]
     [InlineData(OfflineSetup.SdkOverGrpc)]
     [InlineData(OfflineSetup.SdkOverRest)]
@@ -358,7 +414,7 @@ public sealed class OfflineDownloadTests
     public async Task Pull_DownloadsALayerThatTakesLongerThanTheTimeoutOfOneRequest(OfflineSetup setup)
     {
         var timeout = TimeSpan.FromSeconds(3);
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             InterruptsDownloadAt = _ =>
             {
@@ -401,7 +457,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.SdkOverOgc)]
     public async Task Pull_OfAnEmptyLayer_KeepsOnlyRowsWithQueuedEdits(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.BadRequest };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.BadRequest };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -417,7 +473,7 @@ public sealed class OfflineDownloadTests
     }
 
     /// <summary>Does something once, after the first pages of the next download have arrived.</summary>
-    private static void DuringTheNextDownload(EditScenarioServer server, Func<Task> act)
+    private static void DuringTheNextDownload(FeatureScenarioServer server, Func<Task> act)
     {
         var hasActed = 0;
         server.InterruptsDownloadAt = page =>
@@ -431,9 +487,9 @@ public sealed class OfflineDownloadTests
         };
     }
 
-    private static EditScenarioServer CreateServerWithLayer()
+    private static FeatureScenarioServer CreateServerWithLayer()
     {
-        var server = new EditScenarioServer();
+        var server = new FeatureScenarioServer();
         for (var objectId = 1; objectId <= LayerSize; objectId++)
         {
             server.Seed(objectId, "from the server");

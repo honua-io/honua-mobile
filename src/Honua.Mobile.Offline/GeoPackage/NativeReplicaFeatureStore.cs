@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS honua_features (
     expires_at_utc TEXT,
     download_id TEXT,
     server_id TEXT,
+    has_read_names INTEGER,
     min_x DOUBLE,
     min_y DOUBLE,
     max_x DOUBLE,
@@ -98,6 +99,20 @@ CREATE TABLE IF NOT EXISTS honua_server_features (
     has_changed INTEGER NOT NULL,
     PRIMARY KEY (layer_key, object_id)
 );
+
+CREATE TABLE IF NOT EXISTS honua_feature_names (
+    layer_key TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (layer_key, object_id, name)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_honua_feature_names_name ON honua_feature_names(layer_key, name);
+
+CREATE TRIGGER IF NOT EXISTS honua_features_forget_names AFTER DELETE ON honua_features
+BEGIN
+    DELETE FROM honua_feature_names WHERE layer_key = OLD.layer_key AND object_id = OLD.object_id;
+END;
 
 CREATE TABLE IF NOT EXISTS honua_feature_index_keys (
     index_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,6 +229,11 @@ CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
             connection,
             "CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;",
             ct).ConfigureAwait(false);
+        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "has_read_names", "INTEGER", ct).ConfigureAwait(false);
+        await ExecuteReplicaCommandAsync(
+            connection,
+            "CREATE INDEX IF NOT EXISTS idx_honua_features_unread_names ON honua_features(layer_key) WHERE has_read_names IS NULL;",
+            ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
         await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
@@ -278,7 +298,7 @@ LIMIT 1;
         await RunInWriteTransactionAsync(async connection =>
         {
             var layerKey = await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false);
-            var assigned = await OfflineSyncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
+            var assigned = await _syncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
             if (assigned is not null)
             {
                 await MoveCachedFeatureAsync(connection, assigned, ct).ConfigureAwait(false);
@@ -2440,6 +2460,9 @@ ON CONFLICT(""fid"") DO UPDATE SET
         private readonly SqliteParameter _rtreeMaxXParam;
         private readonly SqliteParameter _rtreeMinYParam;
         private readonly SqliteParameter _rtreeMaxYParam;
+        private readonly SqliteCommand _replaceNamesCmd;
+        private readonly SqliteParameter _namesObjectIdParam;
+        private readonly SqliteParameter _namesParam;
         private readonly SqliteCommand _deleteRtreeCmd;
         private readonly SqliteParameter _deleteRtreeIndexIdParam;
         private readonly SqliteCommand _deleteIndexKeyCmd;
@@ -2458,8 +2481,8 @@ ON CONFLICT(""fid"") DO UPDATE SET
 
             _upsertFeatureCmd = connection.CreateCommand();
             _upsertFeatureCmd.CommandText = @"
-INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, download_id, server_id, min_x, min_y, max_x, max_y)
-VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $download_id, $server_id, $min_x, $min_y, $max_x, $max_y)
+INSERT INTO honua_features (layer_key, object_id, feature_json, geom, updated_at_utc, expires_at_utc, download_id, server_id, has_read_names, min_x, min_y, max_x, max_y)
+VALUES ($layer_key, $object_id, $feature_json, $geom, $updated_at_utc, $expires_at_utc, $download_id, $server_id, TRUE, $min_x, $min_y, $max_x, $max_y)
 ON CONFLICT(layer_key, object_id) DO UPDATE SET
   feature_json = excluded.feature_json,
   geom = excluded.geom,
@@ -2467,6 +2490,7 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
   expires_at_utc = excluded.expires_at_utc,
   download_id = excluded.download_id,
   server_id = excluded.server_id,
+  has_read_names = excluded.has_read_names,
   min_x = excluded.min_x,
   min_y = excluded.min_y,
   max_x = excluded.max_x,
@@ -2485,6 +2509,17 @@ ON CONFLICT(layer_key, object_id) DO UPDATE SET
             _maxXParam = _upsertFeatureCmd.Parameters.Add("$max_x", SqliteType.Real);
             _maxYParam = _upsertFeatureCmd.Parameters.Add("$max_y", SqliteType.Real);
             _upsertFeatureCmd.Prepare();
+
+            _replaceNamesCmd = connection.CreateCommand();
+            _replaceNamesCmd.CommandText = """
+                DELETE FROM honua_feature_names WHERE layer_key = $layer_key AND object_id = $object_id;
+                INSERT OR IGNORE INTO honua_feature_names (layer_key, object_id, name)
+                SELECT $layer_key, $object_id, value FROM json_each($names);
+                """;
+            _replaceNamesCmd.Parameters.AddWithValue("$layer_key", layerKey);
+            _namesObjectIdParam = _replaceNamesCmd.Parameters.Add("$object_id", SqliteType.Integer);
+            _namesParam = _replaceNamesCmd.Parameters.Add("$names", SqliteType.Text);
+            _replaceNamesCmd.Prepare();
 
             _ogcWriter = new OgcFeatureTableRowWriter(connection, tableState);
 
@@ -2566,6 +2601,10 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
             _maxYParam.Value = OfflineSqliteConnectionFactory.ToDbValue(extent?.MaxY);
             await _upsertFeatureCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
+            _namesObjectIdParam.Value = objectId;
+            _namesParam.Value = QueuedFeatureEdits.ToTextNamesJson(OfflineEditFeatureKeys.Read(featureJson));
+            await _replaceNamesCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
             await _ogcWriter.UpsertAsync(objectId, gpkgGeometryBlob, feature.Attributes, ct).ConfigureAwait(false);
 
             _insertIndexKeyObjectIdParam.Value = objectId;
@@ -2600,6 +2639,7 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
         public async ValueTask DisposeAsync()
         {
             await _upsertFeatureCmd.DisposeAsync().ConfigureAwait(false);
+            await _replaceNamesCmd.DisposeAsync().ConfigureAwait(false);
             await _ogcWriter.DisposeAsync().ConfigureAwait(false);
             await _insertIndexKeyCmd.DisposeAsync().ConfigureAwait(false);
             await _selectIndexIdCmd.DisposeAsync().ConfigureAwait(false);

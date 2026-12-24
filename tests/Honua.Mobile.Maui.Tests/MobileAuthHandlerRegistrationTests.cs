@@ -43,7 +43,7 @@ public sealed class MobileAuthHandlerRegistrationTests
         services
             .AddHttpClient("CustomSdkClient", client => client.BaseAddress = new Uri("https://api.honua.test"))
             .AddHttpMessageHandler<HonuaAuthHttpMessageHandler>()
-            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(req =>
             {
                 capturedAuth = req.Headers.Authorization?.ToString();
                 return new HttpResponseMessage(HttpStatusCode.OK);
@@ -131,7 +131,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                 .AddHonuaScenePackageDownload();
 
             services.AddHttpClient(clientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(req =>
                 {
                     capturedAuth = req.Headers.Authorization?.ToString();
                     capturedApiKey = req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values)
@@ -182,7 +182,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                 .AddHonuaScenePackageDownload();
 
             services.AddHttpClient(clientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(req =>
                 {
                     var url = req.RequestUri!.ToString();
                     seen.Add((
@@ -264,7 +264,7 @@ public sealed class MobileAuthHandlerRegistrationTests
                 .AddHonuaScenePackageDownload();
 
             services.AddHttpClient(clientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(req =>
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(req =>
                 {
                     capturedAuth = req.Headers.Authorization?.ToString();
                     capturedApiKey = req.Headers.TryGetValues(HonuaAuthHttpMessageHandler.ApiKeyHeader, out var values)
@@ -309,18 +309,5 @@ public sealed class MobileAuthHandlerRegistrationTests
         }
 
         return current;
-    }
-
-    private sealed class StubHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, HttpResponseMessage> _send;
-
-        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> send)
-        {
-            _send = send;
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(_send(request));
     }
 }

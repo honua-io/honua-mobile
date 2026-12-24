@@ -12,7 +12,7 @@ public sealed class PlatformSmokeScriptTests
     public void PlatformSmokeScript_FailsWithoutServerSettings(string interpreter, string scriptName, params string[] arguments)
     {
         Skip.IfNot(IsInstalled(interpreter), $"{interpreter} is not installed.");
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var startInfo = new ProcessStartInfo(interpreter, [Path.Combine(root, "scripts", scriptName), .. arguments])
         {
             WorkingDirectory = root,
@@ -54,25 +54,5 @@ public sealed class PlatformSmokeScriptTests
         var output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
         return (process.ExitCode, output + error.Result);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var agentsPath = Path.Combine(directory.FullName, "AGENTS.md");
-            var docsPath = Path.Combine(directory.FullName, "docs");
-
-            if (File.Exists(agentsPath) && Directory.Exists(docsPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }

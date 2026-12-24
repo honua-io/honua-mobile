@@ -255,9 +255,17 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
 
         while (true)
         {
-            await _backOnline.WaitAsync(_options.SyncInterval, ct).ConfigureAwait(false);
+            await WaitForNextCycleAsync(ct).ConfigureAwait(false);
             await ExecuteCycleAsync(ct).ConfigureAwait(false);
         }
+    }
+
+    private async Task WaitForNextCycleAsync(CancellationToken ct)
+    {
+        using var interval = new CancellationTokenSource(_options.SyncInterval, _options.TimeProvider);
+        using var intervalOrStop = CancellationTokenSource.CreateLinkedTokenSource(ct, interval.Token);
+        await _backOnline.WaitAsync(intervalOrStop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        ct.ThrowIfCancellationRequested();
     }
 
     private void OnConnectivityChanged(object? sender, EventArgs e)

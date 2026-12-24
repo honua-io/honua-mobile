@@ -71,6 +71,9 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     /// </summary>
     internal void RecordPage(FeatureQueryResult page, OfflineDownload download) => _downloadsByPage.AddOrUpdate(page, download);
 
+    /// <summary>The time on the clock of the queue.</summary>
+    internal DateTimeOffset Now => _queue?.SyncQueue.Now ?? DateTimeOffset.UtcNow;
+
     /// <summary>Records claims and outcomes for the sync run in progress.</summary>
     internal OfflinePushLedger? PushLedger { get; set; }
 
@@ -296,10 +299,12 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
         var reason = checkpoint.Reason ?? "retryable sync failure";
+        // The sync engine adds its delay to the time of the system, which is not always the time of the queue.
+        var retryAfterUtc = Now + (checkpoint.RetryAfterUtc - DateTimeOffset.UtcNow ?? TimeSpan.Zero);
         await _store.MarkRetryAsync(
             checkpoint.OperationId,
             reason,
-            checkpoint.RetryAfterUtc ?? DateTimeOffset.UtcNow,
+            retryAfterUtc,
             ct).ConfigureAwait(false);
         PushLedger?.RecordFailure(new SyncFailure(checkpoint.OperationId, reason, Retryable: true));
     }

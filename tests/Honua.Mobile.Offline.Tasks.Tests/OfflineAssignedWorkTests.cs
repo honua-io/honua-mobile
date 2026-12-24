@@ -650,13 +650,7 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         => new(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
 
     private static HttpClient CreateClient(Func<HttpRequestMessage, Task<HttpResponseMessage>> send)
-        => new(new TaskHandler(send)) { BaseAddress = new Uri(Scope.Server) };
+        => new(new StubHttpMessageHandler((request, _) => send(request))) { BaseAddress = new Uri(Scope.Server) };
 
     public void Dispose() => File.Delete(_path);
-
-    private sealed class TaskHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => send(request);
-    }
 }

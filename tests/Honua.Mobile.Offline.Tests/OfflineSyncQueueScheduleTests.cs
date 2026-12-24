@@ -60,6 +60,20 @@ public sealed class OfflineSyncQueueScheduleTests : IDisposable
     }
 
     [Fact]
+    public async Task ClaimEditsAsync_ClaimOfASyncThatStopped_EndsOnTheClockOfTheQueue()
+    {
+        var leaseTimeout = new GeoPackageSyncStoreOptions { DatabasePath = _databasePath }.InProgressLeaseTimeout;
+        var store = await CreateStoreWithEditAsync("edit");
+        Assert.Single(await store.ClaimEditsAsync(1));
+
+        _clock.Advance(leaseTimeout - TimeSpan.FromSeconds(1));
+        Assert.Empty(await store.ClaimEditsAsync(1));
+        _clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Single(await store.ClaimEditsAsync(1));
+    }
+
+    [Fact]
     public async Task RetryEditAsync_ManualRetryResetsAttemptsAndWait()
     {
         var store = await CreateStoreWithEditAsync("edit");

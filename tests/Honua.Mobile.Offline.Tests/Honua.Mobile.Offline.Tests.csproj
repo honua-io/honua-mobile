@@ -19,11 +19,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="Honua.Mobile.TestSupport" />
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Honua.Mobile.Offline\Honua.Mobile.Offline.csproj" />
+    <ProjectReference Include="..\Honua.Mobile.TestSupport\Honua.Mobile.TestSupport.csproj" />
   </ItemGroup>
 
 </Project>

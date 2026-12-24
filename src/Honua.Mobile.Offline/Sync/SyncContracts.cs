@@ -51,6 +51,11 @@ public sealed class BackgroundSyncOrchestratorOptions
     /// When <see langword="true"/>, the first sync cycle runs immediately on start. Defaults to <see langword="true"/>.
     /// </summary>
     public bool RunImmediately { get; init; } = true;
+
+    /// <summary>
+    /// Clock that measures <see cref="SyncInterval"/>. Defaults to <see cref="TimeProvider.System"/>.
+    /// </summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }
 
 /// <summary>

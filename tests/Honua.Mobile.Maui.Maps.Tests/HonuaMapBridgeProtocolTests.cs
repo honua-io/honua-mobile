@@ -278,7 +278,7 @@ public sealed class HonuaMapBridgeProtocolTests
     [Fact]
     public void HostAndClientMessages_SerializedWireContractMatchesTypeScriptBridgeContract()
     {
-        var repoRoot = FindRepositoryRoot();
+        var repoRoot = RepositoryRoot.Path;
         var tsContract = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Mobile.MapHost", "src", "map-bridge-contract.ts"));
         var tsBridge = File.ReadAllText(Path.Combine(repoRoot, "src", "Honua.Mobile.MapHost", "src", "map-host-bridge.ts"));
 
@@ -438,22 +438,5 @@ public sealed class HonuaMapBridgeProtocolTests
         }
 
         return props;
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                Directory.Exists(Path.Combine(directory.FullName, "src", "Honua.Mobile.MapHost")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }
