@@ -26,12 +26,7 @@ public sealed class RequestFailureTests : IDisposable
     private static readonly Dictionary<string, (string Transport, Func<HonuaMobileClient, CancellationToken, Task> Send)> Requests = new()
     {
         ["query"] = ("feature service", (client, ct) => client.QueryAsync(new FeatureQueryRequest { Source = Layer }, ct)),
-        ["query pages"] = ("feature service", async (client, ct) =>
-        {
-            await foreach (var _ in client.QueryPagesAsync(new FeatureQueryRequest { Source = Layer }, ct))
-            {
-            }
-        }),
+        ["query pages"] = ("feature service", ReadEveryPageAsync),
         ["edit"] = ("feature service", (client, ct) => client.ApplyEditsAsync(new FeatureEditRequest { Source = Layer, DeleteObjectIds = [7] }, ct)),
         ["edit with a key"] = ("feature service", (client, ct) => client.ApplyEditsAsync(new FeatureEditRequest { Source = Layer, DeleteObjectIds = [7] }, "key-1", ct)),
         ["edit through the shared contract"] = ("feature service", (client, ct) =>
@@ -324,6 +319,13 @@ public sealed class RequestFailureTests : IDisposable
 
     private GeoPackageSyncStore CreateStore()
         => new(new GeoPackageSyncStoreOptions { DatabasePath = Path.Combine(_directory, "store.gpkg"), AllowUnencryptedStore = true });
+
+    private static async Task ReadEveryPageAsync(HonuaMobileClient client, CancellationToken ct)
+    {
+        await foreach (var _ in client.QueryPagesAsync(new FeatureQueryRequest { Source = Layer }, ct))
+        {
+        }
+    }
 
     private static FeatureAttachmentAddRequest CreatePhoto()
         => new() { Source = Layer, ObjectId = 7, Name = "photo.jpg", ContentType = "image/jpeg", Content = new MemoryStream([1, 2, 3]) };

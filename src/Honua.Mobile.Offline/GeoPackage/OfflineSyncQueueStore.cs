@@ -928,7 +928,7 @@ WHERE operation_id IN ({idParameters});
         return string.Join(", ", parameterNames);
     }
 
-    private static string ToNonBlankIdsJson(IEnumerable<string> featureIds)
+    internal static string ToNonBlankIdsJson(IEnumerable<string> featureIds)
     {
         var ids = new JsonArray();
         foreach (var id in featureIds.Where(id => !string.IsNullOrWhiteSpace(id)))

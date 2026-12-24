@@ -44,18 +44,22 @@ public sealed class SdkOfflineSyncRunner : IOfflineSyncRunner
 
     private async Task<IReadOnlyList<SyncFailure>> DownloadAsync(CancellationToken ct)
     {
-        try
+        var failures = new List<SyncFailure>();
+        foreach (var source in _manifest.Sources)
         {
-            var pull = await _engine.PullAsync(_manifest, ct).ConfigureAwait(false);
-            return pull.Failures
-                .Select(failure => new SyncFailure(failure.SourceId ?? _manifest.PackageId, failure.Reason, failure.Retryable))
-                .ToArray();
+            try
+            {
+                var pull = await _engine.PullAsync(_manifest with { Sources = [source] }, ct).ConfigureAwait(false);
+                failures.AddRange(pull.Failures.Select(failure => new SyncFailure(source.SourceId, failure.Reason, failure.Retryable)));
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested
+                && ex is HonuaException or OperationCanceledException)
+            {
+                var problem = MobileSyncProblemHelper.FromException(ex);
+                failures.Add(new SyncFailure(source.SourceId, problem.Message, problem.Retryable));
+            }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested
-            && ex is HonuaException or OperationCanceledException)
-        {
-            var problem = MobileSyncProblemHelper.FromException(ex);
-            return [new SyncFailure(_manifest.PackageId, problem.Message, problem.Retryable)];
-        }
+
+        return failures;
     }
 }

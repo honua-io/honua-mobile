@@ -28,6 +28,8 @@ public enum OfflineSetup
 /// <summary>A device set up through the public registration methods, with a clock that the test controls.</summary>
 internal sealed class OfflineEditDevice : IAsyncDisposable
 {
+    /// <summary>The source that comes before the others when the test names a layer that the server does not have.</summary>
+    public const string MissingSourceId = "missing";
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
@@ -44,7 +46,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         int? pageSize = null,
         int? maxFeatureCount = null,
         TimeSpan? cacheTtl = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        int? missingLayerId = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
@@ -80,7 +83,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             OfflineSetup.SdkOverRest => FeatureProtocolIds.GeoServicesFeatureService,
             OfflineSetup.SdkOverOgc => FeatureProtocolIds.OgcFeatures,
             _ => FeatureProtocolIds.Grpc,
-        }, pageSize, maxFeatureCount);
+        }, pageSize, maxFeatureCount, missingLayerId);
         if (setup == OfflineSetup.NativeReplica)
         {
             services.AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, accountScope: "field-user", syncOptions);
@@ -242,7 +245,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         File.Delete(_databasePath);
     }
 
-    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount)
+    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount, int? missingLayerId)
         => new()
         {
             PackageId = PackageId,
@@ -250,24 +253,28 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             Version = "1",
             Sources =
             [
-                new OfflineSourceDescriptor
-                {
-                    SourceId = SourceId,
-                    PageSize = pageSize,
-                    MaxFeatureCount = maxFeatureCount,
-                    Source = new SourceDescriptor
-                    {
-                        Id = SourceId,
-                        Protocol = protocol,
-                        Locator = new SourceLocator
-                        {
-                            ServiceId = _source.ServiceId,
-                            LayerId = _source.LayerId,
-                            CollectionId = _source.CollectionId,
-                        },
-                    },
-                },
+                .. missingLayerId is null
+                    ? Array.Empty<OfflineSourceDescriptor>()
+                    : [CreateSource(MissingSourceId, protocol, _source with { LayerId = missingLayerId })],
+                CreateSource(SourceId, protocol, _source) with { PageSize = pageSize, MaxFeatureCount = maxFeatureCount },
             ],
+        };
+
+    private static OfflineSourceDescriptor CreateSource(string sourceId, string protocol, FeatureSource source)
+        => new()
+        {
+            SourceId = sourceId,
+            Source = new SourceDescriptor
+            {
+                Id = sourceId,
+                Protocol = protocol,
+                Locator = new SourceLocator
+                {
+                    ServiceId = source.ServiceId,
+                    LayerId = source.LayerId,
+                    CollectionId = source.CollectionId,
+                },
+            },
         };
 }
 

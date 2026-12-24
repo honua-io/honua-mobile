@@ -39,8 +39,14 @@ public sealed partial class FeatureScenarioServer
     /// <summary>Whether every gRPC query loses its connection, while the REST transports work.</summary>
     public bool InterruptsGrpcQueries { get; set; }
 
+    /// <summary>When set, a gRPC query that asks for more features at once than this is refused.</summary>
+    public int? GrpcRecordLimit { get; set; }
+
     /// <summary>Whether a query for features by their IDs loses its connection.</summary>
     public bool InterruptsQueriesById { get; set; }
+
+    /// <summary>When set, the HTTP status that refuses every query for features by their IDs.</summary>
+    public int? RefusesQueriesByIdWith { get; set; }
 
     /// <summary>Whether a query for features by their IDs gets an empty page, although more features follow.</summary>
     public bool HoldsBackFeaturesById { get; set; }
@@ -160,6 +166,12 @@ public sealed partial class FeatureScenarioServer
 
         if (await IsRefusedAsync(context, request.LayerId))
         {
+            return null;
+        }
+
+        if (request.ResultRecordCountLong > GrpcRecordLimit)
+        {
+            Refuse(context, StatusCodes.Status400BadRequest, "the limit is above the record limit of the layer");
             return null;
         }
 
@@ -306,6 +318,12 @@ public sealed partial class FeatureScenarioServer
     {
         if (page.IsQueryById)
         {
+            if (RefusesQueriesByIdWith is { } status)
+            {
+                Refuse(context, status, "the query is refused");
+                return true;
+            }
+
             if (!InterruptsQueriesById)
             {
                 return false;

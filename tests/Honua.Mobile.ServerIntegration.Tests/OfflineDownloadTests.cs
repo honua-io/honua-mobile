@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http;
+
 namespace Honua.Mobile.ServerIntegration.Tests;
 
 /// <summary>A download brings the cache to the state of the server and leaves unsent work alone.</summary>
@@ -328,6 +330,60 @@ public sealed class OfflineDownloadTests
         server.HoldsBackFeaturesById = false;
         Assert.Empty((await device.SyncAsync()).Failures);
         Assert.Equal(LayerSize - 2, (await device.ReadCacheAsync()).Count);
+    }
+
+    [Fact]
+    public async Task Pull_RemovesServerDeletes_WhenTheServerAllowsFewerRecordsThanTheLookupAsksFor()
+    {
+        await using var server = new FeatureScenarioServer { PageCap = 30, GrpcRecordLimit = 30 };
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverGrpc);
+        await server.StartAsync();
+        server.SeedLayer(200);
+        await device.SyncAsync();
+        for (var objectId = 1; objectId <= 150; objectId++)
+        {
+            server.Remove(objectId);
+        }
+
+        Assert.Empty((await device.SyncAsync()).Failures);
+
+        Assert.Equal(Enumerable.Range(151, 50).Select(id => (long)id), (await device.ReadCacheAsync()).Select(row => row.ObjectId).Order());
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    [InlineData(StatusCodes.Status422UnprocessableEntity)]
+    public async Task Pull_RemovesNothing_WhenTheServerRefusesTheLookupForAnotherReasonThanTheId(int status)
+    {
+        await using var server = new FeatureScenarioServer();
+        await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
+        await server.StartAsync();
+        server.SeedLayer(3);
+        await device.SyncAsync();
+        server.Remove(1);
+        server.RefusesQueriesByIdWith = status;
+
+        Assert.Single((await device.SyncAsync()).Failures);
+
+        Assert.Equal([1, 2, 3], (await device.ReadCacheAsync()).Select(row => row.ObjectId));
+    }
+
+    [Theory]
+    [InlineData(OfflineSetup.SdkOverGrpc)]
+    [InlineData(OfflineSetup.SdkOverRest)]
+    public async Task SourceThatTheServerDoesNotHave_IsReported_AndLaterSourcesAreDownloaded(OfflineSetup setup)
+    {
+        await using var server = new FeatureScenarioServer { OnlyLayerId = 0 };
+        await using var device = new OfflineEditDevice(server, setup, missingLayerId: 9);
+        await server.StartAsync();
+        server.SeedLayer(3);
+
+        var result = await device.SyncAsync();
+
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal(OfflineEditDevice.MissingSourceId, failure.OperationId);
+        Assert.False(failure.Retryable);
+        Assert.Equal(3, (await device.ReadCacheAsync()).Count);
     }
 
     [Theory]
