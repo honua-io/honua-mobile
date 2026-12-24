@@ -23,6 +23,7 @@ class ServerAddressTests(unittest.TestCase):
             "", "  ", "honua.example.com", "http://honua.example.com", "https://", "https:///maps", " https://honua.example.com",
             "https://user:password@honua.example.com", "https://honua.example.com?key=1", "https://honua.example.com#maps",
             "https://honua.example.com:port", "https://honua example.com",
+            "https://.", "https://honua\\example.com", "https://honua.example.com?", "https://honua.example.com#",
         )
         for address in refused:
             with self.subTest(address):

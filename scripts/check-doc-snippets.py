@@ -5,7 +5,7 @@
 """Compile every C# and XAML block of the documents against the packed packages.
 
 Every opening fence names its language. A C# or XAML block is a complete file, or a fragment that names the file in
-tests/Honua.Mobile.DocSnippets/wrappers that it belongs in: ```csharp wrapper=services. The blocks of a page compile
+tests/Honua.Mobile.DocSnippets/wrappers that it belongs in: ```csharp wrapper=startup. The blocks of a page compile
 together, so a page can show a XAML page and its code. XML blocks must be well formed. Nothing can be skipped.
 """
 
@@ -34,9 +34,9 @@ SNIPPET = {"csharp": "//#snippet", "xaml": "<!--#snippet-->"}
 SUFFIX = {"csharp": ".cs", "xaml": ".xaml"}
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<quote>(?:>[ \t]*)*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^`]*)$")
 USING = re.compile(r"\s*using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>, ]+)?;\s*")
-OTHER_LANGUAGES = {"bash", "json", "markdown", "powershell", "sh", "text", "xml", "yaml"}
+OTHER_LANGUAGES = {"bash", "json", "markdown", "mermaid", "powershell", "sh", "text", "typescript", "xml", "yaml"}
 CSHARP_CODE = re.compile(
-    r"^\s*(?:using [A-Z][\w.]*;|(?:var|await|public|private|protected|internal)\s.*[;=(){]\s*$|await [\w.]+\()"
+    r"^\s*(?:using [A-Z][\w.]*;|(?:var|await|public|private|protected|internal)\s.*[;={]\s*$|await [\w.]+\()"
     r"|\bnew Honua\w+\s*[({]|\bbuilder\.\w+\.?\w*\(|\bservices\.Add\w+\(", re.MULTILINE)
 MAUI_MARKUP = re.compile(
     r"clr-namespace:|<honua:|schemas\.microsoft\.com/dotnet/2021/maui|\bx:(?:Key|Name|Class|DataType)="
@@ -132,7 +132,7 @@ def create_block(page: str, line: int, info: list[str], code: str) -> Block:
         raise SnippetError(f"{place}: name the language of the block, or text")
     language = LANGUAGES.get(info[0].lower(), info[0].lower())
     if language not in SNIPPET and language not in OTHER_LANGUAGES:
-        raise SnippetError(f"{place}: '{info[0]}' is not a language that documents use")
+        raise SnippetError(f"{place}: '{info[0]}' is not in the list of languages of this check")
     block = Block(page, line, language, code)
     for option in info[1:]:
         if language not in SNIPPET or not (match := re.fullmatch(r"wrapper=([a-z][a-z0-9-]*)", option)):

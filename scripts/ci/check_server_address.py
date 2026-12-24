@@ -18,12 +18,10 @@ def is_server_address(address: str) -> bool:
         return False
     return (
         address.isprintable()
-        and " " not in address
+        and not set(" \\?#") & set(address)
         and parts.scheme == "https"
-        and bool(parts.hostname)
+        and bool((parts.hostname or "").strip("."))
         and "@" not in parts.netloc
-        and not parts.query
-        and not parts.fragment
     )
 
 

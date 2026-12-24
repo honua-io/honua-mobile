@@ -66,15 +66,18 @@ class ReadBlocksTests(unittest.TestCase):
     def test_an_unknown_language_is_refused(self) -> None:
         for label in ("c-sharp", "java"):
             with self.subTest(label=label):
-                self.assert_refused(f"```{label}\na\n```\n", "is not a language")
+                self.assert_refused(f"```{label}\na\n```\n", "is not in the list of languages")
 
     def test_code_outside_of_a_fence_is_refused(self) -> None:
         for code in ("    await client.QueryAsync(request);", "\tvar count = 1;", "<pre>Run();</pre>"):
             with self.subTest(code=code):
                 self.assert_refused(f"Text\n\n{code}\n", "put code in a fence")
 
+    def test_prose_in_a_nested_list_is_accepted(self) -> None:
+        self.assertEqual([], self.read("- networks\n\n    public in some places (for example a VPN)\n")[1])
+
     def test_text_that_only_looks_like_code_is_accepted(self) -> None:
-        for block in ("text\n1 change waits", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):
+        for block in ("text\n1 change waits", "text\nawait the answer of the server (at most 10 s)", "typescript\nconst a = 1;", "mermaid\ngraph TD", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):
             with self.subTest(block=block):
                 self.assertEqual([], self.read(f"```{block}\n```\n")[1])
 

@@ -37,4 +37,4 @@ for package in Honua.Mobile.Sdk Honua.Mobile.Offline Honua.Mobile.Maui Honua.Mob
     -p:PackageVersion="${version}" -p:Version="${version}" -verbosity:quiet
 done
 dotnet pack src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj --configuration Release --output "${feed}" \
-  -p:PackageVersion="${version}" -p:Version="${version}" -p:HonuaMapsLocalPackage=true "${platforms[@]}" -verbosity:quiet
+  -p:PackageVersion="${version}" -p:Version="${version}" -p:HonuaMapsLocalPackage=true ${platforms[@]+"${platforms[@]}"} -verbosity:quiet
