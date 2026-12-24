@@ -1,16 +1,11 @@
 # Honua Mobile SDK API Reference
 
-The Honua Mobile SDK ships as a set of focused .NET libraries. There is no
-`Honua.Mobile.Core` namespace; this page links the real entrypoint and
-namespaces.
+The Honua Mobile SDK ships as a set of focused .NET libraries.
 
 ## Entrypoint
 
-The primary client class is:
-
-```csharp
-public sealed class Honua.Mobile.Sdk.HonuaMobileClient : IDisposable, IAsyncDisposable
-```
+The primary client class is `Honua.Mobile.Sdk.HonuaMobileClient`. Dispose it, or let the
+container do so.
 
 `HonuaMobileClient` owns gRPC-first transport with opt-in REST fallback, auth
 integration, scene metadata, and `CreateAuthenticatedHttpHandler(...)` for
