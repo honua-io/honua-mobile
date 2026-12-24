@@ -8,8 +8,12 @@ namespace Honua.Mobile.Maui.Annotations;
 /// </summary>
 public enum HonuaAnnotationType
 {
+    /// <summary>One position.</summary>
     Point,
+    /// <summary>A line through two or more positions.</summary>
     Polyline,
+    /// <summary>An area inside a ring of positions.</summary>
     Polygon,
+    /// <summary>Text at one position.</summary>
     Text,
 }

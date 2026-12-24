@@ -24,20 +24,26 @@ public enum HonuaNativeMapLayerKind
 /// </summary>
 public sealed record HonuaNativeMapProjection
 {
+    /// <summary>Longitude and latitude in degrees.</summary>
     public const string Wgs84 = "EPSG:4326";
 
     /// <summary>WGS84 with longitude first on every server. OGC API Features servers read EPSG:4326 as latitude first.</summary>
     public const string Crs84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 
+    /// <summary>Web Mercator, in metres.</summary>
     public const string WebMercator = "EPSG:3857";
 
+    /// <summary>CRS of the data.</summary>
     public string SourceCrs { get; init; } = Wgs84;
 
+    /// <summary>CRS of the map.</summary>
     public string DisplayCrs { get; init; } = WebMercator;
 
+    /// <summary>Whether the data must be projected to be drawn on the map.</summary>
     public bool RequiresProjection =>
         !string.Equals(SourceCrs, DisplayCrs, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Throws when a CRS is empty.</summary>
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(SourceCrs);
@@ -50,26 +56,37 @@ public sealed record HonuaNativeMapProjection
 /// </summary>
 public sealed record HonuaNativeMapLayer
 {
+    /// <summary>Identifier that is unique within the scene.</summary>
     public required string Id { get; init; }
 
+    /// <summary>Whether the layer holds features or tiles.</summary>
     public HonuaNativeMapLayerKind Kind { get; init; } = HonuaNativeMapLayerKind.Feature;
 
+    /// <summary>Service and layer that the data comes from.</summary>
     public required SourceDescriptor Source { get; init; }
 
+    /// <summary>CRS of the data and of the map.</summary>
     public HonuaNativeMapProjection Projection { get; init; } = new();
 
+    /// <summary>Whether the layer is loaded and drawn.</summary>
     public bool IsVisible { get; init; } = true;
 
+    /// <summary>Drawing order. Layers with a higher value are drawn on top.</summary>
     public int ZIndex { get; init; }
 
+    /// <summary>Expression that selects features, or <see langword="null"/> for all of them.</summary>
     public string? Filter { get; init; }
 
+    /// <summary>Language of <see cref="Filter"/>.</summary>
     public FeatureFilterLanguage FilterLanguage { get; init; } = FeatureFilterLanguage.ProviderDefault;
 
+    /// <summary>Names of the fields to load. The default loads every field.</summary>
     public IReadOnlyList<string> OutFields { get; init; } = ["*"];
 
+    /// <summary>Drawing options that the renderer understands.</summary>
     public IReadOnlyDictionary<string, object?> RendererHints { get; init; } = new Dictionary<string, object?>();
 
+    /// <summary>Throws when the layer is not complete.</summary>
     public void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Id);
@@ -87,10 +104,13 @@ public sealed record HonuaNativeMapLayer
 /// </summary>
 public sealed record HonuaNativeMapScene
 {
+    /// <summary>Layers to draw.</summary>
     public IReadOnlyList<HonuaNativeMapLayer> Layers { get; init; } = [];
 
+    /// <summary>Annotations to draw above the layers.</summary>
     public IReadOnlyList<HonuaAnnotation> Annotations { get; init; } = [];
 
+    /// <summary>Throws when a layer is not complete or two layers have the same identifier.</summary>
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(Layers);
@@ -115,14 +135,19 @@ public sealed record HonuaNativeMapScene
 /// </summary>
 public sealed record HonuaNativeMapViewState
 {
+    /// <summary>Part of the world that is visible.</summary>
     public required FeatureBoundingBox Extent { get; init; }
 
+    /// <summary>CRS of the map.</summary>
     public string DisplayCrs { get; init; } = HonuaNativeMapProjection.WebMercator;
 
+    /// <summary>Clockwise rotation of the map in degrees.</summary>
     public double? RotationDegrees { get; init; }
 
+    /// <summary>Scale of the map as the number after 1:.</summary>
     public double? ScaleDenominator { get; init; }
 
+    /// <summary>Throws when the bounds are not finite or not in order, or the scale is not positive.</summary>
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(Extent);
@@ -158,8 +183,10 @@ public sealed record HonuaNativeMapViewState
 /// </summary>
 public interface IHonuaNativeMapAdapter
 {
+    /// <summary>Prepares the map for the layers of a scene.</summary>
     Task ApplySceneAsync(HonuaNativeMapScene scene, CancellationToken ct = default);
 
+    /// <summary>Moves the map to a view.</summary>
     Task SetViewAsync(HonuaNativeMapViewState view, CancellationToken ct = default);
 
     /// <summary>Draws the features of one layer.</summary>
@@ -176,5 +203,6 @@ public interface IHonuaNativeMapAdapter
         string? featuresCrs = null,
         CancellationToken ct = default);
 
+    /// <summary>Replaces the annotations on the map.</summary>
     Task RenderAnnotationsAsync(IReadOnlyList<HonuaAnnotation> annotations, CancellationToken ct = default);
 }

@@ -34,7 +34,7 @@ packages (from `.csproj` files under `src/`, `apps/`, `tests/`):
 | `Honua.Sdk.Abstractions` | Interfaces and DTOs shared across SDK clients, including `Honua.Sdk.Offline.Abstractions` contracts for feature storage, change journals, sync checkpoints, sync state, and offline package manifests. |
 | `Honua.Sdk.Geometry` | Shared geometry and spatial-reference operations used by the MAUI integration. |
 | `Honua.Sdk.Grpc` | gRPC transport and mobile-side request converters. |
-| `Honua.Sdk.GeoServices` | ArcGIS-compatible FeatureServer + routing client implementations. |
+| `Honua.Sdk.GeoServices` | GeoServices REST FeatureServer + routing client implementations. |
 | `Honua.Sdk.OgcFeatures` | OGC API Features client (models, conversion, exceptions). |
 | `Honua.Sdk.Scenes` | 3D scene client and scene-specific exceptions. |
 | `Honua.Sdk.Field` | Field forms (`FormDefinition`, `FormField`, `FormFieldType`) and `FieldRecord` types. |

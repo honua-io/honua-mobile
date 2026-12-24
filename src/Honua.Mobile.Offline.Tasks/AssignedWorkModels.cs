@@ -101,9 +101,13 @@ public sealed record AssignedWorkScope(string Server, string AccountSubject, str
 /// <summary>The durable outcome of replaying an assigned-work command.</summary>
 public enum AssignedCommandStatus
 {
+    /// <summary>Not sent yet, or the outcome is not known.</summary>
     Pending,
+    /// <summary>The server accepted the command.</summary>
     Confirmed,
+    /// <summary>The task changed on the server first.</summary>
     Conflict,
+    /// <summary>The server refused the command.</summary>
     Rejected
 }
 
@@ -276,12 +280,19 @@ public sealed record AssignedWorkReplayOptions
 /// <summary>Lifecycle stage reported for each command during replay.</summary>
 public enum AssignedWorkReplayStage
 {
+    /// <summary>The command is next.</summary>
     Starting,
+    /// <summary>A file is being uploaded.</summary>
     StagingAttachment,
+    /// <summary>The command is being sent.</summary>
     Submitting,
+    /// <summary>The command is being sent again after a failure.</summary>
     Retrying,
+    /// <summary>The server answered.</summary>
     Completed,
+    /// <summary>The command could not be sent.</summary>
     Failed,
+    /// <summary>The command was left for a later replay.</summary>
     Skipped
 }
 

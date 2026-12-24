@@ -7,8 +7,9 @@ namespace Honua.Mobile.Offline.Archives;
 
 /// <summary>
 /// Read-only, seekable <see cref="Stream"/> bounded to a byte slice of a <see cref="SafeFileHandle"/>.
-/// Calls <see cref="SafeHandle.DangerousAddRef"/> on construction and <see cref="SafeHandle.DangerousRelease"/>
-/// on disposal so archive eviction or catalog disposal never invalidates an in-flight asynchronous read.
+/// Calls <see cref="System.Runtime.InteropServices.SafeHandle.DangerousAddRef"/> on construction and
+/// <see cref="System.Runtime.InteropServices.SafeHandle.DangerousRelease"/> on disposal so archive eviction or catalog
+/// disposal never invalidates an in-flight asynchronous read.
 /// </summary>
 public sealed class HonuaBoundedSafeHandleStream : Stream
 {
@@ -44,7 +45,7 @@ public sealed class HonuaBoundedSafeHandleStream : Stream
         _length = length;
     }
 
-    /// <summary>Finalizer ensuring <see cref="SafeHandle.DangerousRelease"/> runs even if a native consumer drops the stream without disposing it.</summary>
+    /// <summary>Finalizer ensuring <see cref="System.Runtime.InteropServices.SafeHandle.DangerousRelease"/> runs even if a native consumer drops the stream without disposing it.</summary>
     ~HonuaBoundedSafeHandleStream() => Dispose(disposing: false);
 
     /// <inheritdoc />

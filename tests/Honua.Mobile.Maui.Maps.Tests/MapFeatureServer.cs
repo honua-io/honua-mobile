@@ -31,6 +31,9 @@ internal sealed record MapFeatureServerOptions
     /// <summary>OGC API Features answers link to a next page, which is empty after the last feature.</summary>
     public bool AlwaysLinksToNextPage { get; init; }
 
+    /// <summary>Every OGC API Features answer after the first links to itself as the next page.</summary>
+    public bool RepeatsNextLink { get; init; }
+
     /// <summary>Answers every page with the first features on the REST transports.</summary>
     public bool IgnoresOffset { get; init; }
 
@@ -141,7 +144,8 @@ internal sealed class MapFeatureServer : IAsyncDisposable
             ? $"{EpsgCrsPrefix}{epsg}"
             : query.GetValueOrDefault("crs", Crs84);
         context.Response.Headers["Content-Crs"] = $"<{crs}>";
-        query["offset"] = (offset + features.Length).ToString(CultureInfo.InvariantCulture);
+        var nextOffset = _options.RepeatsNextLink && offset > 0 ? offset : offset + features.Length;
+        query["offset"] = nextOffset.ToString(CultureInfo.InvariantCulture);
         var next = QueryHelpers.AddQueryString(
             $"{context.Request.Scheme}://{context.Request.Host}{context.Request.Path}",
             query.ToDictionary(pair => pair.Key, pair => (string?)pair.Value));

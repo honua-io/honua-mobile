@@ -5,6 +5,7 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <WarningsAsErrors>$(WarningsAsErrors);RS0030</WarningsAsErrors>
+    <!-- CS1591: a public member without a summary. CS0419, CS1570 to CS1574 and CS1734: a comment that does not match the code. -->
+    <WarningsAsErrors>$(WarningsAsErrors);RS0030;CS1591;CS0419;CS1570;CS1571;CS1572;CS1573;CS1574;CS1734</WarningsAsErrors>
   </PropertyGroup>
 </Project>

@@ -8,5 +8,6 @@ namespace Honua.Mobile.Maui.Diagnostics;
 /// </summary>
 public interface IMobileExceptionReportUploader
 {
+    /// <summary>Sends a report. Returns <see langword="false"/> when the server did not accept it.</summary>
     Task<bool> UploadAsync(MobileExceptionReport report, CancellationToken cancellationToken = default);
 }

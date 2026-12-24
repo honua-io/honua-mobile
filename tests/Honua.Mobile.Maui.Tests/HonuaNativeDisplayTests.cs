@@ -186,6 +186,23 @@ public sealed class HonuaNativeDisplayTests
         Assert.Equal((expectedWest, expectedEast), (bbox.MinX, bbox.MaxX));
     }
 
+    [Theory]
+    [InlineData("EPSG:4269")]
+    [InlineData("EPSG:4167")]
+    [InlineData("EPSG:4258")]
+    [InlineData("EPSG:7844")]
+    [InlineData("http://www.opengis.net/def/crs/EPSG/0/4269")]
+    public void CreateFeatureQuery_ConvertsAViewInAnotherGeographicSystemForOgcSources(string crs)
+    {
+        var layer = new HonuaNativeMapLayer { Id = "parks", Source = CreateSource("parks") };
+        var view = CreateView();
+        view = view with { Extent = view.Extent with { MinX = 170, MaxX = 190, Crs = crs } };
+
+        var query = HonuaNativeMapDisplayController.CreateFeatureQuery(layer, view);
+
+        Assert.Equal(view.Extent with { MaxX = -170, Crs = HonuaNativeMapProjection.Crs84 }, query.Bbox);
+    }
+
     [Fact]
     public async Task RefreshAsync_RejectsDuplicateLayerIds()
     {

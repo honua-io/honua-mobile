@@ -8,7 +8,7 @@ Every offline store is encrypted with SQLCipher unless the app sets
 `AddHonuaSdkGeoPackageOfflineSync` and `AddHonuaNativeGeoPackageOfflineSync` need no
 key in app code:
 
-```csharp
+```csharp wrapper=startup
 builder.Services.AddHonuaSdkGeoPackageOfflineSync(
     new GeoPackageSyncStoreOptions { DatabasePath = offlineDb },
     manifest);
@@ -46,12 +46,12 @@ Without one of them the constructor throws.
 
 ## Keep a store in plaintext
 
-```csharp
-new GeoPackageSyncStoreOptions
+```csharp wrapper=startup
+var storeOptions = new GeoPackageSyncStoreOptions
 {
     DatabasePath = offlineDb,
     AllowUnencryptedStore = true,
-}
+};
 ```
 
 Anyone who can read the app's files can read this store. `AllowUnencryptedStore` cannot be

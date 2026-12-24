@@ -35,11 +35,11 @@ have been removed:
 
 - Legacy offline sync engine & registrations: `Honua.Mobile.Offline.Sync.OfflineSyncEngine`,
   `AddHonuaGeoPackageOfflineSync`, `AddHonuaApiOfflineUploader`,
-  `AddHonuaDeltaReplicaClient`, `HonuaApiOfflineOperationUploader`,
+  `AddHonuaDeltaReplicaClient`, the API operation uploader,
   `DeltaDownloadEngine`, and `DeltaReplicaRegistrationHandler` — use
   `AddHonuaSdkGeoPackageOfflineSync` (with `Honua.Sdk.Offline.OfflineSyncEngine`)
   or `AddHonuaNativeGeoPackageOfflineSync` instead.
-- Legacy raw-JSON feature wrappers: `HonuaMobileClient.QueryFeaturesAsync`,
+- Legacy raw-JSON feature wrappers of the client: `QueryFeaturesAsync`,
   `QueryFeaturesStreamAsync`, `ApplyEditsAsync(ApplyEditsRequest)` — use
   SDK-contract `QueryAsync(FeatureQueryRequest)`, `QueryPagesAsync(...)`, and
   `ApplyEditsAsync(FeatureEditRequest)` instead.

@@ -15,9 +15,9 @@ public sealed partial class HonuaMobileClient
 {
     /// <summary>
     /// Queries features through the SDK provider-neutral feature contract.
-    /// OGC collection sources are handled by <see cref="HonuaOgcFeaturesClient"/>;
+    /// OGC collection sources are handled by <see cref="Honua.Sdk.OgcFeatures.HonuaOgcFeaturesClient"/>;
     /// FeatureServer sources prefer gRPC when configured and otherwise use <see cref="HonuaFeatureServerClient"/>.
-    /// When an OGC server answers in another coordinate system than <see cref="FeatureQueryRequest.OutputCrs"/>, each
+    /// When an OGC server answers in another coordinate system than <see cref="FeatureQueryBase.OutputCrs"/>, each
     /// geometry has a <c>crs</c> member with the identifier that the server states.
     /// </summary>
     /// <param name="request">SDK feature query request.</param>
@@ -81,7 +81,7 @@ public sealed partial class HonuaMobileClient
 
     /// <summary>
     /// Applies feature edits through the SDK provider-neutral feature contract.
-    /// OGC collection sources are handled by <see cref="HonuaOgcFeaturesClient"/>;
+    /// OGC collection sources are handled by <see cref="Honua.Sdk.OgcFeatures.HonuaOgcFeaturesClient"/>;
     /// FeatureServer sources prefer gRPC when configured and otherwise use <see cref="HonuaFeatureServerClient"/>.
     /// </summary>
     /// <param name="request">SDK feature edit request.</param>

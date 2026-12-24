@@ -61,7 +61,8 @@
     <None Include="$(HonuaMapHostDirectory)/**/*" Pack="true" PackagePath="HonuaMapAssets/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <Target Name="ValidateMapsPackage" BeforeTargets="GenerateNuspec">
+  <!-- scripts/pack-local.sh sets HonuaMapsLocalPackage to pack only the targets that it can build. Never publish such a package. -->
+  <Target Name="ValidateMapsPackage" BeforeTargets="GenerateNuspec" Condition="'$(HonuaMapsLocalPackage)' != 'true'">
     <PropertyGroup>
       <_MapsPackFrameworks>;$(TargetFrameworks);</_MapsPackFrameworks>
     </PropertyGroup>

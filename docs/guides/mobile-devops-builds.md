@@ -7,7 +7,7 @@ Their run summaries record the source commit, version, artifact and digest.
 The duplicate field app and its dedicated debug APK workflow have been retired.
 
 Honua Field owns its installable field app builds. The
-[field SDK consolidation journey](field-sdk-consolidation.md#paired-build-test-script)
+[field SDK consolidation journey](field-sdk-consolidation.md)
 records paired SDK/package versions and physical Android/iOS results. A reference
 app build or simulator result does not satisfy that phone journey.
 

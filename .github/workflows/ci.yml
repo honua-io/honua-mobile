@@ -687,6 +687,7 @@ jobs:
           name: mobile-mapview-candidate
           path: |
             ${{ runner.temp }}/checked-maps/*.nupkg
+            ${{ runner.temp }}/checked-maps/*.snupkg
             ${{ runner.temp }}/checked-maps/mobile-build-sha.txt
           if-no-files-found: error
 
@@ -931,6 +932,29 @@ jobs:
       packages: read
     uses: ./.github/workflows/android-native-replica-gate.yml
 
+  doc-snippets:
+    name: Document Snippets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Compile every C# and XAML block against the packed packages
+        run: python3 scripts/check-doc-snippets.py
+
+      - name: Check the names in the text
+        run: >-
+          dotnet test tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
+          --configuration Release --filter "FullyQualifiedName~GuideDocsAccuracyTests"
+          -- RunConfiguration.TreatNoTestsAsError=true
+
   # The one check that the repository requires.
   ci-gate:
     name: CI Gate
@@ -948,6 +972,7 @@ jobs:
       - ios-aot
       - maps-package
       - maps-windows-package
+      - doc-snippets
     if: always()
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -958,7 +983,7 @@ jobs:
         env:
           NEEDS: ${{ toJson(needs) }}
         run: >-
-          python3 scripts/ci/require_jobs.py changes=always
+          python3 scripts/ci/require_jobs.py changes=always doc-snippets=always
           build=core test=core security=core quality-gates=core
           maui-android=platform maui-ios=platform maui-windows=platform android-replica=platform
           ios-aot=packaging maps-package=packaging maps-windows-package=packaging

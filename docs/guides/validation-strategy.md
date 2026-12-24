@@ -16,7 +16,7 @@ re-verify before quoting these numbers in release notes.
 The repository validates the SDK in five concentric layers, from cheapest
 and most reliable inward to most expensive and most operationally gated:
 
-```
+```text
                        Physical device  (installed app acceptance in Honua Field)
                   Cloud acceptance      (manual dispatch)
               Live server (Docker)      (hard-gated on every PR)
@@ -30,7 +30,7 @@ and most reliable inward to most expensive and most operationally gated:
   surfaces with no network or platform dependencies.
 - **Server integration in-process (loopback tests + fixture-config
   tests)** -- a live ASP.NET Core loopback server
-  (`HonuaIntegrationServer`) exercises SDK, Offline,
+  (`tests/Honua.Mobile.ServerIntegration.Tests/HonuaIntegrationServer.cs`) exercises SDK, Offline,
   and exception-reporting HTTP paths via
   `SdkServerIntegrationTests` (3), `OfflineServerIntegrationTests` (3),
   and `MobileDiagnosticsServerIntegrationTests` (2). The same project also
@@ -49,7 +49,7 @@ and most reliable inward to most expensive and most operationally gated:
   merge. When run locally without the env var, the suite reports as
   *Skipped* (Xunit.SkippableFact), not falsely Passed.
 
-  The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-replica-downloads),
+  The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-and-native-replica-downloads),
   synchronizes the replica, and checks that the queued edit and updated generation
   survive reopening the offline store. The configured client adapts new registrations
   to the scalar generation contract supported by the pinned SDK.
@@ -146,6 +146,24 @@ Known coverage gaps, with the owner ticket where one exists:
 
 ## 4. How CI Surfaces Failures
 
+### Code in the documents
+
+`python3 scripts/check-doc-snippets.py` compiles every C# and XAML block of every Markdown
+page against packages that it packs from the checkout. The `doc-snippets` job of `ci.yml`
+runs it on every pull request, also when only a document changed. It needs no mobile workload.
+
+- Every fence names a known language: `csharp`, `xaml`, `xml`, `bash`, `text` and so on. The
+  check also refuses common C# and MAUI markup under another label or outside of a fence.
+  That is a guard against mistakes, not a proof, so choose the label with care.
+- A block is a complete file, or a fragment that names the file in
+  `tests/Honua.Mobile.DocSnippets/wrappers` that it belongs in. Write the name after the
+  language: `wrapper=startup` for service registration, `wrapper=method` for statements,
+  `wrapper=members` for methods, `wrapper=page` and `wrapper=resources` for markup.
+- The complete files of a page compile together, so a page can show markup and its code.
+- There is no option to skip a block, and `#if DEBUG` is the only condition. Describe code that cannot compile in words.
+
+### Local command
+
 The local command that most closely mirrors the PR gate is:
 
 ```bash
@@ -154,7 +172,7 @@ scripts/validate-local.sh
 
 A fresh checkout restores the shared SDK from nuget.org without credentials and
 builds the Mobile libraries from source. The script restores and builds `Honua.Mobile.sln`,
-runs `dotnet test Honua.Mobile.sln` and `Honua.Mobile.Smoke.Tests`, verifies
+runs `dotnet test Honua.Mobile.sln` and `Honua.Mobile.Smoke.Tests`, compiles the code in the documents, verifies
 format for the core source projects, and runs `npm ci`, `npm run typecheck`,
 `npm run build` and `npm test` for `src/Honua.Mobile.MapHost`. Live server, cloud, Android emulator, and iOS
 simulator coverage still use their existing environment variables and hosted

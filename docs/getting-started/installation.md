@@ -1,6 +1,7 @@
 # Installation Guide
 
-This guide will help you install and configure the Honua Mobile SDK for .NET development.
+Install the tools, add the packages to an app and check that the app reaches your server.
+The [tutorial](tutorial.md) then builds a complete app.
 
 ## Prerequisites
 
@@ -34,6 +35,16 @@ release gate restores the complete package set and its `Honua.Sdk.*`
 dependencies anonymously before declaring a mobile release complete. Do not
 add the private GitHub Packages feed to work around a version that is absent
 from nuget.org; use a source checkout until that public cut completes.
+
+This page describes the source in this checkout, which can be newer than the last
+published version. To use the packages of a checkout, build them into a folder, add that
+folder as a NuGet source and install the version that you gave them:
+
+```bash
+npm ci --prefix src/Honua.Mobile.MapHost
+npm run build --prefix src/Honua.Mobile.MapHost
+bash scripts/pack-local.sh ../packages 0.1.0-local --android
+```
 
 ### Select one SQLite provider
 
@@ -131,23 +142,21 @@ Install-Package Honua.Mobile.Sdk -Version 0.1.0
 
 ## Configuration
 
-### 1. Update MauiProgram.cs
+### 1. Register the client
+
+Add the client in `MauiProgram.cs` and name your server:
 
 ```csharp
 using Honua.Mobile.Maui;
-using Honua.Mobile.Offline.GeoPackage;
-using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk;
-using Honua.Sdk.Abstractions.Features;
-using Honua.Sdk.Offline.Abstractions;
+
+namespace MyHonuaApp;
 
 public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder();
-        var offlineDb = Path.Combine(FileSystem.Current.AppDataDirectory, "fielddata.gpkg");
-
         builder.UseMauiApp<App>();
 
         builder.Services
@@ -156,41 +165,16 @@ public static class MauiProgram
                 BaseUri = new Uri("https://honua.example.com"),
                 ApiKey = "your-api-key-here",
             })
-            .AddHonuaSdkGeoPackageOfflineSync(
-                new GeoPackageSyncStoreOptions { DatabasePath = offlineDb },
-                new OfflinePackageManifest
-                {
-                    PackageId = "mobile-offline-field-ops-v1",
-                    Sources =
-                    [
-                        new OfflineSourceDescriptor
-                        {
-                            SourceId = "mobile_offline_demo/FeatureServer/68910",
-                            Source = new SourceDescriptor
-                            {
-                                Id = "mobile-offline-field-sites",
-                                Protocol = FeatureProtocolIds.Grpc,
-                                Locator = new SourceLocator { ServiceId = "mobile_offline_demo", LayerId = 68910 },
-                            },
-                            Where = "1=1",
-                            OutFields = ["objectid", "globalid", "site_name", "status", "priority", "assigned_to", "inspection_date", "sync_version", "offline_action", "notes"],
-                            ReturnGeometry = true,
-                            PageSize = 100,
-                        },
-                    ],
-                })
-            .AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions
-            {
-                SyncInterval = TimeSpan.FromMinutes(5),
-            });
-
-        // Register additional services if needed
-        builder.Services.AddScoped<IMyCustomService, MyCustomService>();
+            .AddTransient<ConnectionPage>();
 
         return builder.Build();
     }
 }
 ```
+
+Leave `ApiKey` out when users sign in. See the [security guide](../guides/security.md).
+To add offline storage and sync, follow the [tutorial](tutorial.md) or the
+[offline sync guide](../guides/offline-sync.md).
 
 ### 2. Platform-Specific Configuration
 
@@ -204,7 +188,6 @@ public static class MauiProgram
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 
     <!-- Network permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -215,7 +198,6 @@ public static class MauiProgram
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <application android:allowBackup="false" android:icon="@mipmap/appicon" android:supportsRtl="true">
-        <!-- Additional configuration -->
     </application>
 
 </manifest>
@@ -239,32 +221,6 @@ public static class MauiProgram
     <key>NSCameraUsageDescription</key>
     <string>This app needs camera access for photo capture and documentation.</string>
 
-    <!-- Photo library -->
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>This app needs photo library access for image management.</string>
-
-    <!-- Microphone (if needed for video) -->
-    <key>NSMicrophoneUsageDescription</key>
-    <string>This app needs microphone access for video capture.</string>
-
-    <!-- App Transport Security -->
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoads</key>
-        <false/>
-        <key>NSExceptionDomains</key>
-        <dict>
-            <key>honua.example.com</key>
-            <dict>
-                <key>NSExceptionRequiresForwardSecrecy</key>
-                <false/>
-                <key>NSExceptionMinimumTLSVersion</key>
-                <string>TLSv1.2</string>
-                <key>NSIncludesSubdomains</key>
-                <true/>
-            </dict>
-        </dict>
-    </dict>
 </dict>
 </plist>
 ```
@@ -286,104 +242,92 @@ public static class MauiProgram
 
 ### 3. Application Configuration
 
-The SDK is configured in code through `HonuaMobileClientOptions` (passed to
-`AddHonuaMobileSdk`), not by binding an `appsettings.json` section. The snippet
-below is an **illustrative** example of how you might keep your own settings in
-`appsettings.json` and read them when constructing the options — the keys are
-your application's, not a schema the SDK binds automatically.
-
-```json
-{
-  "HonuaMobile": {
-    "ServerEndpoint": "https://honua.example.com",
-    "ApiKey": "",
-    "OfflineStorage": {
-      "Enabled": true,
-      "DatabasePath": "honua_offline.gpkg",
-      "MaxSizeBytes": 104857600,
-      "AutoSync": true,
-      "SyncInterval": "00:05:00"
-    },
-    "Logging": {
-      "LogLevel": {
-        "Default": "Information",
-        "Honua": "Debug"
-      }
-    }
-  }
-}
-```
-
-> The IoT/Bluetooth and camera-pipeline settings that previously appeared here
-> were removed: the SDK exposes no Bluetooth/IoT integration and binds no such
-> configuration. See `HonuaMobileClientOptions` for the options the SDK actually
-> reads.
+The SDK is configured in code through `HonuaMobileClientOptions`, which you pass to
+`AddHonuaMobileSdk`. It reads no configuration file. If you keep the address of the server
+in a file of your own, read it before you create the options.
 
 ## Verification
 
-### Test Your Installation
+### Test the connection
 
-Create a simple test page to verify everything is working:
+Add a page that asks the server for one feature. Set the service and layer to one on your
+server. The page turns green only when the server has answered.
+
+`ConnectionPage.xaml`:
+
+```xaml
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage x:Class="MyHonuaApp.ConnectionPage"
+             xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             Title="Connection">
+    <VerticalStackLayout Padding="20" Spacing="20">
+        <Button Text="Test connection" Clicked="OnTestClicked" />
+        <Label x:Name="StatusLabel" Text="Not tested" />
+    </VerticalStackLayout>
+</ContentPage>
+```
+
+`ConnectionPage.xaml.cs`:
 
 ```csharp
-// TestPage.xaml.cs
-using Honua.Mobile.Offline.Sync;
+using Honua.Mobile.Sdk;
+using Honua.Sdk.Abstractions;
+using Honua.Sdk.Abstractions.Features;
 
-namespace MyHonuaApp.Pages;
+namespace MyHonuaApp;
 
-public partial class TestPage : ContentPage
+public partial class ConnectionPage : ContentPage
 {
-    private readonly IOfflineSyncRunner _syncRunner;
+    private readonly HonuaMobileClient _client;
 
-    public TestPage(IOfflineSyncRunner syncRunner)
+    public ConnectionPage(HonuaMobileClient client)
     {
         InitializeComponent();
-        _syncRunner = syncRunner;
+        _client = client;
     }
 
-    private async void OnTestConnectionClicked(object sender, EventArgs e)
+    private async void OnTestClicked(object? sender, EventArgs e) => await TestAsync();
+
+    public async Task TestAsync()
     {
         try
         {
-            StatusLabel.Text = "Testing connection...";
-
-            var result = await _syncRunner.SyncAsync();
-            StatusLabel.Text = $"Sync runner ready: {result.Loaded} queued edits inspected.";
-            StatusLabel.TextColor = Colors.Green;
+            var result = await _client.QueryAsync(new FeatureQueryRequest
+            {
+                Source = new FeatureSource { ServiceId = "mobile_offline_demo", LayerId = 68910 },
+                Limit = 1,
+            });
+            Show($"Connected. Features received: {result.Features.Count}", Colors.Green);
         }
-        catch (Exception ex)
+        catch (HonuaTransportException)
         {
-            StatusLabel.Text = $"❌ Error: {ex.Message}";
-            StatusLabel.TextColor = Colors.Red;
+            Show("The server cannot be reached.", Colors.Red);
         }
+        catch (HonuaException ex)
+        {
+            Show($"The server refused the request: {ex.Message}", Colors.Red);
+        }
+    }
+
+    private void Show(string message, Color color)
+    {
+        StatusLabel.Text = message;
+        StatusLabel.TextColor = color;
     }
 }
 ```
 
-```xml
-<!-- TestPage.xaml -->
+Show the page in `AppShell.xaml`:
+
+```xaml
 <?xml version="1.0" encoding="utf-8" ?>
-<ContentPage x:Class="MyHonuaApp.Pages.TestPage"
-             xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             Title="Honua SDK Test">
-    <StackLayout Padding="20" Spacing="20">
-        <Label Text="Honua Mobile SDK Test"
-               FontSize="24"
-               FontAttributes="Bold"
-               HorizontalOptions="Center" />
-
-        <Button Text="Test Connection"
-                Clicked="OnTestConnectionClicked"
-                BackgroundColor="#007ACC"
-                TextColor="White" />
-
-        <Label x:Name="StatusLabel"
-               Text="Click button to test connection"
-               FontSize="16"
-               HorizontalOptions="Center" />
-    </StackLayout>
-</ContentPage>
+<Shell x:Class="MyHonuaApp.AppShell"
+       xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+       xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+       xmlns:local="clr-namespace:MyHonuaApp">
+    <ShellContent Title="Connection" ContentTemplate="{DataTemplate local:ConnectionPage}" />
+</Shell>
 ```
 
 ### Build and Run
@@ -400,35 +344,15 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 ## Troubleshooting
 
-### Common Issues
-
-**Issue: Package not found**
-```
-Solution: Ensure you're using the latest package source
-dotnet nuget add source https://api.nuget.org/v3/index.json -n nuget.org
-```
-
-**Issue: Build errors on Android**
-```
-Solution: Update Android SDK and build tools
-- Open Android SDK Manager
-- Update to latest SDK Platform and Build-Tools
-- Update Android Emulator if needed
-```
-
-**Issue: iOS simulator not starting**
-```
-Solution: Reset iOS Simulator
-- iOS Simulator → Device → Erase All Content and Settings
-- Restart Xcode and Visual Studio
-```
-
-**Issue: Bluetooth permissions on Android 12+**
-```
-Solution: Add runtime permission request
-[assembly: UsesPermission(Android.Manifest.Permission.BluetoothConnect)]
-[assembly: UsesPermission(Android.Manifest.Permission.BluetoothScan)]
-```
+- **A package is not found**: list the sources with `dotnet nuget list source`. nuget.org
+  must be one of them. A version that you built yourself also needs its folder.
+- **Restore reports NU1605 for `Microsoft.Maui.Controls`**: the installed workload is older
+  than the MAUI version that Honua needs. Add the version that the message names, for
+  example `dotnet add package Microsoft.Maui.Controls --version 11.0.10`.
+- **The Android build fails**: install the platform and build tools for the API level that
+  the error names.
+- **The connection test fails**: see
+  [the app cannot reach the server](../guides/troubleshooting.md#the-app-cannot-reach-the-server).
 
 ### Getting Help
 
@@ -441,14 +365,6 @@ If you encounter issues:
 
 ## Next Steps
 
-Once installation is complete:
-
-1. 📖 **[Follow the Tutorial](tutorial.md)** - Build your first app
-2. 🎯 **[Explore Examples](../../examples/)** - See real-world implementations
-3. 📚 **[Read API Documentation](../api/core.md)** - Learn the SDK APIs
-
----
-
-**Ready to start building? Let's create your first Honua mobile app!**
-
-**[➡️ Next: Quick Start Tutorial](tutorial.md)**
+1. [Tutorial](tutorial.md): build an app that works offline
+2. [Examples](../../examples/): runnable samples
+3. [API reference](../api/core.md)

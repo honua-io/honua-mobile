@@ -12,6 +12,7 @@ namespace Honua.Mobile.Maui.Annotations;
 [TypeConverter(typeof(HonuaMapCoordinateTypeConverter))]
 public readonly record struct HonuaMapCoordinate
 {
+    /// <summary>Creates a coordinate from degrees. Latitude is from -90 to 90 and longitude from -180 to 180.</summary>
     public HonuaMapCoordinate(double latitude, double longitude)
     {
         if (double.IsNaN(latitude) || double.IsInfinity(latitude) || latitude is < -90 or > 90)
@@ -28,8 +29,10 @@ public readonly record struct HonuaMapCoordinate
         Longitude = longitude;
     }
 
+    /// <summary>Degrees north of the equator.</summary>
     public double Latitude { get; }
 
+    /// <summary>Degrees east of Greenwich.</summary>
     public double Longitude { get; }
 
     /// <summary>

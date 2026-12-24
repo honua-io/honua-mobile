@@ -92,7 +92,7 @@ Required access fields:
 - Do not put bearer tokens, API keys, or header JSON into DOM attributes.
 - Prefer signed URL query strings or signed path prefixes over cookies.
 
-```csharp
+```csharp wrapper=method
 var resolvedScene = await client.Scenes.ResolveSceneAsync("downtown-honolulu");
 
 if (resolvedScene.Access is { IsBrowserSafe: false })
