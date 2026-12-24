@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
 using Honua.Mobile.Sdk.Auth;
@@ -159,9 +160,7 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         Assert.Equal(1, await device.Store.CountPendingAsync());
         Assert.Empty((await device.SyncAsync()).Failures);
 
-        var keys = (await server.ReadProxyLogAsync())
-            .Where(entry => entry.GetProperty("event").GetString() == "request"
-                && entry.GetProperty("path").GetString()!.EndsWith("applyEdits", StringComparison.OrdinalIgnoreCase))
+        var keys = (await ReadSentEditsAsync())
             .Select(entry => entry.GetProperty("headerSha256").GetProperty("idempotency-key").GetString())
             .ToArray();
         Assert.Equal(2, keys.Length);
@@ -181,6 +180,7 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
 
         var reported = Assert.Single(await device.Store.ListEditsAsync());
         Assert.Equal(EditId("add"), reported.OperationId);
+        Assert.Single(await ReadSentEditsAsync());
         Assert.Single((await ReadServerRowsAsync()).Values, row => row.Name == "added once");
     }
 
@@ -224,6 +224,13 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         Assert.Empty((await device.SyncAsync()).Failures);
         Assert.Equal("mine", (await AssertDeviceMatchesServerAsync(device))[RowThatTheDeviceChanges].Status);
     }
+
+    private async Task<IReadOnlyList<JsonElement>> ReadSentEditsAsync()
+        => (await server.ReadProxyLogAsync())
+            .Where(entry => entry.GetProperty("event").GetString() == "request"
+                && entry.GetProperty("method").GetString() == "POST"
+                && Regex.IsMatch(entry.GetProperty("path").GetString()!, EditPath))
+            .ToArray();
 
     private string EditId(string name) => $"{_editPrefix}-{name}";
 
