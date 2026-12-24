@@ -278,7 +278,7 @@ LIMIT 1;
         await RunInWriteTransactionAsync(async connection =>
         {
             var layerKey = await OfflineSyncQueueStore.ReadLayerKeyAsync(connection, operationId, ct).ConfigureAwait(false);
-            var assigned = await OfflineSyncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
+            var assigned = await _syncQueueStore.MarkUploadedCoreAsync(connection, operationId, serverFeatureIds, ct).ConfigureAwait(false);
             if (assigned is not null)
             {
                 await MoveCachedFeatureAsync(connection, assigned, ct).ConfigureAwait(false);

@@ -12,6 +12,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Maui.Hosting;
 using IOfflineSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -51,7 +52,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             : new FeatureSource { ServiceId = "field", LayerId = 0 };
         var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
-            .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
+            .AddSingleton<IConnectivityStateProvider>(Connectivity)
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
                 BaseUri = server.RestUri,
@@ -89,8 +90,17 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest, syncOptions);
         }
 
-        services.AddHonuaBackgroundSync();
+        services.AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions { TimeProvider = Clock });
         _services = services.BuildServiceProvider();
+    }
+
+    /// <summary>Starts the app the way .NET MAUI does, which starts background sync.</summary>
+    public void StartApp()
+    {
+        foreach (var initializer in _services.GetServices<IMauiInitializeService>())
+        {
+            initializer.Initialize(_services);
+        }
     }
 
     /// <summary>Ends the app and starts it again with the same database.</summary>
@@ -101,6 +111,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     }
 
     public AdjustableClock Clock { get; } = new();
+
+    public SwitchableConnectivity Connectivity { get; } = new();
 
     public EngineLogProvider EngineLog { get; } = new();
 
@@ -259,15 +271,22 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         };
 }
 
-internal sealed class OnlineConnectivity : IConnectivityStateProvider
+/// <summary>Network state that a test switches.</summary>
+internal sealed class SwitchableConnectivity : IConnectivityStateProvider
 {
-    public event EventHandler? ConnectivityChanged
-    {
-        add { }
-        remove { }
-    }
+    private bool _isOnline = true;
 
-    public bool IsOnline => true;
+    public event EventHandler? ConnectivityChanged;
+
+    public bool IsOnline
+    {
+        get => _isOnline;
+        set
+        {
+            _isOnline = value;
+            ConnectivityChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 }
 
 /// <summary>Counts the messages that the sync engine writes to the app's log.</summary>
@@ -292,15 +311,6 @@ internal sealed class EngineLogProvider : ILoggerProvider, ILogger
     public void Dispose()
     {
     }
-}
-
-internal sealed class AdjustableClock : TimeProvider
-{
-    private TimeSpan _offset;
-
-    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + _offset;
-
-    public void Advance(TimeSpan by) => _offset += by;
 }
 
 /// <summary>Gives no token while the user is signed in and fails when the session has ended.</summary>

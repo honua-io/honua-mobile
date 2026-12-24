@@ -327,7 +327,7 @@ AND NOT EXISTS (
 
     /// <summary>Records an upload inside the caller's transaction.</summary>
     /// <returns>The object ID that the server gave to a feature added offline, or null when no local ID changes.</returns>
-    internal static async Task<AssignedObjectId?> MarkUploadedCoreAsync(
+    internal async Task<AssignedObjectId?> MarkUploadedCoreAsync(
         SqliteConnection connection, string operationId, IReadOnlyList<string> serverFeatureIds, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
@@ -342,7 +342,7 @@ FROM honua_sync_queue WHERE operation_id = $operation_id;
 ";
         insert.Parameters.AddWithValue("$operation_id", operationId);
         insert.Parameters.AddWithValue("$ids", ToNonBlankIdsJson(serverFeatureIds));
-        insert.Parameters.AddWithValue("$uploaded_at", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        insert.Parameters.AddWithValue("$uploaded_at", Now.ToString("O", CultureInfo.InvariantCulture));
         var inserted = await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         if (inserted == 0 && !await AcknowledgementExistsAsync(connection, operationId, ct).ConfigureAwait(false))
         {
@@ -617,11 +617,11 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
 
     /// <summary>A claim from before this time belongs to a sync that stopped, so its edit can be claimed again.</summary>
     internal DateTimeOffset StaleClaimCutoffUtc
-        => DateTimeOffset.UtcNow - (_connectionFactory.Options.InProgressLeaseTimeout < TimeSpan.Zero
+        => Now - (_connectionFactory.Options.InProgressLeaseTimeout < TimeSpan.Zero
             ? TimeSpan.Zero
             : _connectionFactory.Options.InProgressLeaseTimeout);
 
-    private DateTimeOffset Now => _connectionFactory.Options.TimeProvider.GetUtcNow();
+    internal DateTimeOffset Now => _connectionFactory.Options.TimeProvider.GetUtcNow();
 
     private static TimeSpan BackOff(TimeSpan requestedDelay, int previousRetries)
     {
@@ -720,7 +720,7 @@ SET status = 'in_progress',
 WHERE status IN ('pending', 'retry', 'in_progress')
   AND operation_id IN ({idParameters});
 ";
-                claimCommand.Parameters.AddWithValue("$claimed_at_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                claimCommand.Parameters.AddWithValue("$claimed_at_utc", Now.ToString("O", CultureInfo.InvariantCulture));
                 await claimCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 

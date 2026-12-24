@@ -51,7 +51,7 @@ public sealed class GeoPackageSyncStoreOptions
         new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
 
     /// <summary>
-    /// Clock used for TTL calculation. Defaults to <see cref="TimeProvider.System"/>.
+    /// Clock of the store: it decides when cached features expire and when a queued edit is due again. Defaults to <see cref="TimeProvider.System"/>.
     /// </summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }

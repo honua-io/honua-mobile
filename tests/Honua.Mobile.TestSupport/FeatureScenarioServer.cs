@@ -64,6 +64,7 @@ public sealed partial class FeatureScenarioServer : IAsyncDisposable
     private readonly ConcurrentDictionary<long, string> _notes = new();
     private readonly ConcurrentDictionary<long, FeaturePosition> _positions = new();
     private readonly ConcurrentDictionary<long, bool> _deletedObjectIds = new();
+    private readonly ConcurrentDictionary<long, bool> _removedObjectIds = new();
     private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
     private readonly ConcurrentDictionary<string, byte[]> _answersByKey = new();
     private long _lastAssignedObjectId = 1000;
@@ -187,7 +188,11 @@ public sealed partial class FeatureScenarioServer : IAsyncDisposable
     }
 
     /// <summary>Takes a feature off the server without an edit.</summary>
-    public void Remove(long objectId) => _notes.TryRemove(objectId, out _);
+    public void Remove(long objectId)
+    {
+        _notes.TryRemove(objectId, out _);
+        _removedObjectIds[objectId] = true;
+    }
 
     private async Task AnswerAsync(HttpContext context)
     {
@@ -435,7 +440,7 @@ public sealed partial class FeatureScenarioServer : IAsyncDisposable
         var reply = Receive(new ReceivedEdit(objectId, string.Empty));
         if (reply != EditReply.RejectItem)
         {
-            _notes.TryRemove(objectId, out _);
+            Remove(objectId);
             _deletedObjectIds[objectId] = true;
         }
 

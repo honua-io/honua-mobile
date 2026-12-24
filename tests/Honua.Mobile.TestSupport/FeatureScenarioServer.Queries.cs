@@ -9,6 +9,9 @@ namespace Honua.Mobile.TestSupport;
 
 public sealed partial class FeatureScenarioServer
 {
+    /// <summary>Ends the page tokens of a replica download that updates an earlier one, whose last page lists the deletes.</summary>
+    private const char UpdateTokenMark = '+';
+
     /// <summary>The largest number of features in one answer on every transport, also when a client asks for more.</summary>
     public int PageCap { get; set; } = int.MaxValue;
 
@@ -60,7 +63,8 @@ public sealed partial class FeatureScenarioServer
     private async Task HandleReplicaDownloadAsync(HttpContext context)
     {
         var request = DownloadReplicaPageRequest.Parser.ParseFrom((await ReadBodyAsync(context))[GrpcFrameHeaderLength..]);
-        var page = ReadPage(FindFeatures(), ParseCount(request.PageToken) ?? 0, request.PageSize);
+        var isUpdate = request.Checkpoint.Length > 0 || request.PageToken.EndsWith(UpdateTokenMark);
+        var page = ReadPage(FindFeatures(), ParseCount(request.PageToken.TrimEnd(UpdateTokenMark)) ?? 0, request.PageSize);
         if (await IsInterruptedAsync(context, page))
         {
             return;
@@ -70,11 +74,15 @@ public sealed partial class FeatureScenarioServer
         response.Upserts.Add(page.Rows.Select(row => ToGrpcFeature(row, FeaturePosition.Wgs84)));
         if (page.HasMore)
         {
-            response.NextPageToken = page.NextOffset.ToString(CultureInfo.InvariantCulture);
+            response.NextPageToken = page.NextOffset.ToString(CultureInfo.InvariantCulture) + (isUpdate ? UpdateTokenMark : null);
         }
         else
         {
             response.Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture);
+            if (isUpdate)
+            {
+                response.DeletedObjectIds.Add(_removedObjectIds.Keys.Where(objectId => !_notes.ContainsKey(objectId)));
+            }
         }
 
         await WriteGrpcMessageAsync(context, response);
