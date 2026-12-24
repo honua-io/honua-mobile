@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 from changed_scopes import changed_paths  # noqa: E402
 
 CATALOG = Path("tests/planted-bugs/catalog.json")
-RUNNER_FILES = {str(CATALOG), "scripts/run-planted-bugs.py", ".github/workflows/planted-bugs.yml"}
+RUNNER_FILES = {"scripts/run-planted-bugs.py", ".github/workflows/planted-bugs.yml"}
 NAMESPACE = {"trx": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 LIVE_TEST_CLASS = "Live"
 BUILD_TIMEOUT_SECONDS = 600
@@ -86,8 +86,24 @@ def read_catalog(document: list[dict[str, Any]]) -> list[PlantedBug]:
     return bugs
 
 
-def select(bugs: list[PlantedBug], paths: set[str]) -> list[PlantedBug]:
-    return bugs if paths & RUNNER_FILES else [bug for bug in bugs if bug.is_touched_by(paths)]
+def select(bugs: list[PlantedBug], paths: set[str], earlier: list[PlantedBug]) -> list[PlantedBug]:
+    """The bugs whose file, tests or entry changed, or all of them when the runner changed."""
+    return bugs if paths & RUNNER_FILES else [bug for bug in bugs if bug not in earlier or bug.is_touched_by(paths)]
+
+
+def catalog_before(revisions: str, repository: Path) -> list[PlantedBug]:
+    """The catalogue at the start of the revisions, which is empty when there was none."""
+    if "..." in revisions:
+        start = git(repository, "merge-base", *revisions.split("...")).stdout.strip()
+    else:
+        start = revisions.split("..")[0]
+    if not git(repository, "ls-tree", "--name-only", start, "--", CATALOG.as_posix()).stdout:
+        return []
+    return read_catalog(json.loads(git(repository, "show", f"{start}:{CATALOG.as_posix()}").stdout))
+
+
+def git(repository: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *arguments], cwd=repository, check=True, capture_output=True, text=True)
 
 
 def entry_problem(bug: PlantedBug, root: Path) -> str | None:
@@ -175,14 +191,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--all", action="store_true", help="Replay every planted bug")
-    selection.add_argument("--range", help="Replay the bugs whose file or tests changed between these revisions")
+    selection.add_argument("--range", help="Replay the bugs whose file, tests or entry changed between these revisions")
     selection.add_argument("--id", action="append", help="Replay the bug with this id")
     parser.add_argument("--list", action="store_true", help="Name the selected bugs and do not replay them")
     arguments = parser.parse_args()
 
     bugs = read_catalog(json.loads((ROOT / CATALOG).read_text(encoding="utf-8")))
     if arguments.range:
-        bugs = select(bugs, set(changed_paths(arguments.range, ROOT)))
+        bugs = select(bugs, set(changed_paths(arguments.range, ROOT)), catalog_before(arguments.range, ROOT))
     elif arguments.id:
         bugs = [bug for bug in bugs if bug.id in arguments.id]
     print(f"Selected {len(bugs)} planted bugs:", *(bug.id for bug in bugs), sep="\n", flush=True)

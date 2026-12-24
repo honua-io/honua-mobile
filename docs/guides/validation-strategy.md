@@ -47,16 +47,15 @@ and most reliable inward to most expensive and most operationally gated:
   sign-in and lost answers, and compares device and server row by row.
   `LiveHonuaServerInteractionTests` covers the rest of the API surface. Without
   their environment variables these tests report *Skipped* (Xunit.SkippableFact).
-  A skipped test fails the CI job.
-- **Planted bugs** -- `scripts/run-planted-bugs.py` plants the bugs of
-  `tests/planted-bugs/catalog.json` one at a time and fails unless every listed
-  test of a bug fails. A pull request replays the bugs of the files that it
-  changes, and a nightly run replays all of them.
-
+  A skipped test fails the CI job unless `tests/allowed-skips.json` lists it.
   The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-and-native-replica-downloads),
   synchronizes the replica, and checks that the queued edit and updated generation
   survive reopening the offline store. The configured client adapts new registrations
   to the scalar generation contract supported by the pinned SDK.
+- **Planted bugs** -- `scripts/run-planted-bugs.py` plants the bugs of
+  `tests/planted-bugs/catalog.json` one at a time and fails unless every listed
+  test of a bug fails. A pull request replays the bugs of the files that it
+  changes and the entries that it adds, and a nightly run replays all of them.
 - **Cloud acceptance** -- `DisconnectedFieldWorkflowAcceptanceTests`
   run only when `HONUA_MOBILE_CLOUD_ACCEPTANCE=1` is set against a staging
   Honua deployment. Triggered manually via the `Cloud Acceptance` workflow

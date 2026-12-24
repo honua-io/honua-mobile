@@ -73,7 +73,7 @@
     "replacement": "if (rowsOfUnnamedChanges.Contains(objectId))",
     "tests": [
       "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Pull_KeepsLocalEdit",
-      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.ARefusedEdit_SurvivesTheDownloadAndCanBeSentAgain"
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.AConflict_SurvivesTheDownloadAndCanBeSentAgain"
     ]
   },
   {
@@ -101,7 +101,7 @@
     "replacement": "            status = status,\n            attempt_count = 0,",
     "tests": [
       "Honua.Mobile.ServerIntegration.Tests.OfflineEditReviewTests.RetryAndDiscard_EachChangeOneEdit",
-      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.ARefusedEdit_SurvivesTheDownloadAndCanBeSentAgain"
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.AConflict_SurvivesTheDownloadAndCanBeSentAgain"
     ]
   },
   {

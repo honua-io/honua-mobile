@@ -34,9 +34,38 @@ class PlantedBugTests(unittest.TestCase):
 
     def test_changed_source_or_test_selects_its_bugs(self) -> None:
         bug = make_bug()
-        for path in ("src/Queue.cs", "tests/Honua.Mobile.Offline.Tests/QueueTests.cs", "tests/planted-bugs/catalog.json"):
-            self.assertEqual([bug], runner.select([bug], {path}), path)
-        self.assertEqual([], runner.select([bug], {"src/Other.cs"}))
+        for path in ("src/Queue.cs", "tests/Honua.Mobile.Offline.Tests/QueueTests.cs", "scripts/run-planted-bugs.py"):
+            self.assertEqual([bug], runner.select([bug], {path}, [bug]), path)
+        self.assertEqual([], runner.select([bug], {"src/Other.cs"}, [bug]))
+
+    def test_new_or_changed_entry_selects_only_itself(self) -> None:
+        kept, changed = make_bug(), make_bug(id="changed")
+        paths = {"tests/planted-bugs/catalog.json"}
+        self.assertEqual([changed], runner.select([kept, changed], paths, [kept]))
+        self.assertEqual([changed], runner.select([kept, changed], paths, [kept, make_bug(id="changed", replacement="")]))
+
+    def test_catalog_before_a_change_is_that_of_its_first_revision(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def commit() -> str:
+                runner.git(root, "add", "--all")
+                runner.git(root, "-c", "user.name=test", "-c", "user.email=test@example.com",
+                           "commit", "--quiet", "--allow-empty", "--message", "change")
+                return runner.git(root, "rev-parse", "HEAD").stdout.strip()
+
+            runner.git(root, "init", "--quiet")
+            empty = commit()
+            catalog = root / runner.CATALOG
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps([{"id": "bug", "file": "src/Queue.cs", "text": "keep()",
+                                            "replacement": "drop()", "tests": [TEST]}]), encoding="utf-8")
+            filled = commit()
+            catalog.write_text("[]", encoding="utf-8")
+            cleared = commit()
+            for separator in ("..", "..."):
+                self.assertEqual([], runner.catalog_before(f"{empty}{separator}{filled}", root))
+                self.assertEqual([make_bug()], runner.catalog_before(f"{filled}{separator}{cleared}", root))
 
     def test_text_that_is_missing_or_repeated_is_out_of_date(self) -> None:
         with TemporaryDirectory() as directory:
