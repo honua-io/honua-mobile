@@ -276,7 +276,7 @@ Add `OfflinePage.xaml`:
              Title="Offline">
     <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="12" Padding="16">
         <Button Text="Sync" Clicked="OnSyncClicked" />
-        <Button Grid.Row="1" Text="Close the first open site" Clicked="OnCloseSiteClicked" />
+        <Button Grid.Row="1" Text="Resolve the first open site" Clicked="OnResolveSiteClicked" />
         <Label x:Name="StatusLabel" Grid.Row="2" Text="Press Sync to download the sites" />
         <CollectionView x:Name="SiteList" Grid.Row="3" />
     </Grid>
@@ -317,7 +317,7 @@ public partial class OfflinePage : ContentPage
 
     private async void OnSyncClicked(object? sender, EventArgs e) => await SyncAsync();
 
-    private async void OnCloseSiteClicked(object? sender, EventArgs e) => await CloseFirstOpenSiteAsync();
+    private async void OnResolveSiteClicked(object? sender, EventArgs e) => await ResolveFirstOpenSiteAsync();
 
     public async Task SyncAsync()
     {
@@ -340,7 +340,7 @@ public partial class OfflinePage : ContentPage
         await ShowSitesAsync();
     }
 
-    public async Task CloseFirstOpenSiteAsync()
+    public async Task ResolveFirstOpenSiteAsync()
     {
         foreach (var json in await _store.GetFeaturesAsync(Sites.LayerKey))
         {
@@ -363,11 +363,11 @@ public partial class OfflinePage : ContentPage
                     ObjectId = site["objectId"]!.GetValue<long>(),
                     Attributes = new Dictionary<string, JsonElement>
                     {
-                        ["status"] = JsonSerializer.SerializeToElement("closed"),
+                        ["status"] = JsonSerializer.SerializeToElement("resolved"),
                     },
                 },
             });
-            attributes["status"] = "closed";
+            attributes["status"] = "resolved";
             await _store.UpsertFeatureAsync(Sites.LayerKey, site.ToJsonString());
 
             StatusLabel.Text = $"Changes that wait for the next sync: {await _store.CountPendingAsync()}";
@@ -408,7 +408,7 @@ Replace `AppShell.xaml` so that the app shows both pages:
 </Shell>
 ```
 
-Closing a site does two things. `EnqueueAsync` puts the change in a queue that survives a
+Resolving a site does two things. `EnqueueAsync` puts the change in a queue that survives a
 restart of the app, and `UpsertFeatureAsync` changes the copy on the device so that the user
 sees the result at once. `RunOnceIfOnlineAsync` sends the queue and downloads what changed on
 the server.
@@ -428,8 +428,8 @@ dotnet build -t:Run -f net11.0-android
    `Open sites: Pump Station Alpha, Generator Pad Charlie`, and the title counts the three
    sites on the map. The map has no background, because the app names no map style.
 2. On **Offline**, press **Sync**. The list shows three sites.
-3. Turn on airplane mode and press **Close the first open site**. Pump Station Alpha is now
-   `closed` on the device, and one change waits. **Sync** says that there is no network.
+3. Turn on airplane mode and press **Resolve the first open site**. Pump Station Alpha is now
+   `resolved` on the device, and one change waits. **Sync** says that there is no network.
 4. Turn airplane mode off, wait a few seconds and press **Sync**. The status shows `In sync`.
    It counts no change if the app has already sent it by itself when the network came back.
 5. On **Map**, press **Load sites** again. Only Generator Pad Charlie is still open: the

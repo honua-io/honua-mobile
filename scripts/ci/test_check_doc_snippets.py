@@ -77,7 +77,11 @@ class ReadBlocksTests(unittest.TestCase):
         self.assertEqual([], self.read("Do not use `<pre>` here.\n")[1])
 
     def test_prose_in_a_nested_list_is_accepted(self) -> None:
-        self.assertEqual([], self.read("- networks\n\n    public in some places (for example a VPN)\n")[1])
+        for text in ("public in some places (for example a VPN)", "Call `services.AddHonuaScenes()` before you build the app.",
+                     "A `<Grid>` works well.", "Register the client;"):
+            for start in ("- Startup\n  - Register it.\n    ", "- Startup\n\n    "):
+                with self.subTest(text=text, start=start):
+                    self.assertEqual([], self.read(f"{start}{text}\n")[1])
 
     def test_text_that_only_looks_like_code_is_accepted(self) -> None:
         for block in ("text\n1 change waits", "text\nawait the answer of the server (at most 10 s)", "typescript\nawait client.load();", "mermaid\ngraph TD", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):

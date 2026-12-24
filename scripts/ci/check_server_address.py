@@ -6,12 +6,12 @@ An app that is built without a usable address stops at its first start.
 
 from __future__ import annotations
 
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address
 import re
 import sys
 
-ADDRESS = re.compile(r"https://(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?(?:/[A-Za-z0-9._~%-]+)*/?")
-LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+ADDRESS = re.compile(r"https://(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(?P<port>[0-9]{1,5}))?(?:/[A-Za-z0-9._~%-]+)*/?")
+LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?")
 
 
 def is_server_address(address: str) -> bool:
@@ -21,10 +21,11 @@ def is_server_address(address: str) -> bool:
 
 def is_host(host: str) -> bool:
     labels = host.removesuffix(".").split(".")
-    if not host.startswith("[") and not labels[-1].isdigit():
+    is_ipv6 = host.startswith("[")
+    if not is_ipv6 and not labels[-1].isdigit():
         return all(LABEL.fullmatch(label) for label in labels)
     try:
-        ip_address(host.strip("[]"))
+        IPv6Address(host[1:-1]) if is_ipv6 else IPv4Address(host)
     except ValueError:
         return False
     return True

@@ -44,7 +44,8 @@ MAUI_MARKUP = re.compile(
     r"|<(?:Border|Button|CollectionView|ContentPage|ContentView|DataTemplate|Entry|Grid|Image|Label|Picker|ScrollView|Shell|ShellContent"
     r"|Slider|StackLayout|Style|Switch|HorizontalStackLayout|VerticalStackLayout)[\s/>]")
 CONDITION = re.compile(r"^\s*#\s*(if|elif|else)\b(.*)$", re.MULTILINE)
-CODE_OUTSIDE_OF_A_FENCE = re.compile(r"(?<!`)<pre\b", re.IGNORECASE)
+INLINE_CODE = re.compile(r"(`+).+?\1")
+PREFORMATTED = re.compile(r"<pre\b", re.IGNORECASE)
 
 
 class SnippetError(Exception):
@@ -94,16 +95,18 @@ def read_blocks(page: str, markdown: str, problems: Problems) -> list[Block]:
     blocks: list[Block] = []
     lines = markdown.splitlines()
     index = 0
+    is_indented_block = False
     while index < len(lines):
         opening = FENCE.match(lines[index])
         start = index + 1
         index += 1
         if opening is None:
-            line = lines[start - 1]
-            is_indented = line.expandtabs(4).startswith("    ")
-            if CODE_OUTSIDE_OF_A_FENCE.search(line) or (is_indented and holds_code(line)):
+            line = INLINE_CODE.sub("", lines[start - 1])
+            is_indented_block = line.expandtabs(4).startswith("    ") and (is_indented_block or start == 1 or not lines[start - 2].strip())
+            if PREFORMATTED.search(line) or (is_indented_block and holds_code(line, "")):
                 problems.append(f"{page}:{start}: put code in a fence, so that it is compiled")
             continue
+        is_indented_block = False
         prefix = len(opening["indent"] + opening["quote"])
         content = []
         while index < len(lines) and not is_closing(lines[index], opening["fence"]):
@@ -123,7 +126,7 @@ def is_closing(line: str, fence: str) -> bool:
     return len(text) >= len(fence) and set(text) == {fence[0]}
 
 
-def holds_code(text: str, language: str = "text") -> bool:
+def holds_code(text: str, language: str) -> bool:
     if MAUI_MARKUP.search(text):
         return True
     if language == "typescript":
