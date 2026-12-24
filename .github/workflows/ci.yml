@@ -35,6 +35,7 @@ jobs:
       core: ${{ steps.scopes.outputs.core }}
       platform: ${{ steps.scopes.outputs.platform }}
       packaging: ${{ steps.scopes.outputs.packaging }}
+      revisions: ${{ steps.scopes.outputs.revisions }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,11 +68,15 @@ jobs:
           set -euo pipefail
           if [[ "$EVERYTHING" == true || "$BASE" =~ ^0+$ ]]; then
             python3 scripts/ci/changed_scopes.py --all
-          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            python3 scripts/ci/changed_scopes.py --range "$BASE...$GITHUB_SHA"
-          else
-            python3 scripts/ci/changed_scopes.py --range "$BASE..$GITHUB_SHA"
+            exit
           fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            revisions="$BASE...$GITHUB_SHA"
+          else
+            revisions="$BASE..$GITHUB_SHA"
+          fi
+          python3 scripts/ci/changed_scopes.py --range "$revisions"
+          echo "revisions=$revisions" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build & Format Check
@@ -257,7 +262,7 @@ jobs:
         run: |
           dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
             --no-build --no-restore --configuration Release \
-            --filter "FullyQualifiedName!~LiveHonuaServerInteractionTests" \
+            --filter "Category!=Live" \
             --logger "trx;LogFileName=server-integration-tests.trx" \
             --logger "console;verbosity=minimal" \
             --results-directory ./TestResults \
@@ -445,9 +450,15 @@ jobs:
             /p:AndroidPackageFormat=apk \
             /p:TreatWarningsAsErrors=true
 
+      - name: Read the server pins
+        id: pins
+        uses: ./.github/actions/server-pins
+
       - name: Start the pinned Honua Server and its database
         id: server
         uses: honua-io/honua-server/.github/actions/sdk-conformance@020082b257f7eec4b5d87ed24b9511d9cc719439
+        with:
+          server-image: ${{ steps.pins.outputs.server-image }}
 
       - name: Query the server from the host
         env:
@@ -931,6 +942,26 @@ jobs:
       packages: read
     uses: ./.github/workflows/android-native-replica-gate.yml
 
+  live-server:
+    name: Live Server
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/live-server-integration.yml
+
+  planted-bugs:
+    name: Planted Bugs
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/planted-bugs.yml
+    with:
+      revisions: ${{ needs.changes.outputs.revisions }}
+
   # The one check that the repository requires.
   ci-gate:
     name: CI Gate
@@ -941,6 +972,8 @@ jobs:
       - test
       - security
       - quality-gates
+      - live-server
+      - planted-bugs
       - maui-android
       - maui-ios
       - maui-windows
@@ -960,5 +993,6 @@ jobs:
         run: >-
           python3 scripts/ci/require_jobs.py changes=always
           build=core test=core security=core quality-gates=core
+          live-server=core planted-bugs=core
           maui-android=platform maui-ios=platform maui-windows=platform android-replica=platform
           ios-aot=packaging maps-package=packaging maps-windows-package=packaging

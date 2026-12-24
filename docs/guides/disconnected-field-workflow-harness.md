@@ -145,36 +145,24 @@ instead of changing mobile TLS validation; issue #92 currently points at
 
 ## Live Server Integration Workflow
 
-The `.github/workflows/live-server-integration.yml` workflow runs the
-`LiveHonuaServerInteractionTests` suite from
-`tests/Honua.Mobile.ServerIntegration.Tests/LiveHonuaServerInteractionTests.cs`
-against a Docker-hosted Honua server (no staging dependency). It triggers on:
+The `.github/workflows/live-server-integration.yml` workflow runs every test with
+`Category=Live` in `tests/Honua.Mobile.ServerIntegration.Tests` against
+Docker-hosted Honua servers (no staging dependency). It runs:
 
-- Every pull request (no `paths:` filter, so the required status check is
-  always reported even for docs-only PRs).
-- Pushes to `main` / `trunk`.
-- `workflow_dispatch` for ad-hoc runs.
+- From `ci.yml` for every change to code, as the `live-server` job that `CI Gate`
+  requires. The server and database images, the conformance suite and the protocol
+  fixtures are pinned in `Directory.Build.props`.
+- Every night against `honuaio/honua-server:nightly`, so that a server change shows
+  before the pins move.
+- By `workflow_dispatch`, with any image in `server_image`.
 
-The job pre-pulls `honuaio/honua-server:latest` and the PostGIS image with
-retry, then lets `LiveHonuaServerFixture` orchestrate the Testcontainers
-network. Tests are filtered with
-`--filter "FullyQualifiedName~LiveHonuaServerInteractionTests"` and gated on
-`HONUA_MOBILE_LIVE_SERVER_TESTS=1`. TRX results, container logs (on failure),
-and the acceptance evidence directory are uploaded as a single artifact.
+The tests use two servers. `LiveHonuaServerFixture` starts one through
+Testcontainers and loads the vendored seed `tests/seed/mobile-offline-demo-v1.sql`
+(see `tests/seed/UPSTREAM.md` and `tools/sync-mobile-offline-seed.sh`).
+`LiveConformanceServer` uses the server of the shared SDK conformance suite, which
+has a layer with 50,250 features, edge cases, a projected layer, editable layers
+that it can reset, and a proxy that can lose answers.
 
-Seed SQL: the suite reads `HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL` and applies
-it via `psql` inside the postgres container. The seed file
-(`tests/seed/mobile-offline-demo-v1.sql`) is **vendored from**
-`honua-io/honua-server` (see `tests/seed/UPSTREAM.md` for upstream provenance
-and `tools/sync-mobile-offline-seed.sh` for the drift-control workflow).
-PR-trigger runs of the workflow point `HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL`
-at the vendored copy by default, so every PR exercises the fully-seeded suite
-and the `Run LiveHonuaServerInteractionTests` step is a hard gate -- a test
-failure blocks the merge. `workflow_dispatch` may override the vendored copy
-by supplying `fixture_sql_ref`, in which case the workflow does a sparse
-checkout of that ref from `honua-server`; the override path is equally strict
-(no `continue-on-error`).
-
-The workflow surfaces as the `Live Server Integration` status check. Adding
-it to branch protection required checks is handled separately by repo
-maintainers (not by this workflow).
+The log and the summary of the job name the image digest and the fixture version.
+A skipped test fails the job. TRX results, container logs (on failure) and the
+acceptance evidence directory are uploaded as a single artifact.

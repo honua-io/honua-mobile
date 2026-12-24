@@ -19,7 +19,7 @@ and most reliable inward to most expensive and most operationally gated:
 ```
                        Physical device  (installed app acceptance in Honua Field)
                   Cloud acceptance      (manual dispatch)
-              Live server (Docker)      (hard-gated on every PR)
+              Live server (Docker)      (required by CI Gate)
           Server integration            (loopback + fixture config)
       Unit                              (5 .NET projects)
   Map host bridge                       (npm, src/Honua.Mobile.MapHost/tests/)
@@ -38,16 +38,20 @@ and most reliable inward to most expensive and most operationally gated:
   fixture configuration (env wiring, Testcontainers options) without
   hitting the loopback server. Run on every PR via the same `test`
   job; no external infrastructure required.
-- **Live server (Docker)** -- `LiveHonuaServerInteractionTests`
-  spin up the official Honua server image via Testcontainers (or attach to
-  a pre-started Honua URL) when `HONUA_MOBILE_LIVE_SERVER_TESTS=1` is set.
-  The `Live Server Integration` workflow
-  (`.github/workflows/live-server-integration.yml`) sets the env var on
-  every PR and points it at the vendored seed
-  (`tests/seed/mobile-offline-demo-v1.sql`, see `tests/seed/UPSTREAM.md`),
-  so the suite is now a hard gate on PRs -- a failing live test blocks the
-  merge. When run locally without the env var, the suite reports as
-  *Skipped* (Xunit.SkippableFact), not falsely Passed.
+- **Live server** -- the tests with `Category=Live` run against real Honua servers
+  in Docker. `CI Gate` requires them for every change to code
+  (`.github/workflows/live-server-integration.yml`), with the images that
+  `Directory.Build.props` pins, and a nightly run tests the newest server.
+  `LiveLayerReadTests` reads and downloads a layer of 50,250 features on each
+  transport. `LiveOfflineSyncTests` edits offline through an outage, an expired
+  sign-in and lost answers, and compares device and server row by row.
+  `LiveHonuaServerInteractionTests` covers the rest of the API surface. Without
+  their environment variables these tests report *Skipped* (Xunit.SkippableFact).
+  A skipped test fails the CI job.
+- **Planted bugs** -- `scripts/run-planted-bugs.py` plants the bugs of
+  `tests/planted-bugs/catalog.json` one at a time and fails unless every listed
+  test of a bug fails. A pull request replays the bugs of the files that it
+  changes, and a nightly run replays all of them.
 
   The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-replica-downloads),
   synchronizes the replica, and checks that the queued edit and updated generation
@@ -91,8 +95,8 @@ honest gaps; the parenthesised reason indicates why.
 | Scene metadata | `HonuaSceneClientAdapterTests.cs` (15) | N/A (future) | covered by `LiveHonuaServerInteractionTests.cs` | N/A (manual) | N/A (deferred) | unit + live |
 | Scene packages | `HonuaScenePackageManifestTests.cs` (10), `ScenePackageDownloaderTests.cs` (11) | N/A (future) | covered by `LiveHonuaServerInteractionTests.cs` | N/A (manual) | N/A (deferred) | unit + live |
 | Sync conflict resolution | `OfflineSyncEngineTests.cs` (subset of 7) | N/A (future) | covered by `LiveHonuaServerInteractionTests.cs` | covered by cloud acceptance suite | N/A (deferred) | covered |
-| Background sync orchestration | `BackgroundSyncOrchestratorTests.cs` (4), `BackgroundPrefetchSchedulerTests.cs` (1) | N/A (future) | N/A (future) | N/A (manual) | N/A (deferred) | unit-only |
-| Connectivity-aware sync | `BackgroundSyncOrchestratorTests.cs` (4, `ToggleConnectivityProvider`) | N/A (future) | N/A (future) | N/A (manual) | N/A (deferred) | unit-only |
+| Background sync orchestration | `BackgroundSyncOrchestratorTests.cs` (4), `BackgroundPrefetchSchedulerTests.cs` (1) | N/A (future) | covered by `LiveOfflineSyncTests.cs` | N/A (manual) | N/A (deferred) | unit + live |
+| Connectivity-aware sync | `BackgroundSyncOrchestratorTests.cs` (4, `ToggleConnectivityProvider`) | N/A (future) | covered by `LiveOfflineSyncTests.cs` | N/A (manual) | N/A (deferred) | unit + live |
 | Telemetry redaction | `MobileExceptionRedactorTests.cs` (3), `LocalMobileExceptionReporterTests.cs` (8), `MobileExceptionReportUploadWorkerTests.cs` (7) | `MobileDiagnosticsServerIntegrationTests.cs` (2) | N/A (future) | N/A (manual) | N/A (deferred) | covered |
 
 Other notable test files contributing to the totals but not listed as a
@@ -118,13 +122,6 @@ physical-device acceptance.
 
 Known coverage gaps, with the owner ticket where one exists:
 
-- ~~**Live server (Docker) on every PR**~~ -- closed. The
-  `Live Server Integration` workflow now runs
-  `LiveHonuaServerInteractionTests` on every PR with the
-  vendored seed (`tests/seed/mobile-offline-demo-v1.sql`) loaded into the
-  postgres container and the dotnet test step as a hard gate (no
-  `continue-on-error`). Adding the workflow to branch-protection required
-  checks is a separate maintainer call.
 - **gRPC live transport** -- covered.
   `LiveHonuaServerInteractionTests.LiveImage_GrpcFeatureQueryAndEdit_RoundTrip`
   exercises the unary RPC + `ApplyEdits` against the testcontainers
@@ -132,10 +129,6 @@ Known coverage gaps, with the owner ticket where one exists:
   false`. `LiveImage_GrpcFeatureQueryStream_RoundTrip` exercises the
   server-streaming RPC with `Where`, `OutFields`, and `ReturnGeometry` so
   the live suite covers the mobile query path used by paginated gRPC reads.
-- **Background sync and connectivity-aware sync end-to-end** -- only
-  unit-tested today (`BackgroundSyncOrchestratorTests.cs`,
-  `BackgroundPrefetchSchedulerTests.cs`). No integration or live fixture
-  walks the timer + connectivity + queue + server path together.
 - **Map annotations** -- unit-only (the plugin host and its tests were removed); no MAUI UI harness
   yet.
 - **Cloud acceptance against production** -- the
@@ -168,9 +161,8 @@ The relevant workflows under `.github/workflows/`:
     with `TreatWarningsAsErrors`, plus
     `npm run build` for the map host; runs `dotnet format` checks.
   - `test` -- runs the 5 unit projects plus the
-    `Honua.Mobile.ServerIntegration.Tests` project without
-    `LiveHonuaServerInteractionTests`, which run in the
-    `Live Server Integration` workflow below. A test that cannot run reports
+    `Honua.Mobile.ServerIntegration.Tests` project without the tests that
+    have `Category=Live`. A test that cannot run reports
     **Skipped** with a reason, and the job fails unless
     `tests/allowed-skips.json` lists the test with a reason and an expiry
     date that has not passed.
@@ -187,6 +179,10 @@ The relevant workflows under `.github/workflows/`:
     `quality/performance-budget.json`.
   - `android-replica` -- interrupts an offline download in the installed Android
     app and checks that it resumes (`android-native-replica-gate.yml`).
+  - `live-server` -- runs the tests with `Category=Live`
+    (`live-server-integration.yml`).
+  - `planted-bugs` -- replays the planted bugs of the changed files
+    (`planted-bugs.yml`).
   - `ios-aot`, `maps-package`, `maps-windows-package` -- AOT build and Maps
     packing; run every night and on packaging changes.
   - `ci-gate` -- aggregates the above; required for merge. It accepts a skipped

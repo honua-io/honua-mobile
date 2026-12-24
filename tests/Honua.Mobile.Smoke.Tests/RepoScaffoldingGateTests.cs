@@ -153,6 +153,8 @@ public sealed partial class RepoScaffoldingGateTests
     }
 
     [Theory]
+    [InlineData("live-server=core")]
+    [InlineData("planted-bugs=core")]
     [InlineData("maui-android=platform")]
     [InlineData("maui-ios=platform")]
     [InlineData("maui-windows=platform")]
@@ -160,7 +162,7 @@ public sealed partial class RepoScaffoldingGateTests
     [InlineData("ios-aot=packaging")]
     [InlineData("maps-package=packaging")]
     [InlineData("maps-windows-package=packaging")]
-    public void RequiredGate_CoversEveryPlatformJob(string jobAndScope)
+    public void RequiredGate_CoversEveryJob(string jobAndScope)
     {
         var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", "ci.yml"));
         var gate = workflow[workflow.IndexOf("  ci-gate:", StringComparison.Ordinal)..];

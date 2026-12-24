@@ -119,7 +119,7 @@ apps/
 tests/                         Sdk / Offline / Offline.Tasks / Maui / ServerIntegration /
                                Smoke / PlatformSmoke test projects; tests/seed has vendored live seed SQL
 templates/  examples/          Starter project template and sample apps
-scripts/    quality/           Validation/release scripts, store-prereq validators, release checklists
+scripts/    quality/           Planted-bug runner, validation/release scripts, store-prereq validators, release checklists
 docs/       contracts/         Guides (validation-strategy, offline-sync, sdk-contract-stability), proto/contracts
 Directory.Build.props          SDK train version + MauiVersion pins (shared MSBuild props)
 NuGet.config                   Package sources (SDK and public Mobile IDs from nuget.org, legacy private Mobile IDs from github-honua)
@@ -157,8 +157,11 @@ geocoding, and other server APIs compose directly from `Honua.Sdk.*` using
 - SDK-migration candidates: files under `Honua.Mobile.Sdk` that are
   server API clients or plain models are migration input for the SDK, not new
   mobile-owned surface.
-- The `Live Server Integration` workflow is a hard gate on PRs and pushes to
-  `main`; it uses a vendored seed at `tests/seed/mobile-offline-demo-v1.sql`.
+- Tests that need a server have `[Trait("Category", "Live")]`. `CI Gate` runs them
+  against the server that `Directory.Build.props` pins. The pins move together:
+  `python3 scripts/ci/server_pins.py` says which ones do not match.
+- When you fix a serious defect, add it to `tests/planted-bugs/catalog.json` with
+  the tests that catch it. Update an entry when you change the text that it names.
 - License: Apache 2.0.
 
 ## Shared dev-environment rules (multi-agent WSL)

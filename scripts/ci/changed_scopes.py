@@ -16,12 +16,12 @@ from pathlib import Path
 BUILD_SETTINGS = r"Directory\.(Build|Packages)\.props|global\.json|NuGet\.config"
 
 SCOPES = {
-    "core": rf"(src|apps|build|templates|proto|quality|scripts|tests|\.github/workflows)/|{BUILD_SETTINGS}|package(-lock)?\.json",
+    "core": rf"(src|apps|build|templates|proto|quality|scripts|tests|\.github/(workflows|actions))/|{BUILD_SETTINGS}|package(-lock)?\.json",
     "platform": (
         rf"(src|apps|build|templates)/|{BUILD_SETTINGS}"
         r"|tests/(fixtures/maps|Honua\.Mobile\.(Maui\.Tests|Maui\.Maps\.Tests|PlatformSmoke|Smoke\.Tests|ScenarioServer|ServerIntegration\.Tests|AndroidMap\.Smoke|AppleMap\.Smoke|WindowsMap\.Smoke))/"
         r"|scripts/(ci/|validate-template|check-maps-package|check-android-packaged-sqlite|with-scenario-server|conformance_layer|platform_smoke_app|native_replica|test-android-|run-(android|ios|windows)-|(install|launch)-ios-)"
-        r"|\.github/workflows/(ci|android-native-replica-gate)\.yml"
+        r"|\.github/(actions/|workflows/(ci|android-native-replica-gate)\.yml)"
     ),
     "packaging": (
         rf"{BUILD_SETTINGS}|build/|(src|apps)/.*\.(csproj|props|targets)$|src/Honua\.Mobile\.MapHost/package(-lock)?\.json"
