@@ -36,7 +36,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     private ServiceProvider _services;
 
     public OfflineEditDevice(
-        EditScenarioServer server,
+        FeatureScenarioServer server,
         OfflineSetup setup,
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
         IAuthTokenProvider? tokenProvider = null,

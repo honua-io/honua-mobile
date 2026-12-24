@@ -16,7 +16,7 @@ public sealed class OfflineEditDeliveryTests
     public async Task OfflineForADay_KeepsEveryEditPending(OfflineSetup setup)
     {
         const int cyclesInADay = 1440;
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         for (var objectId = 1; objectId <= 10; objectId++)
         {
@@ -41,7 +41,7 @@ public sealed class OfflineEditDeliveryTests
     [Fact]
     public async Task EditsThatAlwaysBreakTheConnection_DoNotBlockOthers()
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.ObjectId <= 2 ? EditReply.DropConnection : EditReply.Accept,
         };
@@ -67,7 +67,7 @@ public sealed class OfflineEditDeliveryTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task RetriedEdit_NeverOverwritesNewer(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         await device.QueueUpdateAsync("older", 7, "older");
@@ -99,7 +99,7 @@ public sealed class OfflineEditDeliveryTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task EditWaitingForRetry_HoldsBackOnlyItsOwnFeature(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.Note == "older" ? EditReply.ServerError : EditReply.Accept,
         };
@@ -128,7 +128,7 @@ public sealed class OfflineEditDeliveryTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task Expired_Token_KeepsQueue(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.Unauthorized };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.Unauthorized };
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         await device.QueueUpdateAsync("first", 1, "one");
@@ -159,7 +159,7 @@ public sealed class OfflineEditDeliveryTests
     public async Task Rejected_Edit_DoesNotBlockOthers(OfflineSetup setup, bool isForbidden)
     {
         var rejection = isForbidden ? EditReply.Forbidden : EditReply.BadRequest;
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.ObjectId == 1 ? rejection : EditReply.Accept,
         };
@@ -186,7 +186,7 @@ public sealed class OfflineEditDeliveryTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task BackgroundSync_ReportsPartialFailure(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.ObjectId == 2 ? EditReply.BadRequest : EditReply.Accept,
         };
@@ -221,7 +221,7 @@ public sealed class OfflineEditDeliveryTests
     public async Task ResolvedConflict_IsCountedByStrategy(OfflineConflictStrategy strategy, string label, int sends)
     {
         var received = 0;
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = _ => Interlocked.Increment(ref received) == 1 ? EditReply.Conflict : EditReply.Accept,
         };

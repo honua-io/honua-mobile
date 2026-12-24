@@ -11,7 +11,7 @@ public sealed class AndroidStorePrereqsValidationTests
     {
         Skip.IfNot(HasValidationScriptTools(), MissingTools);
 
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var result = RunValidationScript(root);
 
         Assert.Equal(0, result.ExitCode);
@@ -23,7 +23,7 @@ public sealed class AndroidStorePrereqsValidationTests
     {
         Skip.IfNot(HasValidationScriptTools(), MissingTools);
 
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var workflowPath = Path.Combine(root, ".github", "workflows", "android-internal-distribution.yml");
         var workflow = File.ReadAllText(workflowPath);
         var swappedWorkflow = workflow.Replace(
@@ -122,26 +122,6 @@ public sealed class AndroidStorePrereqsValidationTests
         {
             return false;
         }
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var agentsPath = Path.Combine(directory.FullName, "AGENTS.md");
-            var docsPath = Path.Combine(directory.FullName, "docs");
-
-            if (File.Exists(agentsPath) && Directory.Exists(docsPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 
     private sealed record ScriptResult(int ExitCode, string Output);

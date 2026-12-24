@@ -88,7 +88,7 @@ public sealed class IdempotencyKeyContractTests
     public async Task Write_SendsTheKeyOrRefuses(int index, OfflineSetup transport, string name)
     {
         var write = Writes[index];
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, transport);
         await server.StartAsync();
 
@@ -125,7 +125,7 @@ public sealed class IdempotencyKeyContractTests
     [Fact]
     public async Task OgcEditWithSeveralRequests_GivesEachItsOwnKey()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
 
@@ -142,7 +142,7 @@ public sealed class IdempotencyKeyContractTests
     [InlineData("é")]
     public async Task UnusableKey_IsRefusedBeforeSending(string key)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await server.StartAsync();
         foreach (var transport in AllTransports)
         {

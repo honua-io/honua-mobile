@@ -417,6 +417,13 @@
           "Honua.Sdk.Scenes": "[7.0.0, )"
         }
       },
+      "honua.mobile.testsupport": {
+        "type": "Project",
+        "dependencies": {
+          "Honua.Sdk.Geometry": "[7.0.0, )",
+          "Honua.Sdk.Grpc": "[7.0.0, )"
+        }
+      },
       "Honua.Sdk.Abstractions": {
         "type": "CentralTransitive",
         "requested": "[7.0.0, )",

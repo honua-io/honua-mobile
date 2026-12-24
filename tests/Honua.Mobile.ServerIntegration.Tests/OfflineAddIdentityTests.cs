@@ -16,7 +16,7 @@ public sealed class OfflineAddIdentityTests
     [InlineData(OfflineSetup.NativeReplica, 1_798_000_000_000)]
     public async Task OfflineAdd_AppearsOnce(OfflineSetup setup, long localObjectId)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         var added = OfflineEditDevice.CreateFeature(localObjectId, "added");
         await device.QueueAsync(device.CreateEntry("add", OfflineEditOperationKind.Add) with { Feature = added });
@@ -44,7 +44,7 @@ public sealed class OfflineAddIdentityTests
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
         Assert.NotEqual("-1", (-1L).ToString(CultureInfo.CurrentCulture));
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await device.Store.InitializeAsync();
         await device.AddAsync("sent", -1, "sent");

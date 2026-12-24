@@ -34,7 +34,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.NativeReplica, true)]
     public async Task Pull_KeepsLocalEdit(OfflineSetup setup, bool isRejected)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => isRejected ? EditReply.BadRequest : EditReply.ServerError };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => isRejected ? EditReply.BadRequest : EditReply.ServerError };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -64,7 +64,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task Pull_KeepsLocalDelete(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.ServerError };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.ServerError };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -85,7 +85,7 @@ public sealed class OfflineDownloadTests
     public async Task Expiry_KeepsEditedRow(OfflineSetup setup)
     {
         var timeToLive = TimeSpan.FromHours(1);
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup, cacheTtl: timeToLive);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -157,7 +157,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.SdkOverOgc)]
     public async Task PullWithAFeatureLimit_KeepsFeaturesBeyondTheLimit(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup, pageSize: 2, maxFeatureCount: 3);
         foreach (var objectId in new[] { 5, 6, 7 })
         {
@@ -236,7 +236,7 @@ public sealed class OfflineDownloadTests
     [Fact]
     public async Task UploadedAdd_IsShownOnce_WhenTheServerRefusesItsLocalId()
     {
-        await using var server = new EditScenarioServer { ItemIdPrefix = "site-" };
+        await using var server = new FeatureScenarioServer { ItemIdPrefix = "site-" };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -358,7 +358,7 @@ public sealed class OfflineDownloadTests
     public async Task Pull_DownloadsALayerThatTakesLongerThanTheTimeoutOfOneRequest(OfflineSetup setup)
     {
         var timeout = TimeSpan.FromSeconds(3);
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             InterruptsDownloadAt = _ =>
             {
@@ -401,7 +401,7 @@ public sealed class OfflineDownloadTests
     [InlineData(OfflineSetup.SdkOverOgc)]
     public async Task Pull_OfAnEmptyLayer_KeepsOnlyRowsWithQueuedEdits(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.BadRequest };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.BadRequest };
         await using var device = new OfflineEditDevice(server, setup);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -417,7 +417,7 @@ public sealed class OfflineDownloadTests
     }
 
     /// <summary>Does something once, after the first pages of the next download have arrived.</summary>
-    private static void DuringTheNextDownload(EditScenarioServer server, Func<Task> act)
+    private static void DuringTheNextDownload(FeatureScenarioServer server, Func<Task> act)
     {
         var hasActed = 0;
         server.InterruptsDownloadAt = page =>
@@ -431,9 +431,9 @@ public sealed class OfflineDownloadTests
         };
     }
 
-    private static EditScenarioServer CreateServerWithLayer()
+    private static FeatureScenarioServer CreateServerWithLayer()
     {
-        var server = new EditScenarioServer();
+        var server = new FeatureScenarioServer();
         for (var objectId = 1; objectId <= LayerSize; objectId++)
         {
             server.Seed(objectId, "from the server");

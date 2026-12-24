@@ -31,7 +31,7 @@ public sealed partial class GuideDocsAccuracyTests
     }
 
     private static string GuidesDirectory
-        => Path.Combine(FindRepositoryRoot(), "docs", "guides");
+        => Path.Combine(RepositoryRoot.Path, "docs", "guides");
 
     [Theory]
     [MemberData(nameof(Guides))]
@@ -142,21 +142,7 @@ public sealed partial class GuideDocsAccuracyTests
         => name is MobileSyncTelemetry.ActivitySourceName or MobileSyncTelemetry.MeterName;
 
     private static bool IsInRepository(string name)
-        => new[] { ".", "src", "tests", "apps", "tools" }.Any(directory => Path.Exists(Path.Combine(FindRepositoryRoot(), directory, name)));
-
-    private static string FindRepositoryRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                Directory.Exists(Path.Combine(directory.FullName, "docs", "guides")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
-    }
+        => new[] { ".", "src", "tests", "apps", "tools" }.Any(directory => Path.Exists(Path.Combine(RepositoryRoot.Path, directory, name)));
 
     private static IEnumerable<string> Names(Regex pattern, string code)
         => pattern.Matches(code).SelectMany(match => match.Groups["name"].Captures).Select(capture => capture.Value);

@@ -5,7 +5,7 @@ public sealed class MobileParityBacklogDocsTests
     [Fact]
     public void MobileSdkBacklogRoadmap_LinksCurrentParityBacklog()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var roadmapPath = Path.Combine(root, "docs", "guides", "mobile-sdk-backlog-roadmap.md");
         var roadmap = File.ReadAllText(roadmapPath);
 
@@ -21,7 +21,7 @@ public sealed class MobileParityBacklogDocsTests
     [Fact]
     public void MobileSdkBacklogRoadmap_TracksBackOfficeDependencyOwners()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var roadmapPath = Path.Combine(root, "docs", "guides", "mobile-sdk-backlog-roadmap.md");
         var roadmap = File.ReadAllText(roadmapPath);
 
@@ -32,25 +32,5 @@ public sealed class MobileParityBacklogDocsTests
         {
             Assert.Contains($"honua-io/honua-server/issues/{issue}", roadmap);
         }
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var agentsPath = Path.Combine(directory.FullName, "AGENTS.md");
-            var docsPath = Path.Combine(directory.FullName, "docs");
-
-            if (File.Exists(agentsPath) && Directory.Exists(docsPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }

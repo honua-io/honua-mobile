@@ -79,7 +79,7 @@ public sealed class RequestFailureTests : IDisposable
     public async Task Refusal_ThrowsTheReasonOfTheServer(string transport, string request, string status)
     {
         var expected = Refusals[status];
-        await using var server = new EditScenarioServer { AnswerInstead = context => RefuseAsync(context, status) };
+        await using var server = new FeatureScenarioServer { AnswerInstead = context => RefuseAsync(context, status) };
         await server.StartAsync();
 
         var error = await Assert.ThrowsAnyAsync<HonuaException>(() => SendAsync(server, transport, request, TimeSpan.FromSeconds(30)));
@@ -98,7 +98,7 @@ public sealed class RequestFailureTests : IDisposable
     public async Task NoAnswer_ThrowsATransportFailure(string transport, string request, string cause)
     {
         var stillWaiting = new TaskCompletionSource();
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = async context =>
             {
@@ -134,7 +134,7 @@ public sealed class RequestFailureTests : IDisposable
     public async Task CancellationByTheApp_IsNotAFailure(string transport, string request)
     {
         using var app = new CancellationTokenSource();
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = async context =>
             {
@@ -154,7 +154,7 @@ public sealed class RequestFailureTests : IDisposable
     [InlineData("HTTP", "scene package")]
     public async Task ConnectionLostDuringTheRefusal_ThrowsATransportFailure(string transport, string request)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = async context =>
             {
@@ -174,7 +174,7 @@ public sealed class RequestFailureTests : IDisposable
     public async Task ClientDisposedDuringASceneRequest_IsNotATimeout()
     {
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = async context =>
             {
@@ -195,7 +195,7 @@ public sealed class RequestFailureTests : IDisposable
     [Fact]
     public async Task RefusedItemOfAnOgcEdit_IsAResult()
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = context => context.Request.Path.Value!.EndsWith("/8", StringComparison.Ordinal)
                 ? RefuseAsync(context, "403")
@@ -239,7 +239,7 @@ public sealed class RequestFailureTests : IDisposable
     }
 
     private async Task SendAsync(
-        EditScenarioServer server, string transport, string request, TimeSpan timeout, CancellationToken ct = default)
+        FeatureScenarioServer server, string transport, string request, TimeSpan timeout, CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = timeout };
         using var client = CreateClient(server, transport, timeout);
@@ -328,7 +328,7 @@ public sealed class RequestFailureTests : IDisposable
     private static FeatureAttachmentAddRequest CreatePhoto()
         => new() { Source = Layer, ObjectId = 7, Name = "photo.jpg", ContentType = "image/jpeg", Content = new MemoryStream([1, 2, 3]) };
 
-    private static HonuaMobileClient CreateClient(EditScenarioServer server, string transport, TimeSpan timeout)
+    private static HonuaMobileClient CreateClient(FeatureScenarioServer server, string transport, TimeSpan timeout)
         => new(new HonuaMobileClientOptions
         {
             BaseUri = server.RestUri,

@@ -1,16 +1,12 @@
-using Honua.Mobile.ServerIntegration.Tests;
+using Honua.Mobile.TestSupport;
 
 // Serves a layer of the given size on loopback until the process ends, for app tests on hosts without containers.
 // Writes the settings that the app tests read to the given file once the server answers.
 var featureCount = int.Parse(args[0]);
 var settingsPath = args[1];
 
-await using var server = new EditScenarioServer();
-for (var objectId = 1; objectId <= featureCount; objectId++)
-{
-    server.Seed(objectId, $"feature {objectId}");
-}
-
+await using var server = new FeatureScenarioServer();
+server.SeedLayer(featureCount);
 await server.StartAsync();
 var pendingPath = settingsPath + ".pending";
 await File.WriteAllLinesAsync(pendingPath,

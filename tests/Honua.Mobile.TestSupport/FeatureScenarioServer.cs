@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Geospatial.V1;
@@ -15,11 +16,15 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 
-namespace Honua.Mobile.ServerIntegration.Tests;
+namespace Honua.Mobile.TestSupport;
 
-internal enum EditReply
+/// <summary>What the server does with one edit.</summary>
+public enum EditReply
 {
     Accept,
+
+    /// <summary>Refuses the edit inside a successful answer, next to the results of the other edits.</summary>
+    RejectItem,
     DropConnection,
     DropReplyAfterSave,
     BadRequest,
@@ -31,52 +36,71 @@ internal enum EditReply
     Unavailable,
 }
 
-internal sealed record ReceivedEdit(long ObjectId, string Note);
+/// <summary>One edit that arrived. An add has the object ID zero.</summary>
+public sealed record ReceivedEdit(long ObjectId, string Note);
 
 /// <summary>The exact bytes of an edit request that arrived.</summary>
-internal sealed record ReceivedWrite(string Method, string Path, string Body, string? IdempotencyKey);
+public sealed record ReceivedWrite(string Method, string Path, string Body, string? IdempotencyKey);
 
 /// <summary>
-/// Loopback server that answers feature edits on every transport on fixed ports, so a test can take it away and bring it back.
+/// Loopback server with one layer in memory that GeoServices REST, OGC API Features and gRPC clients read and edit. Its
+/// ports are fixed before it starts, so a test can take it away and bring it back.
 /// Like the Honua server, it replays the stored answer for a repeated key on GeoServices REST and gRPC edits and ignores
 /// the key on OGC API Features items.
 /// </summary>
-internal sealed class EditScenarioServer : IAsyncDisposable
+public sealed partial class FeatureScenarioServer : IAsyncDisposable
 {
     private const int GrpcFrameHeaderLength = 5;
+    private const string GrpcContentType = "application/grpc";
     private const string StillRunningMessage =
         "A concurrent request with the same Idempotency-Key is already being processed. Retry after a brief delay.";
 
+    private const int RejectedItemCode = 1000;
+    private const string RejectedItemMessage = "note is not valid";
+    private static readonly object ItemError = new { code = RejectedItemCode, description = RejectedItemMessage };
     private static readonly object AttachmentSaved = new { objectId = 5, success = true };
     private readonly ConcurrentQueue<ReceivedEdit> _receivedEdits = new();
     private readonly ConcurrentDictionary<long, string> _notes = new();
+    private readonly ConcurrentDictionary<long, FeaturePosition> _positions = new();
     private readonly ConcurrentDictionary<long, bool> _deletedObjectIds = new();
     private readonly ConcurrentQueue<ReceivedWrite> _receivedWrites = new();
     private readonly ConcurrentDictionary<string, byte[]> _answersByKey = new();
     private long _lastAssignedObjectId = 1000;
     private readonly Socket _restPort = ReserveLoopbackPort();
     private readonly Socket _grpcPort = ReserveLoopbackPort();
+    private readonly int _restPortNumber;
+    private readonly int _grpcPortNumber;
     private WebApplication? _app;
+    private int _requestCount;
     private int _downloads;
     private int _lastPageNumber;
 
-    public EditScenarioServer()
+    public FeatureScenarioServer()
     {
-        RestUri = GetUri(_restPort);
-        GrpcUri = GetUri(_grpcPort);
+        _restPortNumber = GetPortNumber(_restPort);
+        _grpcPortNumber = GetPortNumber(_grpcPort);
     }
 
-    public Uri RestUri { get; }
+    public Uri RestUri => GetUri(_restPortNumber);
 
-    public Uri GrpcUri { get; }
+    public Uri GrpcUri => GetUri(_grpcPortNumber);
 
     public Func<ReceivedEdit, EditReply> ReplyTo { get; set; } = _ => EditReply.Accept;
 
     /// <summary>Answers every request in place of the server.</summary>
     public Func<HttpContext, Task>? AnswerInstead { get; set; }
 
-    /// <summary>Gives the HTTP status of the answer to an OGC API Features query.</summary>
-    public Func<Task<int>> ReplyToOgcQuery { get; set; } = () => Task.FromResult(StatusCodes.Status200OK);
+    /// <summary>Requests that arrived, whatever the answer was.</summary>
+    public int RequestCount => Volatile.Read(ref _requestCount);
+
+    /// <summary>Runs before the answer to each request, for example to delay it. The token ends when the client goes away.</summary>
+    public Func<CancellationToken, Task> BeforeAnswer { get; set; } = _ => Task.CompletedTask;
+
+    /// <summary>When set, every request without this bearer token is refused as not signed in.</summary>
+    public string? AcceptedToken { get; set; }
+
+    /// <summary>Proves who the server is, on both ports. Without a certificate the server speaks plain HTTP.</summary>
+    public X509Certificate2? Certificate { get; init; }
 
     /// <summary>Every edit that arrived, whatever the answer was.</summary>
     public IReadOnlyList<ReceivedEdit> ReceivedEdits => _receivedEdits.ToArray();
@@ -86,39 +110,27 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     /// <summary>The value of each feature on the server.</summary>
     public IReadOnlyDictionary<long, string> Notes => _notes;
 
-    /// <summary>Whole-layer downloads that started. The pages after the first one do not count.</summary>
-    public int Downloads => Volatile.Read(ref _downloads);
-
-    /// <summary>The number of features after which every page is empty, although more features follow.</summary>
-    public int ReadableRows { get; set; } = int.MaxValue;
-
-    /// <summary>Decides, from the zero-based number of the page, whether a download loses its connection there.</summary>
-    public Func<int, bool> InterruptsDownloadAt { get; set; } = _ => false;
-
-    /// <summary>Whether a query for features by their IDs loses its connection.</summary>
-    public bool InterruptsQueriesById { get; set; }
-
-    /// <summary>Whether a query for features by their IDs gets an empty page, although more features follow.</summary>
-    public bool HoldsBackFeaturesById { get; set; }
-
-    /// <summary>
-    /// What comes before the object ID in the ID of an OGC API Features item. When it is a text, a query for an ID in
-    /// another format is refused.
-    /// </summary>
-    public string ItemIdPrefix { get; set; } = string.Empty;
-
     public async Task StartAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Listen(IPAddress.Loopback, RestUri.Port, listen => listen.Protocols = HttpProtocols.Http1);
-            kestrel.Listen(IPAddress.Loopback, GrpcUri.Port, listen => listen.Protocols = HttpProtocols.Http2);
+            Listen(_restPortNumber, HttpProtocols.Http1);
+            Listen(_grpcPortNumber, HttpProtocols.Http2);
+
+            void Listen(int port, HttpProtocols protocols) => kestrel.Listen(IPAddress.Loopback, port, listen =>
+            {
+                listen.Protocols = protocols;
+                if (Certificate is not null)
+                {
+                    listen.UseHttps(Certificate);
+                }
+            });
         });
         _app = builder.Build();
         ReleasePorts();
-        _app.Run(context => (AnswerInstead ?? HandleAsync)(context));
+        _app.Run(context => (AnswerInstead ?? AnswerAsync)(context));
         await _app.StartAsync();
     }
 
@@ -141,7 +153,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         return socket;
     }
 
-    private static Uri GetUri(Socket port) => new($"http://127.0.0.1:{((IPEndPoint)port.LocalEndPoint!).Port}");
+    private static int GetPortNumber(Socket port) => ((IPEndPoint)port.LocalEndPoint!).Port;
+
+    private Uri GetUri(int port) => Certificate is null ? new($"http://127.0.0.1:{port}") : new($"https://localhost:{port}");
 
     private void ReleasePorts()
     {
@@ -150,10 +164,39 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     }
 
     /// <summary>Puts a feature on the server without an edit.</summary>
-    public void Seed(long objectId, string note) => _notes[objectId] = note;
+    public void Seed(long objectId, string note, FeaturePosition? position = null)
+    {
+        _notes[objectId] = note;
+        if (position is not null)
+        {
+            _positions[objectId] = position;
+        }
+    }
+
+    /// <summary>Puts features with the object IDs from one on the server.</summary>
+    public void SeedLayer(int featureCount)
+    {
+        for (var objectId = 1; objectId <= featureCount; objectId++)
+        {
+            Seed(objectId, $"feature {objectId}");
+        }
+    }
 
     /// <summary>Takes a feature off the server without an edit.</summary>
     public void Remove(long objectId) => _notes.TryRemove(objectId, out _);
+
+    private async Task AnswerAsync(HttpContext context)
+    {
+        Interlocked.Increment(ref _requestCount);
+        await BeforeAnswer(context.RequestAborted);
+        if (AcceptedToken is not null && context.Request.Headers.Authorization != $"Bearer {AcceptedToken}")
+        {
+            Refuse(context, StatusCodes.Status401Unauthorized, "token expired");
+            return;
+        }
+
+        await HandleAsync(context);
+    }
 
     private Task HandleAsync(HttpContext context)
         => context.Request.Path.Value!.Split('/') switch
@@ -162,7 +205,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             [.., "ApplyEdits"] => HandleGrpcEditAsync(context),
             [.., "DownloadReplicaPage"] => HandleReplicaDownloadAsync(context),
             [.., "QueryFeatures"] => HandleGrpcQueryAsync(context),
-            [.., "QueryFeaturesStream"] => WriteGrpcMessageAsync(context, CreateGrpcFeaturePage()),
+            [.., "QueryFeaturesStream"] => HandleGrpcStreamAsync(context),
             [.., "UploadAttachment"] => HandleGrpcAttachmentUploadAsync(context),
             [.., "DeleteAttachment"] => HandleGrpcAttachmentDeleteAsync(context),
             [.., "addAttachment"] => HandleRestAttachmentAsync(context, new { addAttachmentResult = AttachmentSaved }),
@@ -195,9 +238,9 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             return new AppliedEdits(adds, updates, deletes);
         }, applied => JsonSerializer.SerializeToUtf8Bytes(new
         {
-            addResults = applied.Adds.Select(edit => new { objectId = edit.ObjectId, success = true }),
-            updateResults = applied.Updates.Select(edit => new { objectId = edit.ObjectId, success = true }),
-            deleteResults = applied.Deletes.Select(edit => new { objectId = edit.ObjectId, success = true }),
+            addResults = applied.Adds.Select(edit => new { objectId = edit.ObjectId, success = edit.IsSaved, error = edit.IsSaved ? null : ItemError }),
+            updateResults = applied.Updates.Select(edit => new { objectId = edit.ObjectId, success = edit.IsSaved, error = edit.IsSaved ? null : ItemError }),
+            deleteResults = applied.Deletes.Select(edit => new { objectId = edit.ObjectId, success = edit.IsSaved, error = edit.IsSaved ? null : ItemError }),
         }));
         await WriteHttpAnswerAsync(context, answer, StatusCodes.Status200OK);
     }
@@ -224,9 +267,12 @@ internal sealed class EditScenarioServer : IAsyncDisposable
             return itemId is null
                 ? new AppliedEdits([ApplyAdd(note)], [], [])
                 : new AppliedEdits([], [ApplyUpdate(ParseItemId(itemId), note)], []);
-        }, applied => applied.Adds.Concat(applied.Updates).FirstOrDefault() is { } saved
-            ? JsonSerializer.SerializeToUtf8Bytes(ToOgcFeature(saved.ObjectId, saved.Note))
-            : []);
+        }, applied => applied.All.Single() switch
+        {
+            { IsSaved: false } => throw new EditRefusedException(EditReply.BadRequest),
+            _ when applied.Deletes.Length > 0 => [],
+            var saved => JsonSerializer.SerializeToUtf8Bytes(ToOgcFeature(saved.ObjectId, saved.Note, FeaturePosition.Crs84)),
+        });
         await WriteHttpAnswerAsync(context, answer, itemId is null ? StatusCodes.Status201Created : StatusCodes.Status200OK);
     }
 
@@ -293,7 +339,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
                 context.Abort();
                 break;
             case EditReply.BadRequest:
-                WriteGrpcFailure(context, Grpc.Core.StatusCode.InvalidArgument, "note is not valid");
+                WriteGrpcFailure(context, Grpc.Core.StatusCode.InvalidArgument, RejectedItemMessage);
                 break;
             case EditReply.Unauthorized:
                 WriteGrpcFailure(context, Grpc.Core.StatusCode.Unauthenticated, "token expired");
@@ -356,158 +402,14 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         }
     }
 
-    private async Task HandleReplicaDownloadAsync(HttpContext context)
-    {
-        var request = DownloadReplicaPageRequest.Parser.ParseFrom((await ReadBodyAsync(context))[GrpcFrameHeaderLength..]);
-        var page = ReadPage(ParseCount(request.PageToken) ?? 0, request.PageSize);
-        if (IsInterrupted(context, page))
-        {
-            return;
-        }
-
-        var response = new DownloadReplicaPageResponse();
-        response.Upserts.Add(page.Rows.Select(ToGrpcFeature));
-        if (page.HasMore)
-        {
-            response.NextPageToken = page.NextOffset.ToString(CultureInfo.InvariantCulture);
-        }
-        else
-        {
-            response.Checkpoint = Downloads.ToString(CultureInfo.InvariantCulture);
-        }
-
-        await WriteGrpcMessageAsync(context, response);
-    }
-
-    private async Task HandleGrpcQueryAsync(HttpContext context)
-    {
-        var request = QueryFeaturesRequest.Parser.ParseFrom((await ReadBodyAsync(context))[GrpcFrameHeaderLength..]);
-        var page = ReadPage((int)request.ResultOffsetLong, (int)request.ResultRecordCountLong, request.ObjectIds);
-        if (IsInterrupted(context, page))
-        {
-            return;
-        }
-
-        var response = new QueryFeaturesResponse { ObjectIdFieldName = "objectid", ExceededTransferLimit = page.HasMore };
-        response.Features.Add(page.Rows.Select(ToGrpcFeature));
-        await WriteGrpcMessageAsync(context, response);
-    }
-
-    private async Task HandleRestQueryAsync(HttpContext context)
-    {
-        var page = ReadPage(ReadCount(context, "resultOffset") ?? 0, ReadCount(context, "resultRecordCount"), ReadIds(context.Request.Query["objectIds"]));
-        if (IsInterrupted(context, page))
-        {
-            return;
-        }
-
-        await context.Response.WriteAsJsonAsync(new
-        {
-            objectIdFieldName = "objectid",
-            features = page.Rows.Select(row => new { attributes = new { objectid = row.Key, note = row.Value } }),
-            exceededTransferLimit = page.HasMore,
-        });
-    }
-
-    private async Task HandleOgcQueryAsync(HttpContext context)
-    {
-        context.Response.StatusCode = await ReplyToOgcQuery();
-        if (context.Response.StatusCode != StatusCodes.Status200OK)
-        {
-            return;
-        }
-
-        var limit = ReadCount(context, "limit");
-        var ids = context.Request.Query["ids"].ToString();
-        if (!long.TryParse($"{ItemIdPrefix}0", out _) && ids.Length > 0 && !ids.Split(',').All(id => id.StartsWith(ItemIdPrefix, StringComparison.Ordinal)))
-        {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
-        }
-
-        var objectIds = ids.Split(',').Where(id => id.StartsWith(ItemIdPrefix, StringComparison.Ordinal)).Select(id => id[ItemIdPrefix.Length..]);
-        var page = ids.Length > 0 && !objectIds.Any()
-            ? new DownloadPage([], 0, HasMore: false, IsQueryById: true)
-            : ReadPage(ReadCount(context, "offset") ?? 0, limit, ReadIds(string.Join(',', objectIds)));
-        if (IsInterrupted(context, page))
-        {
-            return;
-        }
-
-        var next = new { rel = "next", href = $"{RestUri}{context.Request.Path.Value!.TrimStart('/')}?limit={limit}&offset={page.NextOffset}&ids={ids}" };
-        await context.Response.WriteAsJsonAsync(new
-        {
-            type = "FeatureCollection",
-            features = page.Rows.Select(row => ToOgcFeature(row.Key, row.Value)),
-            links = page.HasMore ? new[] { next } : [],
-        });
-    }
-
-    /// <summary>
-    /// Reads one page of the layer, or of the features with the given IDs, in the order of the object IDs. A page without
-    /// a size has every feature.
-    /// </summary>
-    private DownloadPage ReadPage(int offset, int? size, IReadOnlyCollection<long>? objectIds = null)
-    {
-        var isQueryById = objectIds is { Count: > 0 };
-        if (offset == 0 && !isQueryById)
-        {
-            Interlocked.Increment(ref _downloads);
-            _lastPageNumber = -1;
-        }
-
-        var remaining = Notes.Where(row => !isQueryById || objectIds!.Contains(row.Key)).OrderBy(row => row.Key).Skip(offset).ToArray();
-        var rows = size is > 0 ? remaining.Take(size.Value).ToArray() : remaining;
-        rows = isQueryById && HoldsBackFeaturesById ? [] : rows.Take(Math.Max(0, ReadableRows - offset)).ToArray();
-        return new DownloadPage(rows, offset + rows.Length, HasMore: rows.Length < remaining.Length, isQueryById);
-    }
-
-    private bool IsInterrupted(HttpContext context, DownloadPage page)
-    {
-        if (page.IsQueryById ? !InterruptsQueriesById : !InterruptsDownloadAt(Interlocked.Increment(ref _lastPageNumber)))
-        {
-            return false;
-        }
-
-        context.Abort();
-        return true;
-    }
-
-    private static long[] ReadIds(StringValues ids)
-        => ids.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
-
-    private static int? ReadCount(HttpContext context, string parameter) => ParseCount(context.Request.Query[parameter]);
-
-    private static int? ParseCount(string? value)
-        => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) ? count : null;
-
-    private FeaturePage CreateGrpcFeaturePage()
-    {
-        var page = new FeaturePage { ObjectIdFieldName = "objectid", IsLastPage = true };
-        page.Features.Add(Notes.Select(ToGrpcFeature));
-        return page;
-    }
-
-    private static Feature ToGrpcFeature(KeyValuePair<long, string> row)
-    {
-        var feature = new Feature { Id = row.Key };
-        feature.Attributes["objectid"] = new AttributeValue { Int64Value = row.Key };
-        feature.Attributes["note"] = new AttributeValue { StringValue = row.Value };
-        return feature;
-    }
-
-    private object ToOgcFeature(long objectId, string note)
-        => new
-        {
-            type = "Feature",
-            id = $"{ItemIdPrefix}{objectId}",
-            geometry = (object?)null,
-            properties = new { objectid = objectId, note },
-        };
-
     private AppliedEdit ApplyAdd(string note)
     {
         var reply = Receive(new ReceivedEdit(0, note));
+        if (reply == EditReply.RejectItem)
+        {
+            return new AppliedEdit(0, note, reply);
+        }
+
         var objectId = Interlocked.Increment(ref _lastAssignedObjectId);
         _notes[objectId] = note;
         return new AppliedEdit(objectId, note, reply);
@@ -516,15 +418,23 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     private AppliedEdit ApplyUpdate(long objectId, string note)
     {
         var reply = Receive(new ReceivedEdit(objectId, note));
-        _notes[objectId] = note;
+        if (reply != EditReply.RejectItem)
+        {
+            _notes[objectId] = note;
+        }
+
         return new AppliedEdit(objectId, note, reply);
     }
 
     private AppliedEdit ApplyDelete(long objectId)
     {
         var reply = Receive(new ReceivedEdit(objectId, string.Empty));
-        _notes.TryRemove(objectId, out _);
-        _deletedObjectIds[objectId] = true;
+        if (reply != EditReply.RejectItem)
+        {
+            _notes.TryRemove(objectId, out _);
+            _deletedObjectIds[objectId] = true;
+        }
+
         return new AppliedEdit(objectId, string.Empty, reply);
     }
 
@@ -532,7 +442,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
     {
         _receivedEdits.Enqueue(edit);
         var reply = ReplyTo(edit);
-        return reply is EditReply.Accept or EditReply.DropReplyAfterSave ? reply : throw new EditRefusedException(reply);
+        return reply is EditReply.Accept or EditReply.RejectItem or EditReply.DropReplyAfterSave ? reply : throw new EditRefusedException(reply);
     }
 
     private void RecordWrite(HttpContext context, byte[] body, string? key)
@@ -556,7 +466,12 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private long ParseItemId(string itemId) => long.Parse(itemId[ItemIdPrefix.Length..], CultureInfo.InvariantCulture);
 
-    private static EditResult ToGrpcResult(AppliedEdit edit) => new() { ObjectId = edit.ObjectId, Success = true };
+    private static EditResult ToGrpcResult(AppliedEdit edit) => new()
+    {
+        ObjectId = edit.ObjectId,
+        Success = edit.IsSaved,
+        Error = edit.IsSaved ? null : new ErrorDetail { Code = RejectedItemCode, Message = RejectedItemMessage },
+    };
 
     private static async Task<byte[]> ReadBodyAsync(HttpContext context)
     {
@@ -570,7 +485,7 @@ internal sealed class EditScenarioServer : IAsyncDisposable
 
     private static async Task WriteGrpcMessageAsync(HttpContext context, byte[] payload)
     {
-        context.Response.ContentType = "application/grpc";
+        context.Response.ContentType = GrpcContentType;
         await WriteGrpcFrameAsync(context, payload);
         context.Response.AppendTrailer("grpc-status", "0");
     }
@@ -583,21 +498,41 @@ internal sealed class EditScenarioServer : IAsyncDisposable
         await context.Response.Body.WriteAsync(frame);
     }
 
+    /// <summary>Refuses a request in the way of its transport.</summary>
+    private static void Refuse(HttpContext context, int httpStatus, string message)
+    {
+        if (context.Request.ContentType?.StartsWith(GrpcContentType, StringComparison.Ordinal) != true)
+        {
+            context.Response.StatusCode = httpStatus;
+            return;
+        }
+
+        WriteGrpcFailure(context, httpStatus switch
+        {
+            StatusCodes.Status400BadRequest => Grpc.Core.StatusCode.InvalidArgument,
+            StatusCodes.Status401Unauthorized => Grpc.Core.StatusCode.Unauthenticated,
+            StatusCodes.Status404NotFound => Grpc.Core.StatusCode.NotFound,
+            StatusCodes.Status503ServiceUnavailable => Grpc.Core.StatusCode.Unavailable,
+            _ => Grpc.Core.StatusCode.Internal,
+        }, message);
+    }
+
     private static void WriteGrpcFailure(HttpContext context, Grpc.Core.StatusCode status, string message)
     {
-        context.Response.ContentType = "application/grpc";
+        context.Response.ContentType = GrpcContentType;
         context.Response.Headers["grpc-status"] = ((int)status).ToString(CultureInfo.InvariantCulture);
         context.Response.Headers["grpc-message"] = Uri.EscapeDataString(message);
     }
 
-    private sealed record AppliedEdit(long ObjectId, string Note, EditReply Reply);
+    private sealed record AppliedEdit(long ObjectId, string Note, EditReply Reply)
+    {
+        public bool IsSaved => Reply != EditReply.RejectItem;
+    }
 
     private sealed record AppliedEdits(AppliedEdit[] Adds, AppliedEdit[] Updates, AppliedEdit[] Deletes)
     {
         public IEnumerable<AppliedEdit> All => Adds.Concat(Updates).Concat(Deletes);
     }
-
-    private sealed record DownloadPage(KeyValuePair<long, string>[] Rows, int NextOffset, bool HasMore, bool IsQueryById);
 
     private sealed record EditAnswer(EditReply Reply, byte[] Body);
 

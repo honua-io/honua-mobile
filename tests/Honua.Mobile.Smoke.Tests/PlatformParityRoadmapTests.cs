@@ -5,7 +5,7 @@ public sealed class PlatformParityRoadmapTests
     [Fact]
     public void GuideIndex_LinksPlatformParityRoadmap()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var indexPath = Path.Combine(root, "docs", "guides", "README.md");
         var index = File.ReadAllText(indexPath);
 
@@ -15,7 +15,7 @@ public sealed class PlatformParityRoadmapTests
     [Fact]
     public void PlatformParityRoadmap_DefinesIssue22AcceptanceSurface()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var guidePath = Path.Combine(root, "docs", "guides", "mobile-platform-parity-tracks.md");
         var guide = File.ReadAllText(guidePath);
 
@@ -31,25 +31,5 @@ public sealed class PlatformParityRoadmapTests
         Assert.Contains("| Flutter target |", guide);
         Assert.Contains("honua-sdk-dotnet", guide);
         Assert.Contains("no SDK-neutral clients/contracts or copied SDK source", guide);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var agentsPath = Path.Combine(directory.FullName, "AGENTS.md");
-            var docsPath = Path.Combine(directory.FullName, "docs");
-
-            if (File.Exists(agentsPath) && Directory.Exists(docsPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }
