@@ -953,6 +953,7 @@ jobs:
         run: >-
           dotnet test tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj
           --configuration Release --filter "FullyQualifiedName~GuideDocsAccuracyTests"
+          -- RunConfiguration.TreatNoTestsAsError=true
 
   # The one check that the repository requires.
   ci-gate:

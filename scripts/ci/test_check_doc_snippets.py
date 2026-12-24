@@ -52,12 +52,31 @@ class ReadBlocksTests(unittest.TestCase):
                 self.assert_refused(f"```csharp {option}\nRun();\n```\n", "is not a block option")
 
     def test_code_under_another_label_is_refused(self) -> None:
-        for block in ("text\nusing Honua.Mobile.Sdk;", "java\nvar client = new HonuaMobileClient(options);", "xml\n<honua:HonuaMapView />"):
+        for block in ("text\nusing Honua.Mobile.Sdk;", "text\nawait client.QueryAsync(request)", "text\nbuilder.Services.AddHonuaScenes()",
+                      "text\nvar count = 1;", "xml\n<honua:HonuaMapView />", "xml\n<Grid><Label Text=\"a\" /></Grid>",
+                      "xml\n<Color x:Key=\"Primary\">#000000</Color>"):
             with self.subTest(block=block):
                 self.assert_refused(f"```{block}\n```\n", "label C# as csharp")
 
     def test_code_that_the_compiler_would_leave_out_is_refused(self) -> None:
-        self.assert_refused("```csharp\n#if ANDROID\nRun();\n#endif\n```\n", "only #if DEBUG")
+        for branch in ("#if ANDROID\nRun();", "#if DEBUG\nRun();\n#else\nnot code", "#if DEBUG\nRun();\n#elif DEBUG\nnot code"):
+            with self.subTest(branch=branch):
+                self.assert_refused(f"```csharp\n{branch}\n#endif\n```\n", "only #if DEBUG")
+
+    def test_an_unknown_language_is_refused(self) -> None:
+        for label in ("c-sharp", "java"):
+            with self.subTest(label=label):
+                self.assert_refused(f"```{label}\na\n```\n", "is not a language")
+
+    def test_code_outside_of_a_fence_is_refused(self) -> None:
+        for code in ("    await client.QueryAsync(request);", "\tvar count = 1;", "<pre>Run();</pre>"):
+            with self.subTest(code=code):
+                self.assert_refused(f"Text\n\n{code}\n", "put code in a fence")
+
+    def test_text_that_only_looks_like_code_is_accepted(self) -> None:
+        for block in ("text\n1 change waits", "bash\nfor a in b; do\n  run\ndone", "xml\n<ApplicationTitle>My app</ApplicationTitle>"):
+            with self.subTest(block=block):
+                self.assertEqual([], self.read(f"```{block}\n```\n")[1])
 
     def test_a_block_without_an_end_is_refused(self) -> None:
         self.assert_refused("```csharp\nRun();\n", "no closing fence")

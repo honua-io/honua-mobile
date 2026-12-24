@@ -16,12 +16,16 @@ Work through this list on a new computer. Each step names how to check it.
 
 - [ ] Install the template from the root of a `honua-mobile` checkout:
 
-      dotnet new install ./templates/honua-fieldcollector
+  ```bash
+  dotnet new install ./templates/honua-fieldcollector
+  ```
 
 - [ ] Create an app and name your server. To start a server on your computer first, see the
       [template guide](../../templates/honua-fieldcollector/README.md).
 
-      dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
+  ```bash
+  dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.example.com
+  ```
 
 - [ ] Build it: `dotnet build`
 - [ ] Run it on a device: `dotnet build -t:Run -f net11.0-android`

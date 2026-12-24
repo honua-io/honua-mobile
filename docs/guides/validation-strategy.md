@@ -49,7 +49,7 @@ and most reliable inward to most expensive and most operationally gated:
   merge. When run locally without the env var, the suite reports as
   *Skipped* (Xunit.SkippableFact), not falsely Passed.
 
-  The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-replica-downloads),
+  The live replica test registers through the [Mobile replica client configuration](offline-sync.md#geoservices-and-native-replica-downloads),
   synchronizes the replica, and checks that the queued edit and updated generation
   survive reopening the offline store. The configured client adapts new registrations
   to the scalar generation contract supported by the pinned SDK.
@@ -152,14 +152,15 @@ Known coverage gaps, with the owner ticket where one exists:
 page against packages that it packs from the checkout. The `doc-snippets` job of `ci.yml`
 runs it on every pull request, also when only a document changed. It needs no mobile workload.
 
-- Every fence names its language: `csharp`, `xaml`, `xml`, `bash`, `text` and so on. C# and
-  MAUI markup with another label fail.
+- Every fence names a known language: `csharp`, `xaml`, `xml`, `bash`, `text` and so on. A
+  block that looks like C# or MAUI markup fails under another label, and so does code
+  outside of a fence.
 - A block is a complete file, or a fragment that names the file in
   `tests/Honua.Mobile.DocSnippets/wrappers` that it belongs in. Write the name after the
   language: `wrapper=startup` for service registration, `wrapper=method` for statements,
   `wrapper=members` for methods, `wrapper=page` and `wrapper=resources` for markup.
 - The complete files of a page compile together, so a page can show markup and its code.
-- Nothing can be skipped. Describe code that cannot compile in words.
+- There is no option to skip a block, and `#if DEBUG` is the only condition. Describe code that cannot compile in words.
 
 ### Local command
 

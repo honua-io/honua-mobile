@@ -34,8 +34,16 @@ SNIPPET = {"csharp": "//#snippet", "xaml": "<!--#snippet-->"}
 SUFFIX = {"csharp": ".cs", "xaml": ".xaml"}
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<quote>(?:>[ \t]*)*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^`]*)$")
 USING = re.compile(r"\s*using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>, ]+)?;\s*")
-HONUA_CODE = re.compile(r"\busing Honua\.|\bnew Honua\w+\s*[({]|clr-namespace:|<honua:|schemas\.microsoft\.com/dotnet/2021/maui")
-CONDITION = re.compile(r"^\s*#(?:if|elif)\b(.*)$", re.MULTILINE)
+OTHER_LANGUAGES = {"bash", "json", "markdown", "powershell", "sh", "text", "xml", "yaml"}
+CSHARP_CODE = re.compile(
+    r"^\s*(?:using [A-Z][\w.]*;|(?:var|await|public|private|protected|internal)\s.*[;=(){]\s*$|await [\w.]+\()"
+    r"|\bnew Honua\w+\s*[({]|\bbuilder\.\w+\.?\w*\(|\bservices\.Add\w+\(", re.MULTILINE)
+MAUI_MARKUP = re.compile(
+    r"clr-namespace:|<honua:|schemas\.microsoft\.com/dotnet/2021/maui|\bx:(?:Key|Name|Class|DataType)="
+    r"|<(?:Border|Button|CollectionView|ContentPage|ContentView|DataTemplate|Entry|Grid|Image|Label|Picker|ScrollView|Shell|ShellContent"
+    r"|Slider|StackLayout|Style|Switch|HorizontalStackLayout|VerticalStackLayout)[\s/>]")
+CONDITION = re.compile(r"^\s*#\s*(if|elif|else)\b(.*)$", re.MULTILINE)
+CODE_OUTSIDE_OF_A_FENCE = re.compile(r"<pre\b", re.IGNORECASE)
 
 
 class SnippetError(Exception):
@@ -90,6 +98,10 @@ def read_blocks(page: str, markdown: str, problems: Problems) -> list[Block]:
         start = index + 1
         index += 1
         if opening is None:
+            line = lines[start - 1]
+            is_indented = line.expandtabs(4).startswith("    ")
+            if CODE_OUTSIDE_OF_A_FENCE.search(line) or (is_indented and holds_code(line)):
+                problems.append(f"{page}:{start}: put code in a fence, so that it is compiled")
             continue
         prefix = len(opening["indent"] + opening["quote"])
         content = []
@@ -110,20 +122,26 @@ def is_closing(line: str, fence: str) -> bool:
     return len(text) >= len(fence) and set(text) == {fence[0]}
 
 
+def holds_code(text: str) -> bool:
+    return bool(CSHARP_CODE.search(text) or MAUI_MARKUP.search(text))
+
+
 def create_block(page: str, line: int, info: list[str], code: str) -> Block:
     place = f"{page}:{line}"
     if not info:
         raise SnippetError(f"{place}: name the language of the block, or text")
     language = LANGUAGES.get(info[0].lower(), info[0].lower())
+    if language not in SNIPPET and language not in OTHER_LANGUAGES:
+        raise SnippetError(f"{place}: '{info[0]}' is not a language that documents use")
     block = Block(page, line, language, code)
     for option in info[1:]:
         if language not in SNIPPET or not (match := re.fullmatch(r"wrapper=([a-z][a-z0-9-]*)", option)):
             raise SnippetError(f"{place}: '{option}' is not a block option")
         block.wrapper = match[1]
-    if language not in SNIPPET and HONUA_CODE.search(code):
+    if language not in SNIPPET and holds_code(code):
         raise SnippetError(f"{place}: label C# as csharp and MAUI markup as xaml, so that the block is compiled")
-    if language == "csharp" and any(condition.strip() != "DEBUG" for condition in CONDITION.findall(code)):
-        raise SnippetError(f"{place}: only #if DEBUG is compiled; show code for one platform outside of a block")
+    if language == "csharp" and any((keyword, condition.strip()) != ("if", "DEBUG") for keyword, condition in CONDITION.findall(code)):
+        raise SnippetError(f"{place}: only #if DEBUG is compiled; describe other branches in words")
     return block
 
 

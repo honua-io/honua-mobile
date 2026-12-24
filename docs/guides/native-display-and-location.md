@@ -298,7 +298,7 @@ metadata.
 Android platform path:
 
 - Use MAUI `Geolocation` for the baseline fix and permission flow.
-- In an Android adapter, read native `Android.Locations.Location.Provider`,
+- In an Android adapter, read the provider of the native location,
   mock-provider state, extras, NMEA messages, `GnssStatus`, or receiver/vendor
   SDK state.
 - For Bluetooth or USB receivers, keep transport pairing, connection state,

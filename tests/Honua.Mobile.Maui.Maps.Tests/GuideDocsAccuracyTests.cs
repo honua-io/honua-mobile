@@ -94,6 +94,9 @@ public sealed partial class GuideDocsAccuracyTests
     [InlineData("Subscribe to `BackgroundSyncOrchestrator.ImaginaryEvent`.", "BackgroundSyncOrchestrator.ImaginaryEvent")]
     [InlineData("`HonuaMobileClient.SyncCompleted` belongs to another type.", "HonuaMobileClient.SyncCompleted")]
     [InlineData("Place a `HonuaImaginaryForm` on the page.", "HonuaImaginaryForm")]
+    [InlineData("Call `HonuaImaginaryForm.Submit`.", "HonuaImaginaryForm")]
+    [InlineData("Place an `ImaginaryFormView` on the page.", "ImaginaryFormView")]
+    [InlineData("Read `HonuaMobileClient.Imaginary.Deep`.", "HonuaMobileClient.Imaginary")]
     public void MissingName_IsReported(string markdown, string expected)
         => Assert.Contains(expected, FindMissingNames(markdown));
 
@@ -154,7 +157,7 @@ public sealed partial class GuideDocsAccuracyTests
         missing.UnionWith(InlineMember().Matches(markdown)
             .Where(match => Api.Types.Contains(match.Groups["type"].Value) && !Api.HasMember(match.Groups["type"].Value, match.Groups["member"].Value))
             .Select(match => $"{match.Groups["type"].Value}.{match.Groups["member"].Value}"));
-        missing.UnionWith(Names(InlineHonuaType(), markdown).Where(name => !Api.Types.Contains(name) && !Api.Members.Contains(name) && !BuildProperties.Contains(name)));
+        missing.UnionWith(Names(InlineTypeName(), markdown).Where(name => !Api.Types.Contains(name) && !Api.Members.Contains(name) && !BuildProperties.Contains(name)));
         return missing;
     }
 
@@ -200,11 +203,11 @@ public sealed partial class GuideDocsAccuracyTests
     [GeneratedRegex(@"`(?<name>Honua(?:\.[A-Za-z0-9_]+)+)`")]
     private static partial Regex QualifiedHonuaName();
 
-    [GeneratedRegex(@"`(?<type>[A-Z]\w*)\.(?<member>[A-Z]\w*)(?![\w.])")]
+    [GeneratedRegex(@"`(?<type>[A-Z]\w*)\.(?<member>[A-Z]\w*)(?!\w|\.[a-z])")]
     private static partial Regex InlineMember();
 
-    [GeneratedRegex(@"`(?<name>I?Honua[A-Z]\w*)`")]
-    private static partial Regex InlineHonuaType();
+    [GeneratedRegex(@"`(?<name>I?Honua[A-Z]\w*|[A-Z]\w*(?:Indicator|View))(?=`|\.[A-Z])")]
+    private static partial Regex InlineTypeName();
 
     [GeneratedRegex(@"<honua:(?<name>\w+)")]
     private static partial Regex HonuaControl();

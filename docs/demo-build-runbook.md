@@ -88,7 +88,7 @@ Run this on the installed demo build before handing it to a customer. It proves
 the Pro `editing.feature-edits` path is green against the demo server.
 
 The former field app's login/edit/sync journey has moved to Collect. Use the
-[paired Collect build script](guides/field-sdk-consolidation.md#paired-build-test-script)
+[paired Collect build script](guides/field-sdk-consolidation.md)
 with the intended demo endpoint. Record the installed build, endpoint, login,
 offline capture, restart and successful reconnect/sync results on both phones.
 A reference-app store upload alone does not validate that journey.
