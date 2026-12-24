@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
@@ -12,6 +13,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Maui.Hosting;
 using IOfflineSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -24,9 +26,20 @@ public enum OfflineSetup
     NativeReplica,
 }
 
+/// <summary>The layer that a device keeps for offline use, and the server that has it.</summary>
+internal sealed record DeviceLayer(
+    Uri RestUri,
+    Uri GrpcUri,
+    string ServiceId,
+    int LayerId,
+    string CollectionId,
+    string? ApiKey = null);
+
 /// <summary>A device set up through the public registration methods, with a clock that the test controls.</summary>
 internal sealed class OfflineEditDevice : IAsyncDisposable
 {
+    private static readonly JsonSerializerOptions WithoutMissingGeometry = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
@@ -44,18 +57,40 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         int? maxFeatureCount = null,
         TimeSpan? cacheTtl = null,
         TimeSpan? timeout = null)
+        : this(
+            new DeviceLayer(server.RestUri, server.GrpcUri, "field", 0, "field"),
+            setup,
+            conflictStrategy,
+            tokenProvider,
+            pageSize,
+            maxFeatureCount,
+            cacheTtl,
+            timeout)
+    {
+    }
+
+    public OfflineEditDevice(
+        DeviceLayer layer,
+        OfflineSetup setup,
+        OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
+        IAuthTokenProvider? tokenProvider = null,
+        int? pageSize = null,
+        int? maxFeatureCount = null,
+        TimeSpan? cacheTtl = null,
+        TimeSpan? timeout = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
-            ? new FeatureSource { CollectionId = "field" }
-            : new FeatureSource { ServiceId = "field", LayerId = 0 };
+            ? new FeatureSource { CollectionId = layer.CollectionId }
+            : new FeatureSource { ServiceId = layer.ServiceId, LayerId = layer.LayerId };
         var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
-            .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
+            .AddSingleton<IConnectivityStateProvider>(Connectivity)
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = server.RestUri,
-                GrpcEndpoint = server.GrpcUri,
+                BaseUri = layer.RestUri,
+                GrpcEndpoint = layer.GrpcUri,
+                ApiKey = tokenProvider is null ? layer.ApiKey : null,
                 PreferGrpcForFeatureQueries = !overHttp,
                 PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
@@ -89,8 +124,18 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest, syncOptions);
         }
 
-        services.AddHonuaBackgroundSync();
+        // Longer than any test, so that a background cycle starts only because the app starts or the network returns.
+        services.AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions { SyncInterval = TimeSpan.FromHours(1) });
         _services = services.BuildServiceProvider();
+    }
+
+    /// <summary>Runs what a .NET MAUI app runs when it is built.</summary>
+    public void StartApp()
+    {
+        foreach (var initializer in _services.GetServices<IMauiInitializeService>())
+        {
+            initializer.Initialize(_services);
+        }
     }
 
     /// <summary>Ends the app and starts it again with the same database.</summary>
@@ -101,6 +146,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     }
 
     public AdjustableClock Clock { get; } = new();
+
+    public DeviceConnectivity Connectivity { get; } = new();
 
     public EngineLogProvider EngineLog { get; } = new();
 
@@ -172,7 +219,12 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     /// <summary>Writes the feature to the cache under the key that a download of this layer uses.</summary>
     public Task ShowAsync(FeatureEditFeature feature)
-        => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
+        => Store.UpsertFeatureAsync(
+            LayerKey,
+            JsonSerializer.Serialize(new { attributes = feature.Attributes, geometry = feature.Geometry }, WithoutMissingGeometry));
+
+    public async Task<IReadOnlyList<JsonElement>> ReadCachedFeaturesAsync()
+        => (await Store.GetFeaturesAsync(LayerKey)).Select(json => JsonSerializer.Deserialize<JsonElement>(json)).ToArray();
 
     public Task HideAsync(long objectId) => Store.DeleteFeatureAsync(LayerKey, objectId);
 
@@ -189,10 +241,9 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     }
 
     public async Task<IReadOnlyList<ReceivedEdit>> ReadCacheAsync()
-        => (await Store.GetFeaturesAsync(LayerKey)).Select(json =>
+        => (await ReadCachedFeaturesAsync()).Select(feature =>
         {
-            using var feature = JsonDocument.Parse(json);
-            var attributes = feature.RootElement.GetProperty("attributes");
+            var attributes = feature.GetProperty("attributes");
             return new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
         }).ToArray();
 
@@ -259,15 +310,18 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         };
 }
 
-internal sealed class OnlineConnectivity : IConnectivityStateProvider
+/// <summary>The network state of a device. It is online until a test takes the network away.</summary>
+internal sealed class DeviceConnectivity : IConnectivityStateProvider
 {
-    public event EventHandler? ConnectivityChanged
-    {
-        add { }
-        remove { }
-    }
+    public event EventHandler? ConnectivityChanged;
 
-    public bool IsOnline => true;
+    public bool IsOnline { get; private set; } = true;
+
+    public void Change(bool isOnline)
+    {
+        IsOnline = isOnline;
+        ConnectivityChanged?.Invoke(this, EventArgs.Empty);
+    }
 }
 
 /// <summary>Counts the messages that the sync engine writes to the app's log.</summary>
