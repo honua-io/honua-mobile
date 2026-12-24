@@ -8,7 +8,7 @@ rather than writing your own: the repository's tests cover them.
 `AddHonuaMobilePlatformAuth` keeps the API key or bearer token in the platform's secure
 storage and refreshes bearer tokens before they expire:
 
-```csharp
+```csharp wrapper=startup
 using Honua.Mobile.Maui;
 using Honua.Mobile.Sdk;
 using Honua.Mobile.Sdk.Auth;
@@ -55,12 +55,12 @@ For 3D scenes that need signed URLs or a proxy, see
 The platform validates the server's certificate on every connection. To also pin it, set the
 SHA-256 hashes of the public keys you accept:
 
-```csharp
-new HonuaMobileClientOptions
+```csharp wrapper=startup
+var clientOptions = new HonuaMobileClientOptions
 {
     BaseUri = new Uri("https://honua.example.com"),
     CertificatePins = [currentKeyHash, backupKeyHash],
-}
+};
 ```
 
 A connection must then pass normal validation and match a pin. Always include a backup key, so

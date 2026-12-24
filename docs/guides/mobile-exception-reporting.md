@@ -11,14 +11,14 @@ contract for MAUI/mobile apps. The Honua Server implementation remains owned by
 Register the disabled default when an app wants the reporting abstraction
 available without capturing reports:
 
-```csharp
+```csharp wrapper=startup
 services.AddHonuaMobileExceptionReporting();
 ```
 
 Register local-only capture when tester consent, app configuration, and the
 environment kill switch all allow exception reporting:
 
-```csharp
+```csharp wrapper=startup
 services.AddHonuaMobileExceptionReporting(new MobileExceptionReportingOptions
 {
     Mode = MobileExceptionReportingMode.LocalOnly,
@@ -43,7 +43,7 @@ exception ingestion endpoint. `ServerUpload` still writes sanitized reports to
 the same local queue first; the upload worker deletes queued files only after a
 successful upload:
 
-```csharp
+```csharp wrapper=startup
 services.AddHonuaMobileExceptionReporting(new MobileExceptionReportingOptions
 {
     Mode = MobileExceptionReportingMode.ServerUpload,

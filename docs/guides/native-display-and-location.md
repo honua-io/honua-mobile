@@ -31,7 +31,7 @@ native map renderer:
 - `IHonuaNativeMapAdapter` is the platform renderer boundary for Mapsui,
   platform maps, or a custom native view.
 
-```csharp
+```csharp wrapper=startup
 using Honua.Mobile.Maui;
 using Honua.Mobile.Maui.Display;
 using Honua.Sdk.Abstractions.Features;
@@ -43,7 +43,7 @@ builder.Services
 builder.Services.AddSingleton<IHonuaNativeMapAdapter>(mapAdapter);
 ```
 
-```csharp
+```csharp wrapper=method
 var scene = new HonuaNativeMapScene
 {
     Layers =
@@ -116,8 +116,7 @@ locally; they are not a data-driven styling pipeline.
 `HonuaAnnotationStyle` is **intentionally orthogonal** to the Honua Server
 data-driven style system and is **not** part of the cross-repo style strategy:
 
-- It is **not** a server style. There is no MapLibre, SLD, or Esri style
-  document, no `styleId`, no `honua://styles/{styleId}` reference, and no
+- It is **not** a server style. There is no style document, no `styleId`, no `honua://styles/{styleId}` reference, and no
   consumption of the server's `/ogc/styles` (OGC API – Styles) endpoints.
 - It styles a single user-authored annotation, not a feature collection by
   attribute/zoom rules. There are no data-driven expressions, filters, or
@@ -128,14 +127,14 @@ data-driven style system and is **not** part of the cross-repo style strategy:
 This boundary is deliberate per
 [`honua-server` ADR-0048 — OGC API – Styles and cross-repo style coherence](https://github.com/honua-io/honua-server/blob/trunk/docs/contributor/adr/0048-ogc-api-styles-and-cross-repo-style-coherence.md).
 Server style consumption (e.g. reading `/ogc/styles` or applying a
-`styleId`-keyed MapLibre/SLD/Esri style for offline data-driven rendering) is
+`styleId`-keyed style for offline data-driven rendering) is
 out of scope for annotation styling and would only be added if and when
 offline data-driven rendering is separately scoped.
 
 | Concern | `HonuaAnnotationStyle` (this package) | Server data-driven styles (ADR-0048) |
 |---------|---------------------------------------|--------------------------------------|
 | Purpose | Native styling of a user-authored annotation | Data-driven rendering of feature collections |
-| Format | Flat fill/stroke/opacity/text properties | MapLibre / SLD / Esri style documents |
+| Format | Flat fill/stroke/opacity/text properties | Published style documents |
 | Identity | None (instance carried with the annotation) | `styleId`, `honua://styles/{styleId}` |
 | Source | Authored on device | Published via `/ogc/styles` (OGC API – Styles) |
 | Rendering | Local/native renderer | Map renderer applying the data-driven style |
@@ -170,7 +169,7 @@ leaving platform APIs behind app-provided adapters:
   monitoring regions, and emits workflow/sync events through
   `IHonuaGeofenceWorkflowEventSink`.
 
-```csharp
+```csharp wrapper=startup
 builder.Services
     .AddSingleton<IHonuaDeviceLocationPermissionService>(locationPermissions)
     .AddSingleton<IHonuaDeviceLocationProvider>(locationProvider)
@@ -181,7 +180,7 @@ builder.Services
 
 Foreground capture:
 
-```csharp
+```csharp wrapper=method
 var location = await locations.AcquireCurrentLocationAsync(
     new HonuaDeviceLocationRequest
     {
@@ -219,13 +218,19 @@ mobile adapter only performs native runtime work:
   while the controller runs. `NativeTransition` is empty when a later position
   check found the crossing.
 
-```csharp
+Register the sink with the other services:
+
+```csharp wrapper=startup
+builder.Services.AddSingleton<IHonuaGeofenceWorkflowEventSink>(geofenceEventSink);
+```
+
+Then start the workflow:
+
+```csharp wrapper=method
 using Honua.Mobile.Maui.Location;
 using Honua.Sdk.Geometry;
 
-builder.Services.AddSingleton<IHonuaGeofenceWorkflowEventSink>(geofenceEventSink);
-
-var workflow = serviceProvider.GetRequiredService<HonuaSdkGeofenceWorkflowController>();
+var workflow = services.GetRequiredService<HonuaSdkGeofenceWorkflowController>();
 await workflow.StartAsync(
     new HonuaSdkGeofenceWorkflowRequest
     {
@@ -331,7 +336,7 @@ navigation metadata, attachment persistence, and sync keyword mapping.
 
 Background acquisition:
 
-```csharp
+```csharp wrapper=method
 await using var session = await locations.StartBackgroundUpdatesAsync(
     new HonuaBackgroundLocationOptions
     {
@@ -346,7 +351,7 @@ await using var session = await locations.StartBackgroundUpdatesAsync(
 
 Lifecycle-managed background runtime:
 
-```csharp
+```csharp wrapper=method
 await backgroundLocation.StartAsync(
     new HonuaBackgroundLocationLifecycleRequest
     {
@@ -369,7 +374,7 @@ await backgroundLocation.HandleLifecycleEventAsync(
 
 Geofence registration:
 
-```csharp
+```csharp wrapper=method
 await locations.StartGeofencingAsync(
     new HonuaGeofenceMonitoringRequest
     {

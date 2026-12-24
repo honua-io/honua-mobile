@@ -18,11 +18,12 @@ Runs the local Honua Mobile validation baseline:
   - dotnet restore/build/test Honua.Mobile.sln (requires MAUI workloads)
   - dotnet format checks for core source projects
   - Honua.Mobile.Smoke.Tests
+  - the C# and XAML blocks of the documents, compiled against the packed packages
   - npm ci/typecheck/build/test for src/Honua.Mobile.MapHost
 
 Options:
   --configuration <name>  Build configuration. Default: Release.
-  --skip-dotnet          Skip dotnet restore/build/test/format/smoke.
+  --skip-dotnet          Skip dotnet restore/build/test/format/smoke and the document blocks.
   --skip-format          Skip dotnet format verification.
   --skip-npm             Skip all npm map host validation.
   --skip-npm-ci          Skip npm ci and use existing node_modules.
@@ -219,6 +220,9 @@ EOF
   run dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj \
     --no-build --no-restore --configuration "${configuration}" \
     --logger "console;verbosity=minimal"
+
+  step "Compile the code in the documents"
+  run python3 scripts/check-doc-snippets.py
 
   if [[ "${run_format}" == "true" ]]; then
     step "Verify dotnet format"

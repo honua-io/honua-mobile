@@ -34,7 +34,7 @@ A demo build is only useful if the demo server is **Pro-licensed and reachable**
 If the demo backend is on the Community edition, editing/sync will fail on-device
 with:
 
-```
+```text
 gRPC FailedPrecondition: Feature Editing requires an active Pro entitlement.
 Current edition is Community; install a license that includes 'editing.feature-edits'.
 ```
