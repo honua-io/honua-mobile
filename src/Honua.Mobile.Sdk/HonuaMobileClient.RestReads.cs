@@ -27,7 +27,7 @@ public sealed partial class HonuaMobileClient
         FeatureQueryRequest request,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var (page, statedCrs) in ReadRestPagesAsync(_ogcFeaturesClient.QueryPagesAsync(request, ct), ct).ConfigureAwait(false))
+        await foreach (var (page, statedCrs) in ReadRestPagesAsync(_ogcFeaturesClient.QueryPagesAsync(request, ct), followsLinks: true, ct).ConfigureAwait(false))
         {
             yield return WithUnrequestedCrs(page, request.OutputCrs, statedCrs);
         }
@@ -38,7 +38,7 @@ public sealed partial class HonuaMobileClient
         [EnumeratorCancellation] CancellationToken ct)
     {
         EnsureFeatureQueryRestAllowed();
-        await foreach (var (page, _) in ReadRestPagesAsync(_featureServerClient.QueryPagesAsync(request, ct), ct).ConfigureAwait(false))
+        await foreach (var (page, _) in ReadRestPagesAsync(_featureServerClient.QueryPagesAsync(request, ct), followsLinks: false, ct).ConfigureAwait(false))
         {
             yield return page;
         }
@@ -48,18 +48,27 @@ public sealed partial class HonuaMobileClient
     /// <exception cref="HonuaIncompletePagesException">The server has more features, and paging cannot reach them.</exception>
     private async IAsyncEnumerable<(FeatureQueryResult Page, string? StatedCrs)> ReadRestPagesAsync(
         IAsyncEnumerable<FeatureQueryResult> source,
+        bool followsLinks,
         [EnumeratorCancellation] CancellationToken ct)
     {
         await using var pages = source.GetAsyncEnumerator(ct);
-        for (var isFirstPage = true; ; isFirstPage = false)
+        FeatureQueryResult? lastPage = null;
+        while (true)
         {
-            var (hasPage, statedCrs) = await ReadNextRestPageAsync(pages, isFirstPage).ConfigureAwait(false);
+            var (hasPage, read) = await ReadNextRestPageAsync(pages, isFirstPage: lastPage is null).ConfigureAwait(false);
             if (!hasPage)
             {
+                // The shared client stops without a request when it has already followed the link.
+                if (followsLinks && lastPage is { HasMoreResults: true } && !read.HasSentRequest)
+                {
+                    throw new HonuaIncompletePagesException("The server has more features, but its link to the next page repeats an earlier link.");
+                }
+
                 yield break;
             }
 
-            yield return (pages.Current, statedCrs);
+            lastPage = pages.Current;
+            yield return (lastPage, read.StatedCrs);
         }
     }
 
@@ -67,13 +76,13 @@ public sealed partial class HonuaMobileClient
     /// The shared clients report a repeated page and too many pages with the same exception type as a sign-in that
     /// cannot run. Only the sign-in fails while a request waits for its answer.
     /// </summary>
-    private async Task<(bool HasPage, string? StatedCrs)> ReadNextRestPageAsync(IAsyncEnumerator<FeatureQueryResult> pages, bool isFirstPage)
+    private async Task<(bool HasPage, RestRead Read)> ReadNextRestPageAsync(IAsyncEnumerator<FeatureQueryResult> pages, bool isFirstPage)
     {
         var read = new RestRead();
         _restRead.Value = read;
         try
         {
-            return (await pages.MoveNextAsync().ConfigureAwait(false), read.StatedCrs);
+            return (await pages.MoveNextAsync().ConfigureAwait(false), read);
         }
         catch (InvalidOperationException ex) when (!isFirstPage && !read.IsAwaitingAnswer && ex is not ObjectDisposedException)
         {
@@ -85,6 +94,7 @@ public sealed partial class HonuaMobileClient
     {
         if (_restRead.Value is { } read)
         {
+            read.HasSentRequest = true;
             read.IsAwaitingAnswer = true;
         }
     }
@@ -155,6 +165,8 @@ public sealed partial class HonuaMobileClient
     /// <summary>What the shared REST clients do not return about the request that they are reading.</summary>
     private sealed class RestRead
     {
+        public bool HasSentRequest { get; set; }
+
         public bool IsAwaitingAnswer { get; set; }
 
         public string? StatedCrs { get; set; }

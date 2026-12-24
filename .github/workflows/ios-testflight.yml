@@ -65,6 +65,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      - name: Check the server address
+        env:
+          SERVER_ADDRESS: ${{ inputs.server_address }}
+        run: python3 scripts/ci/check_server_address.py "${SERVER_ADDRESS}"
+
       - name: Resolve checked out commit
         id: checkout_ref
         shell: bash

@@ -8,6 +8,7 @@ namespace Honua.Mobile.Maui.Diagnostics;
 /// </summary>
 public interface IMobileExceptionReporter
 {
+    /// <summary>Reports an exception, with details from the place that caught it.</summary>
     Task ReportAsync(
         Exception exception,
         MobileExceptionReportContext? context = null,
@@ -19,6 +20,7 @@ public interface IMobileExceptionReporter
 /// </summary>
 public sealed class NoOpMobileExceptionReporter : IMobileExceptionReporter
 {
+    /// <inheritdoc />
     public Task ReportAsync(
         Exception exception,
         MobileExceptionReportContext? context = null,

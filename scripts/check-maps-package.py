@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
+from check_package_docs import check_package_set
+
 ROOT = Path(__file__).resolve().parents[1]
 MAPS = "Honua.Mobile.Maui.Maps"
 MAP_DEPENDENCIES = ("Honua.Mobile.Sdk", "Honua.Mobile.Offline", "Honua.Mobile.Maui", MAPS)
@@ -148,9 +150,12 @@ def check_package(version, output, scratch):
         subprocess.run(
             ["dotnet", "pack", project, "-c", "Release", "-o", package_dir,
              f"-p:RestoreConfigFile={config}", f"-p:PackageVersion={version}",
-             f"-p:Version={version}", "-p:TreatWarningsAsErrors=true", *(["-p:HonuaMapsBuildAndroid=true", "-p:HonuaMapsBuildApple=true", *cross_target(True)] if name == MAPS else [])],
+             f"-p:Version={version}", "-p:TreatWarningsAsErrors=true", "-p:ContinuousIntegrationBuild=true",
+             *(["-p:HonuaMapsBuildAndroid=true", "-p:HonuaMapsBuildApple=true", *cross_target(True)] if name == MAPS else [])],
             cwd=ROOT, check=True,
         )
+
+    check_package_set(package_dir, CANDIDATES, version)
 
     maps = package_dir / f"{MAPS}.{version}.nupkg"
     with ZipFile(maps) as archive:
@@ -189,7 +194,7 @@ def check_package(version, output, scratch):
         env=dict(os.environ, HONUA_MAP_BROWSER_ASSET_DIR=str(installed_host)),
     )
     output.mkdir(parents=True, exist_ok=True)
-    for package in package_dir.glob("*.nupkg"):
+    for package in package_dir.glob("*.*nupkg"):
         shutil.copy2(package, output / package.name)
     print(f"Verified package: {output / maps.name}", flush=True)
 

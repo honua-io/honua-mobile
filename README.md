@@ -59,7 +59,7 @@ Field, use the SDK and MAUI workload versions pinned in the Field repository.
 
 ## Quick Start
 
-```csharp
+```csharp wrapper=startup
 // In MauiProgram.cs
 using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
@@ -164,19 +164,19 @@ Direct attachment download requires GeoServices query compatibility with the pin
 connecting to a GeoServices-only deployment. Read fallback after a native
 query failure requires `AllowRestFallbackOnGrpcFailure`.
 
-```csharp
+```csharp wrapper=method
 var request = new FeatureQueryRequest
 {
     Source = new FeatureSource { ServiceId = serviceId, LayerId = layerId },
     Filter = "1=1",
-    OutFields = ["*"],
+    Fields = ["*"],
 };
 
 var result = await client.QueryAsync(request);
 
 await foreach (var page in client.QueryPagesAsync(request))
 {
-    ProcessFeaturePage(page);
+    Show(page);
 }
 ```
 
@@ -191,7 +191,7 @@ Every failed query, edit, attachment request and download throws a `HonuaExcepti
 server's reason. `HonuaTransportException` means that no answer arrived, for example on a timeout or a refused
 connection. Only the failure of a single feature or attachment in an accepted request is a result with an `Error`.
 
-```csharp
+```csharp wrapper=method
 try
 {
     await client.ApplyEditsAsync(edits, ct);
@@ -247,7 +247,7 @@ selects the target and bundles the host assets automatically.
 Scene discovery resolves server-managed 3D Tiles and terrain URLs before a
 renderer loads them:
 
-```csharp
+```csharp wrapper=method
 using Honua.Sdk.Abstractions.Scenes;
 
 var scene = await client.Scenes.ResolveSceneAsync(
@@ -285,7 +285,7 @@ for the live-server workflow's scope and triggers.
 
 ## Repository Structure
 
-```
+```text
 src/
   Honua.Mobile.Sdk/           Core mobile client: transport, auth, gRPC/REST, scenes
   Honua.Mobile.Offline/       GeoPackage storage, sync engine, conflicts, map download
@@ -315,7 +315,8 @@ Run the local validation baseline:
 scripts/validate-local.sh
 ```
 
-The script restores, builds, runs .NET tests and smoke tests, verifies format
+The script restores, builds, runs .NET tests and smoke tests, compiles the
+[code in the documents](docs/guides/validation-strategy.md#code-in-the-documents), verifies format
 for the core source projects, and runs the map host npm typecheck, build and tests.
 The solution includes the platform smoke app. Install the matching MAUI
 workloads and platform SDKs for your host before running it.

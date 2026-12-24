@@ -37,6 +37,11 @@ class ChangedScopesTests(unittest.TestCase):
     def test_a_project_file_selects_packing(self) -> None:
         self.assertTrue(changed_scopes(["src/Honua.Mobile.Maui.Maps/Honua.Mobile.Maui.Maps.csproj"])["packaging"])
 
+    def test_a_check_of_the_packed_files_selects_packing(self) -> None:
+        for script in ("check-maps-package.py", "check_package_docs.py"):
+            with self.subTest(script=script):
+                self.assertTrue(changed_scopes([f"scripts/{script}"])["packaging"])
+
     def test_shared_build_files_and_the_live_query_test_select_the_platform_jobs(self) -> None:
         for path in ("build/Honua.Mobile.BuildMetadata.props", "tests/Honua.Mobile.Smoke.Tests/SmokeTests.cs",
                      ".github/actions/server-pins/action.yml"):

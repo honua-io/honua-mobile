@@ -20,6 +20,7 @@ public sealed class LocalMobileExceptionReporter : IMobileExceptionReporter
     private readonly Dictionary<string, FingerprintEntry> _recentFingerprints = new(StringComparer.Ordinal);
     private long _nextReservationToken;
 
+    /// <summary>Creates a reporter that writes to <paramref name="queue"/>.</summary>
     public LocalMobileExceptionReporter(
         IMobileExceptionReportQueue queue,
         MobileExceptionReportingOptions options,
@@ -33,6 +34,7 @@ public sealed class LocalMobileExceptionReporter : IMobileExceptionReporter
         _logger = logger;
     }
 
+    /// <inheritdoc />
     public async Task ReportAsync(
         Exception exception,
         MobileExceptionReportContext? context = null,

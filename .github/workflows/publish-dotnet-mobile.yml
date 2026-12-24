@@ -113,7 +113,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: maps-${{ github.run_id }}-${{ github.run_attempt }}
-          path: nupkgs/*.nupkg
+          path: |
+            nupkgs/*.nupkg
+            nupkgs/*.snupkg
           if-no-files-found: error
 
   maps-windows-package:
@@ -371,7 +373,7 @@ jobs:
 
       - name: Checksum the package set
         working-directory: nupkgs
-        run: sha256sum *.nupkg > SHA256SUMS
+        run: sha256sum *.nupkg *.snupkg > SHA256SUMS
 
       - name: Exercise packed offline storage with stock SQLite and SQLCipher
         shell: bash
@@ -518,7 +520,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: honua-mobile-dotnet-${{ github.run_id }}-packages
-          path: nupkgs/*.nupkg
+          path: |
+            nupkgs/*.nupkg
+            nupkgs/*.snupkg
           if-no-files-found: error
           retention-days: 90
 
@@ -534,14 +538,16 @@ jobs:
         if: ${{ github.event_name == 'push' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: nupkgs/*.nupkg
+          subject-path: |
+            nupkgs/*.nupkg
+            nupkgs/*.snupkg
 
       - name: Dry-run summary
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
         shell: bash
         run: |
           echo "Dry run complete. Built packages:" >> "${GITHUB_STEP_SUMMARY}"
-          ls -1 nupkgs/*.nupkg >> "${GITHUB_STEP_SUMMARY}"
+          ls -1 nupkgs/*.nupkg nupkgs/*.snupkg >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Record the exact dry-run release candidate
         id: candidate
@@ -775,7 +781,7 @@ jobs:
           if [[ "${PACKAGE_VERSION}" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
-          gh release create "${GITHUB_REF_NAME}" release-assets/*.nupkg release-assets/SHA256SUMS "${release_flags[@]}" \
+          gh release create "${GITHUB_REF_NAME}" release-assets/*.nupkg release-assets/*.snupkg release-assets/SHA256SUMS "${release_flags[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --verify-tag \
             --title "Honua Mobile .NET ${PACKAGE_VERSION}" \

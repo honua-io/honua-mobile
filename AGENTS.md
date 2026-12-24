@@ -56,6 +56,13 @@ dotnet test    Honua.Mobile.sln
 dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj
 ```
 
+C# and XAML in Markdown files must compile against the packages. See
+[code in the documents](docs/guides/validation-strategy.md#code-in-the-documents):
+
+```bash
+python3 scripts/check-doc-snippets.py
+```
+
 Format check (CI runs this on core libraries with warnings-as-errors):
 
 ```bash
@@ -106,7 +113,7 @@ Wiring is via DI extension methods (e.g. `AddHonuaMobilePlatformAuth`,
 
 ## Directory Layout
 
-```
+```text
 src/
   Honua.Mobile.Sdk/            Mobile transport, endpoint security, SPKI pinning, auth handler, gRPC/REST, scene adapter
   Honua.Mobile.Offline/        Composable encrypted SQLite stores, GeoPackageSyncStore facade, SDK sync adapters, tile/map-area/scene stores

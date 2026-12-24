@@ -37,13 +37,13 @@ dotnet new honua-fieldcollector -n MyFieldApp --serverEndpoint https://honua.exa
 `--serverEndpoint` is required. Add `--apiKey` only if your server needs a key and the
 app does not sign users in. Both values are written to `MauiProgram.cs`:
 
-```csharp
+```csharp wrapper=startup
 builder.Services
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
         BaseUri = new Uri("https://honua.example.com"),
         ApiKey = "your-api-key-here",
-    })
+    });
 ```
 
 #### Start a local server in a container
@@ -61,14 +61,14 @@ The first start builds the image, so allow a few minutes. The server then answer
 `http://localhost:8080` for HTTP and `http://localhost:8081` for gRPC. Point a
 development build at both, and allow plain HTTP for local development only:
 
-```csharp
+```csharp wrapper=startup
 builder.Services
     .AddHonuaMobileSdk(new HonuaMobileClientOptions
     {
         BaseUri = new Uri("http://localhost:8080"),
         GrpcEndpoint = new Uri("http://localhost:8081"),
         AllowInsecureTransportForDevelopment = true,
-    })
+    });
 ```
 
 From the Android emulator, use `10.0.2.2` in place of `localhost`. Android and iOS block
@@ -91,7 +91,7 @@ layer `68910` and the read-only context layer `68920`. Change
 
 Update the inspection fields or `HonuaMapView` configuration in `MainPage.xaml`:
 
-```xml
+```xaml wrapper=page
 <honua:HonuaMapView x:Name="MapView"
                     ShowUserLocation="True"
                     IsInteractive="True"
@@ -136,7 +136,7 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
 
 Customize your app's appearance in `App.xaml`:
 
-```xml
+```xaml wrapper=resources
 <Color x:Key="Primary">#2E7D32</Color>
 <Color x:Key="Secondary">#66BB6A</Color>
 ```
@@ -158,7 +158,7 @@ To add new pages to your app:
 
 Debug console logging is wired automatically in `MauiProgram.cs`:
 
-```csharp
+```csharp wrapper=startup
 #if DEBUG
 builder.Logging.AddDebug();
 #endif

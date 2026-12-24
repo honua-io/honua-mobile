@@ -8,5 +8,6 @@ namespace Honua.Mobile.Maui.Diagnostics;
 /// </summary>
 public interface IMobileExceptionReportUploadWorker
 {
+    /// <summary>Uploads the reports in the queue and removes each one that the server accepts.</summary>
     Task FlushPendingAsync(CancellationToken cancellationToken = default);
 }

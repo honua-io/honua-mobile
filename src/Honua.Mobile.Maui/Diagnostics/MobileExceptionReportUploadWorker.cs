@@ -19,6 +19,7 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
     private readonly object _retryGate = new();
     private readonly Dictionary<string, RetryState> _retryStates = new(StringComparer.Ordinal);
 
+    /// <summary>Creates a worker that sends the reports in <paramref name="queue"/> with <paramref name="uploader"/>.</summary>
     public MobileExceptionReportUploadWorker(
         IMobileExceptionReportQueue queue,
         IMobileExceptionReportUploader uploader,
@@ -34,6 +35,7 @@ public sealed class MobileExceptionReportUploadWorker : IMobileExceptionReportUp
         _logger = logger;
     }
 
+    /// <inheritdoc />
     public async Task FlushPendingAsync(CancellationToken cancellationToken = default)
     {
         await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);

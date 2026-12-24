@@ -128,7 +128,7 @@ SDK dependencies:
 
 Server dependencies to link as native display paths are implemented:
 
-- [honua-server#108][server-108]: Mapbox Vector Tile endpoints.
+- [honua-server#108][server-108]: vector tile (MVT) endpoints.
 - [honua-server#197][server-197]: OGC API Tiles vector tile endpoints.
 - [honua-server#310][server-310]: raster outputs and broader CRS/tile-matrix
   support.

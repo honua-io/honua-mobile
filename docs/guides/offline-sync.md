@@ -65,7 +65,7 @@ The SDK follows an offline-first approach:
 
 For new offline workflows, register the SDK sync core with the mobile GeoPackage adapters:
 
-```csharp
+```csharp wrapper=startup
 using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
@@ -160,7 +160,7 @@ before opening the store. Choose an app-private path and a stable, non-secret
 source identifier for each provider, style, or other variant with different tile
 bytes. The following example opens a plaintext cache for public tiles.
 
-```csharp
+```csharp wrapper=method
 using Honua.Mobile.Offline.MapAreas;
 
 var store = await SqliteXyzTileStore.OpenUnencryptedAsync(
@@ -190,8 +190,8 @@ sidecar files, stop all store operations and other users of the database.
 
 `GeoPackageSyncStoreOptions` supports per-layer TTL policy for replicated feature caches:
 
-```csharp
-new GeoPackageSyncStoreOptions
+```csharp wrapper=startup
+var storeOptions = new GeoPackageSyncStoreOptions
 {
     DatabasePath = "fielddata.gpkg",
     DefaultFeatureCacheTtl = TimeSpan.FromDays(7),
@@ -363,7 +363,7 @@ schema in the selected Honua Server image.
 `ManualReview`, so conflicting edits are not silently overwritten. Set it when you
 register offline sync:
 
-```csharp
+```csharp wrapper=startup
 using Honua.Sdk.Offline;
 using Honua.Sdk.Offline.Abstractions;
 
@@ -381,7 +381,7 @@ var syncOptions = new OfflineSyncEngineOptions
 Both registrations keep conflicts in the edit queue, so a conflict is still listed after
 the app restarts. Show it and let the user choose:
 
-```csharp
+```csharp wrapper=method
 foreach (var edit in await store.ListEditsAsync(OfflineEditState.Conflicted))
 {
     // Show edit.Reason, edit.LocalFeatureJson and edit.ServerFeatureJson.
@@ -470,7 +470,7 @@ On Android, the app manifest needs the `ACCESS_NETWORK_STATE` permission.
 A host that is not a MAUI app registers its own `IConnectivityStateProvider` before
 `AddHonuaBackgroundSync`, and starts sync itself:
 
-```csharp
+```csharp wrapper=method
 await services.GetRequiredService<BackgroundSyncOrchestrator>().StartAsync();
 ```
 
@@ -494,7 +494,7 @@ diagnostic details, not user-facing sync failure reasons.
 `BackgroundSyncOrchestrator.SyncCompleted` is raised once after each run. Handlers
 can be called on a background thread. A run can upload some edits and still report failures:
 
-```csharp
+```csharp wrapper=method
 orchestrator.SyncCompleted += (_, run) =>
 {
     if (run.Error is not null)
@@ -523,7 +523,7 @@ The mobile sync layer emits:
 
 Apps can subscribe with standard .NET diagnostics:
 
-```csharp
+```csharp wrapper=method
 using var listener = new MeterListener();
 listener.InstrumentPublished = (instrument, meterListener) =>
 {
