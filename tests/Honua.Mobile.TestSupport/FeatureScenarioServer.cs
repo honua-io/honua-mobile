@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 
@@ -133,6 +134,9 @@ public sealed partial class FeatureScenarioServer : IAsyncDisposable
         _app.Run(context => (AnswerInstead ?? AnswerAsync)(context));
         await _app.StartAsync();
     }
+
+    /// <summary>Waits until the process is asked to stop.</summary>
+    public Task WaitForShutdownAsync() => _app!.WaitForShutdownAsync();
 
     public async ValueTask DisposeAsync()
     {

@@ -18,4 +18,4 @@ await File.WriteAllLinesAsync(pendingPath,
     $"HONUA_MOBILE_SMOKE_FEATURE_COUNT={featureCount}",
 ]);
 File.Move(pendingPath, settingsPath, overwrite: true);
-await Task.Delay(Timeout.Infinite);
+await server.WaitForShutdownAsync();
