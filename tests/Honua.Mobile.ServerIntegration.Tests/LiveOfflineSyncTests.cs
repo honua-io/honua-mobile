@@ -79,6 +79,7 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
 
         var rows = await AssertDeviceMatchesServerAsync(device);
         Assert.Equal("changed", rows[RowThatTheDeviceChanges].Status);
+        Assert.Equal("mine", rows[RowThatAnotherUserAlsoChanges].Status);
         Assert.Equal(OtherUsersStatus, rows[RowThatOnlyAnotherUserChanges].Status);
         Assert.DoesNotContain(RowThatAnotherUserDeletes, rows.Keys);
         Assert.DoesNotContain(RowThatTheDeviceDeletes, rows.Keys);
@@ -206,6 +207,7 @@ public sealed class LiveOfflineSyncTests(LiveConformanceServer server)
         for (var cycle = 0; cycle < 3; cycle++)
         {
             await device.RunScheduledCycleAsync(CycleInterval);
+            Assert.Equal(cycle == 0 ? 2 : 0, await device.Store.CountPendingAsync());
             Assert.Equal("newer", (await ReadLocalRowsAsync(device))[RowThatTheDeviceChanges].Status);
         }
 
