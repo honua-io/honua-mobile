@@ -77,9 +77,15 @@ jobs:
           cp "$apk_path" "$RUNNER_TEMP/honua-mobile-platformsmoke.apk"
           sha256sum "$RUNNER_TEMP/honua-mobile-platformsmoke.apk"
 
+      - name: Read the server pins
+        id: pins
+        uses: ./.github/actions/server-pins
+
       - name: Start the pinned Honua Server and its database
         id: server
         uses: honua-io/honua-server/.github/actions/sdk-conformance@020082b257f7eec4b5d87ed24b9511d9cc719439
+        with:
+          server-image: ${{ steps.pins.outputs.server-image }}
 
       - name: Enable KVM for Android emulator
         run: |

@@ -27,6 +27,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
 
+[Trait("Category", "Live")]
 public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaServerFixture>, IDisposable
 {
     private static readonly DateTimeOffset Now = new(2026, 5, 6, 12, 0, 0, TimeSpan.Zero);
@@ -264,6 +265,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         // feature_query_response.json). A #1238-class JSONB-projection regression
         // returns HTTP 400 here; the runner attributes that to the named contract
         // and marks it known-tracked-xfail rather than surfacing a bare 400.
+        IReadOnlyList<FeatureQueryResult> pages = [];
         await ConformanceContractRunner.RunAsync(
             FeatureContractConformance.FeatureQueryContract,
             async () =>
@@ -275,26 +277,10 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 });
                 AssertFeatureQueryContract(ToFeatureServerJson(sdkQuery), requireFeature: true);
 
-                FeatureQueryResult? sdkPage = null;
-                await foreach (var page in client.QueryPagesAsync(new FeatureQueryRequest
-                {
-                    Source = FeatureSource(),
-                    Limit = 1,
-                }))
-                {
-                    sdkPage = page;
-                    break;
-                }
-
-                if (sdkPage is null)
-                {
-                    throw new ContractDriftException(
-                        FeatureContractConformance.FeatureQueryContract,
-                        "SDK QueryPagesAsync yielded no page for the seeded layer.");
-                }
-
-                AssertFeatureQueryContract(ToFeatureServerJson(sdkPage), requireFeature: true);
+                pages = await ReadToTheEndAsync(client, new FeatureQueryRequest { Source = FeatureSource(), Limit = 1 });
+                Assert.All(pages, page => AssertFeatureQueryContract(ToFeatureServerJson(page), requireFeature: false));
             });
+        await AssertWholeLayerAsync(pages);
 
         long? restObjectId = null;
         long? sdkObjectId = null;
@@ -439,33 +425,21 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         // than being silently masked by the unary REST path.
         using var client = CreateMobileClient(preferGrpc: true, allowRestFallbackOnGrpcFailure: false);
 
+        IReadOnlyList<FeatureQueryResult> pages = [];
         await ConformanceContractRunner.RunAsync(
             FeatureContractConformance.FeatureQueryContract,
             async () =>
             {
-                FeatureQueryResult? page = null;
-                await foreach (var streamed in client.QueryPagesAsync(new FeatureQueryRequest
+                pages = await ReadToTheEndAsync(client, new FeatureQueryRequest
                 {
                     Source = FeatureSource(),
                     Filter = "1=1",
                     Fields = ["*"],
                     IncludeGeometry = true,
-                    Limit = 1,
-                }))
-                {
-                    page = streamed;
-                    break;
-                }
-
-                if (page is null)
-                {
-                    throw new ContractDriftException(
-                        FeatureContractConformance.FeatureQueryContract,
-                        "gRPC server-streaming query yielded no page for the seeded layer.");
-                }
-
-                AssertFeatureQueryContract(ToFeatureServerJson(page), requireFeature: false);
+                });
+                Assert.All(pages, page => AssertFeatureQueryContract(ToFeatureServerJson(page), requireFeature: false));
             });
+        await AssertWholeLayerAsync(pages);
     }
 
     [SkippableTheory]
@@ -511,6 +485,7 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
         // FeatureService query contract mapped onto GeoJSON (FeatureCollection of
         // GeoJSON Features). A #1238-class regression returns HTTP 500 here; the
         // runner attributes it to the OGC contract and marks it known-tracked-xfail.
+        IReadOnlyList<FeatureQueryResult> pages = [];
         await ConformanceContractRunner.RunAsync(
             FeatureContractConformance.OgcItemsContract,
             async () =>
@@ -537,26 +512,10 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
                 });
                 AssertOgcItemsContract(ToOgcFeatureCollectionJson(sdkQuery), requireFeature: true);
 
-                FeatureQueryResult? sdkPage = null;
-                await foreach (var page in client.QueryPagesAsync(new FeatureQueryRequest
-                {
-                    Source = ogcSource,
-                    Limit = 1,
-                }))
-                {
-                    sdkPage = page;
-                    break;
-                }
-
-                if (sdkPage is null)
-                {
-                    throw new ContractDriftException(
-                        FeatureContractConformance.OgcItemsContract,
-                        "SDK QueryPagesAsync (OGC source) yielded no page for the seeded collection.");
-                }
-
-                AssertOgcItemsContract(ToOgcFeatureCollectionJson(sdkPage), requireFeature: true);
+                pages = await ReadToTheEndAsync(client, new FeatureQueryRequest { Source = ogcSource, Limit = 1 });
+                Assert.All(pages, page => AssertOgcItemsContract(ToOgcFeatureCollectionJson(page), requireFeature: false));
             });
+        await AssertWholeLayerAsync(pages);
 
         var featureId = $"mobile-live-ogc-{Guid.NewGuid():N}";
         var sdkFeatureId = $"mobile-live-ogc-sdk-{Guid.NewGuid():N}";
@@ -1122,6 +1081,28 @@ public sealed class LiveHonuaServerInteractionTests : IClassFixture<LiveHonuaSer
             ServiceId = _server.Options.ServiceId,
             LayerId = _server.Options.LayerId,
         };
+
+    private static async Task<IReadOnlyList<FeatureQueryResult>> ReadToTheEndAsync(HonuaMobileClient client, FeatureQueryRequest request)
+    {
+        var pages = new List<FeatureQueryResult>();
+        await foreach (var page in client.QueryPagesAsync(request))
+        {
+            pages.Add(page);
+        }
+
+        return pages;
+    }
+
+    /// <summary>Compares the features that were read with the count of the server, which does not use the SDK.</summary>
+    private async Task AssertWholeLayerAsync(IReadOnlyList<FeatureQueryResult> pages)
+    {
+        using var http = CreateHttpClient();
+        using var answer = JsonDocument.Parse(await http.GetStringAsync(
+            $"/rest/services/{_server.Options.ServiceId}/FeatureServer/{_server.Options.LayerId}/query?where=1%3D1&returnCountOnly=true&f=json"));
+        var ids = pages.SelectMany(page => page.Features).Select(feature => feature.Id).ToArray();
+        Assert.Equal(answer.RootElement.GetProperty("count").GetInt32(), ids.Length);
+        Assert.Distinct(ids);
+    }
 
     private async Task<long> AddFeatureServerFeatureAsync(HonuaMobileClient client, string suffix)
     {

@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
@@ -119,7 +122,9 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
         await _network.CreateAsync();
 
         await StartPostgresAsync();
-        _honua = ConfigureHonuaContainer();
+        var hostPort = FindFreePort();
+        BaseUri = new Uri($"http://127.0.0.1:{hostPort.ToString(CultureInfo.InvariantCulture)}/");
+        _honua = ConfigureHonuaContainer(hostPort);
         await _honua.StartAsync();
 
         await ApplyFixtureSeedAsync();
@@ -131,7 +136,6 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
             await _honua.StartAsync();
         }
 
-        BaseUri = new Uri($"http://127.0.0.1:{_honua.GetMappedPublicPort(HonuaHttpPort).ToString(CultureInfo.InvariantCulture)}/");
         Options = Options.WithTestcontainersGrpcEndpoint(
             new Uri($"http://127.0.0.1:{_honua.GetMappedPublicPort(HonuaGrpcPort).ToString(CultureInfo.InvariantCulture)}/"));
     }
@@ -151,7 +155,15 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
         await WaitForPostgresReadyAsync();
     }
 
-    private IContainer ConfigureHonuaContainer()
+    /// <summary>The server needs its public address before it starts, because its links to the next page use it.</summary>
+    private static int FindFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private IContainer ConfigureHonuaContainer(int hostPort)
     {
         return new ContainerBuilder(Options.Image)
             .WithNetwork(_network)
@@ -160,6 +172,7 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
             .WithEnvironment("Licensing__DevGrantEdition", "Enterprise")
             // The mobile seed has no road topology; keep the server routing provider deterministic.
             .WithEnvironment("Routing__Provider", "mock")
+            .WithEnvironment("Public__BaseUrl", BaseUri.GetLeftPart(UriPartial.Authority))
             .WithEnvironment("Kestrel__Endpoints__Http__Url", $"http://+:{HonuaHttpPort.ToString(CultureInfo.InvariantCulture)}")
             .WithEnvironment("Kestrel__Endpoints__Http__Protocols", "Http1")
             .WithEnvironment("Kestrel__Endpoints__Grpc__Url", $"http://+:{HonuaGrpcPort.ToString(CultureInfo.InvariantCulture)}")
@@ -173,7 +186,7 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
             .WithEnvironment("HONUA_ADMIN_PASSWORD", DefaultAdminPassword)
             .WithEnvironment("Security__ConnectionEncryption__MasterKey", "mobile-live-image-test-master-key-32")
             .WithEnvironment("Security__ConnectionEncryption__Salt", "bW9iaWxlLWxpdmUtaW1hZ2Utc2FsdA==")
-            .WithPortBinding(HonuaHttpPort, assignRandomHostPort: true)
+            .WithPortBinding(hostPort, HonuaHttpPort)
             .WithPortBinding(HonuaGrpcPort, assignRandomHostPort: true)
             .WithWaitStrategy(Wait.ForUnixContainer()
                 .UntilHttpRequestIsSucceeded(request => request
@@ -303,15 +316,18 @@ public sealed class LiveHonuaServerFixture : IAsyncLifetime
 
 public sealed record LiveHonuaServerOptions
 {
+    private static readonly string PinnedServerImage = ReadPin("HonuaServerImage");
+    private static readonly string PinnedDatabaseImage = ReadPin("HonuaServerDatabaseImage");
+
     public static readonly LiveHonuaServerOptions Disabled = new();
 
     public bool Enabled { get; init; }
 
     public Uri? BaseUri { get; init; }
 
-    public string Image { get; init; } = "honuaio/honua-server:latest";
+    public string Image { get; init; } = PinnedServerImage;
 
-    public string PostgresImage { get; init; } = "postgis/postgis:17-3.5-alpine";
+    public string PostgresImage { get; init; } = PinnedDatabaseImage;
 
     public string? FixtureSqlPath { get; init; }
 
@@ -356,8 +372,8 @@ public sealed record LiveHonuaServerOptions
         {
             Enabled = enabled,
             BaseUri = baseUri,
-            Image = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_IMAGE", "honuaio/honua-server:latest"),
-            PostgresImage = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE", "postgis/postgis:17-3.5-alpine"),
+            Image = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_IMAGE", PinnedServerImage),
+            PostgresImage = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE", PinnedDatabaseImage),
             FixtureSqlPath = EmptyToNull(readVariable("HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL")),
             ReadyPath = ReadPath(readVariable, "HONUA_MOBILE_LIVE_SERVER_READY_PATH", "/healthz/ready"),
             ServiceId = ReadString(readVariable, "HONUA_MOBILE_LIVE_SERVER_SERVICE_ID", "mobile_offline_demo"),
@@ -382,6 +398,10 @@ public sealed record LiveHonuaServerOptions
             ? this with { GrpcEndpoint = grpcEndpoint }
             : this;
     }
+
+    /// <summary>Reads a pin that the build took from Directory.Build.props.</summary>
+    private static string ReadPin(string name)
+        => typeof(LiveHonuaServerOptions).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(pin => pin.Key == name).Value!;
 
     private static bool IsTruthy(string? value)
         => value is not null &&

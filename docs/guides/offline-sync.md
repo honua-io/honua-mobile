@@ -312,9 +312,9 @@ validation, OAuth refresh, and both app-level and MAUI exception upload paths.
 | --- | --- | --- |
 | `HONUA_MOBILE_LIVE_SERVER_TESTS` | Yes | Set to `1` or `true` to enable live image tests. |
 | `HONUA_MOBILE_LIVE_SERVER_BASE_URL` | No | Existing Honua base URL. If omitted, Testcontainers starts the image. |
-| `HONUA_MOBILE_LIVE_SERVER_IMAGE` | No | Honua Server image. Defaults to `honuaio/honua-server:latest`. |
-| `HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE` | No | PostGIS image for Testcontainers. Defaults to `postgis/postgis:17-3.5-alpine`. |
-| `HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL` | No | SQL fixture applied to the Testcontainers PostGIS database before tests run. Use the `honua-server#895` mobile fixture seed when available. |
+| `HONUA_MOBILE_LIVE_SERVER_IMAGE` | No | Honua Server image. Defaults to the digest in `Directory.Build.props`. |
+| `HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE` | No | PostGIS image for Testcontainers. Defaults to the digest in `Directory.Build.props`. |
+| `HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL` | No | SQL fixture applied to the Testcontainers PostGIS database before tests run. Use `tests/seed/mobile-offline-demo-v1.sql`. |
 | `HONUA_MOBILE_LIVE_SERVER_READY_PATH` | No | Readiness path. Defaults to `/healthz/ready`. |
 | `HONUA_MOBILE_LIVE_SERVER_SERVICE_ID` | No | FeatureServer service id. Defaults to `mobile_offline_demo`. |
 | `HONUA_MOBILE_LIVE_SERVER_LAYER_ID` | No | Editable FeatureServer layer id. Defaults to `68910`. |
@@ -328,12 +328,27 @@ validation, OAuth refresh, and both app-level and MAUI exception upload paths.
 | `HONUA_MOBILE_LIVE_SERVER_OAUTH_REFRESH_PATH` | No | OAuth refresh path. Defaults to `/oauth/token`. |
 | `HONUA_MOBILE_LIVE_SERVER_EXCEPTION_UPLOAD_PATH` | No | Mobile exception ingestion path. Defaults to `/api/mobile/exceptions`. |
 
-Example using a local `honua-server` checkout fixture seed:
+Example with the vendored seed:
 
 ```bash
 HONUA_MOBILE_LIVE_SERVER_TESTS=1 \
-HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL=/path/to/honua-server/tests/seed/mobile-offline-demo-v1.sql \
-dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj
+HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL=$PWD/tests/seed/mobile-offline-demo-v1.sql \
+dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
+  --filter "FullyQualifiedName~LiveHonuaServerInteractionTests"
+```
+
+`LiveLayerReadTests` and `LiveOfflineSyncTests` read 50,250 features to the end, and
+edit offline through an outage, an expired sign-in and lost answers. They use the
+server of the shared SDK conformance suite in `honua-server`. Check out the commit in
+`HonuaConformanceSuiteCommit` of `Directory.Build.props`, start the server, and name
+its environment file:
+
+```bash
+python3 /path/to/honua-server/tests/sdk-conformance/environment.py start --state-dir /tmp/conformance
+HONUA_SDK_CONFORMANCE_ENVIRONMENT=/tmp/conformance/environment.json \
+dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
+  --filter "FullyQualifiedName~LiveLayerReadTests|FullyQualifiedName~LiveOfflineSyncTests"
+python3 /path/to/honua-server/tests/sdk-conformance/environment.py stop --state-dir /tmp/conformance
 ```
 
 The live tests intentionally fail when an enabled server image does not expose a
@@ -345,8 +360,10 @@ schema in the selected Honua Server image.
 ## Conflict Resolution
 
 `ConflictStrategy` on `Honua.Sdk.Offline.OfflineSyncEngineOptions` defaults to
-`ManualReview`, so conflicting edits are not silently overwritten. Set it when you
-register offline sync:
+`ManualReview`. A conflict is an edit that the server refuses as one (409 or 412). The
+client does not compare versions itself: when the server accepts an edit to a feature
+that somebody else changed since the download, the edit replaces that change. Set the
+strategy when you register offline sync:
 
 ```csharp wrapper=startup
 using Honua.Sdk.Offline;

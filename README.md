@@ -1,7 +1,6 @@
 # Honua Mobile SDK for .NET
 
 [![CI](https://github.com/honua-io/honua-mobile/actions/workflows/ci.yml/badge.svg?branch=trunk)](https://github.com/honua-io/honua-mobile/actions/workflows/ci.yml)
-[![Live Server Integration](https://github.com/honua-io/honua-mobile/actions/workflows/live-server-integration.yml/badge.svg?branch=trunk)](https://github.com/honua-io/honua-mobile/actions/workflows/live-server-integration.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/honua-io/honua-mobile/badge)](https://scorecard.dev/viewer/?uri=github.com/honua-io/honua-mobile)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -269,7 +268,8 @@ var terrainUrl = scene.TerrainUrl;
 | Integration (in-process loopback) | ✅ | every PR | `Honua.Mobile.ServerIntegration.Tests` against a real ASP.NET Core loopback server |
 | Smoke | ✅ | every PR | `Honua.Mobile.Smoke.Tests` (`quality-gates` job) |
 | Map host | ✅ | every PR | Bridge and wire-contract suites under `src/Honua.Mobile.MapHost/tests/`, plus touch, id, sprite and render tests of the built host in Chromium and WebKit at scale 1, 2 and 3 |
-| Live server (Docker image) | Required | every PR via the `Live Server Integration` workflow (hard gate) | `LiveHonuaServerInteractionTests` (incl. unary + server-streaming live gRPC); Testcontainers spins up `honuaio/honua-server:nightly` + PostGIS with the vendored seed at `tests/seed/mobile-offline-demo-v1.sql` |
+| Live server (Docker image) | ✅ | every PR that changes code (`live-server` job of `CI Gate`), and every night against the newest server | Tests with `Category=Live`: whole-layer reads and offline downloads of 50,000 features, offline round trips through an outage and lost answers, and the API surface, on gRPC, GeoServices REST and OGC API Features. The server image is pinned in `Directory.Build.props` |
+| Planted bugs | ✅ | every PR that changes code, for the changed files, and all of them every night | `scripts/run-planted-bugs.py` plants each bug of `tests/planted-bugs/catalog.json` and fails unless its tests notice it |
 | Cloud acceptance (staging) | 🟡 | manual `workflow_dispatch` | `DisconnectedFieldWorkflowAcceptanceTests`; production promotion blocked on honua-server#965 |
 | Installed Android app | Passed on emulator | Field Android end-to-end workflow | Field captures an inspection photo offline, reopens the outbox after a restart, syncs with Honua Server, and compares the downloaded photo with the device copy. [Device test coverage](docs/guides/validation-strategy.md#installed-field-app) |
 | Physical device | Partial | Field acceptance runs through GA | A Pixel 8 passed an upgrade and background sync with a camera photo and signature. Physical iPhones passed XLSForm draft and outbox upgrades. Signed upgrades on the founder’s Android phone and iPhone remain open. [Device results and acceptance gates](docs/guides/validation-strategy.md#installed-field-app) |

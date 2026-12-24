@@ -15,16 +15,15 @@
     <MauiVersion>11.0.10</MauiVersion>
 
     <!--
-      geospatial-grpc conformance fixtures — pinned source of truth for the
-      Live Server Integration contract checks (Compatibility Train, epic
-      geospatial-grpc#18). The Live Server Integration workflow pulls this exact
-      fixture version via tests/conformance/fetch-fixtures.sh from the
-      v$(HonuaConformanceFixturesVersion) GitHub Release of
-      honua-io/geospatial-grpc; the version maps 1:1 to a geospatial.v1 schema
-      release. Provenance is recorded in tests/conformance/UPSTREAM.md. Bump this
-      pin (and UPSTREAM.md) in lockstep when adopting a newer fixture release.
+      What the live tests run against. The conformance suite of the server repository, at this commit, provides the
+      seeded data and names both images. The fixtures are the canonical geospatial.v1 messages of the protocol version
+      that this server speaks; tests/conformance/UPSTREAM.md records their release. The pins move together:
+      scripts/ci/server_pins.py fails when one of them changes alone.
     -->
-    <HonuaConformanceFixturesVersion>1.6.0</HonuaConformanceFixturesVersion>
+    <HonuaConformanceSuiteCommit>020082b257f7eec4b5d87ed24b9511d9cc719439</HonuaConformanceSuiteCommit>
+    <HonuaServerImage>ghcr.io/honua-io/honua-server@sha256:002e15843d60699821751e6d4e48d347411fe1dd67c1291f475ed4129c3a51b5</HonuaServerImage>
+    <HonuaServerDatabaseImage>mirror.gcr.io/postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5</HonuaServerDatabaseImage>
+    <HonuaConformanceFixturesVersion>1.7.0</HonuaConformanceFixturesVersion>
     <HonuaConformanceFixturesRepository>honua-io/geospatial-grpc</HonuaConformanceFixturesRepository>
   </PropertyGroup>
 

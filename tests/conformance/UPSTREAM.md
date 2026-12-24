@@ -21,15 +21,15 @@ downstream helper published by `geospatial-grpc#19`). This is the same
 
 | Field | Value |
 | --- | --- |
-| Fixture version | `1.6.0` |
+| Fixture version | `1.7.0` |
 | Pinned in | `Directory.Build.props` → `<HonuaConformanceFixturesVersion>` |
 | Upstream repo | `honua-io/geospatial-grpc` |
-| GitHub Release / tag | `v1.6.0` |
-| Release commit | `aae439e8a6547aef6ce0308db4c4dafdc9254094` |
-| Release published | `2026-11-30T00:39:44Z` |
-| Tarball asset | `conformance-fixtures-1.6.0.tar.gz` |
-| Tarball SHA-256 | `122425a4e5943cb2285e4d784491a3d53bd1fa2b5dbd301b1625c60cebf4c8ac` |
-| Schema mapping | fixture version maps **1:1** to the `geospatial.v1` schema at tag `v1.6.0` (enforced upstream by `conformance/check-version.sh` == `Geospatial.Grpc.csproj <Version>`) |
+| GitHub Release / tag | `v1.7.0` |
+| Release commit | `c10a9fbe89c2ee112797fe31e4a68f214d06f1a2` |
+| Release published | `2026-12-04T09:51:02Z` |
+| Tarball asset | `conformance-fixtures-1.7.0.tar.gz` |
+| Tarball SHA-256 | `2e3c8592b44e56b7b9b3a804d6276bc4973a5b570f77fe604741ffecb8b28b0d` |
+| Schema mapping | fixture version maps **1:1** to the `geospatial.v1` schema at tag `v1.7.0` (enforced upstream by `conformance/check-version.sh` == `Geospatial.Grpc.csproj <Version>`) |
 
 The fixture version is a **pin, not "latest"**, so the live suite is
 deterministic and a fixture set unambiguously corresponds to one
@@ -75,10 +75,10 @@ class of regression (JSONB-attribute projection emitting bare SQL columns →
 FeatureServer 400 / OGC 500) reads as a named contract failure rather than a
 bare HTTP error.
 
-Some `honua-server:nightly` gaps are **already tracked** and are marked
-known-expected-failing (xfail) in the suite, with an explicit issue reference,
-so the job stays green while the harness is wired — but any **new / untracked**
-contract drift still fails. When a tracked server fix lands, flip the xfail to
+Some server gaps are **already tracked**. The suite reports them as skipped, with an
+explicit issue reference. The job accepts such a skip only while
+`tests/allowed-skips.json` lists the test with a reason and an expiry date. Any
+**new / untracked** contract drift fails. When a tracked server fix lands, flip the xfail to
 required (see `KnownServerGaps` in the test source). Currently tracked:
 
 | Issue | Contract surface |
@@ -92,7 +92,9 @@ required (see `KnownServerGaps` in the test source). Currently tracked:
 
 To adopt a newer fixture release:
 
-1. Bump `<HonuaConformanceFixturesVersion>` in `Directory.Build.props`.
+1. Bump `<HonuaConformanceFixturesVersion>` in `Directory.Build.props`. It must be the
+   protocol version of the pinned server: `python3 scripts/ci/server_pins.py` fails
+   when the pins do not belong together.
 2. Refresh the **Pinned fixture version** table above (release commit, publish
    timestamp, tarball SHA-256 — grab them with
    `gh release view v<version> --repo honua-io/geospatial-grpc --json …`).

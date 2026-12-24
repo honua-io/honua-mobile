@@ -3,6 +3,15 @@ namespace Honua.Mobile.ServerIntegration.Tests;
 public sealed class LiveHonuaServerFixtureOptionsTests
 {
     [Fact]
+    public void FromEnvironment_without_images_uses_the_pinned_digests()
+    {
+        var options = LiveHonuaServerOptions.FromEnvironment(_ => null);
+
+        Assert.Matches("@sha256:[0-9a-f]{64}$", options.Image);
+        Assert.Matches("@sha256:[0-9a-f]{64}$", options.PostgresImage);
+    }
+
+    [Fact]
     public void FromEnvironment_uses_explicit_grpc_endpoint_override()
     {
         var options = LiveHonuaServerOptions.FromEnvironment(name => name switch

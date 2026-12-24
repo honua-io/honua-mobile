@@ -1,125 +1,73 @@
 name: Live Server Integration
 
-# Intentionally NOT path-filtered: this workflow is intended to become a
-# required status check on `main`. Required workflows that are skipped via
-# `paths:` filters leave the status check in a pending state, blocking merges
-# for unrelated PRs (e.g. docs-only changes). The job is cheap-ish thanks to
-# pre-pull caching, NuGet cache, and a 20m timeout; if PR volume makes that
-# painful, gate inside the job (`if:` on changed-paths output) rather than at
-# the workflow trigger so the required check still reports success.
-#
-# Seed SQL: the live tests load `tests/seed/mobile-offline-demo-v1.sql`
-# (vendored from honua-io/honua-server -- see tests/seed/UPSTREAM.md and
-# tools/sync-mobile-offline-seed.sh) after schema initialization, then restart
-# Honua to rebuild published metadata. Because the seed is vendored, every PR-trigger run
-# is a fully-seeded run -- the dotnet test step is a hard gate, not a
-# soft-fail. `workflow_dispatch` still accepts `fixture_sql_ref` to override
-# the vendored seed with a fresh upstream snapshot for ad-hoc validation.
+# CI Gate calls this workflow for every change to code, with the server that Directory.Build.props pins. The schedule
+# runs the same tests against the newest nightly server, so that a change there shows before the pins move.
 on:
-  pull_request:
-  push:
-    branches: [main, trunk]
+  workflow_call:
+    inputs:
+      pinned:
+        description: "Run the pinned server"
+        type: boolean
+        required: false
+        default: true
+  schedule:
+    - cron: '47 12 * * *'
   workflow_dispatch:
     inputs:
-      honua_server_image:
-        description: "Honua server image tag to pull (default honuaio/honua-server:nightly -- tracks current trunk so the vendored seed schema matches)"
+      server_image:
+        description: "Honua Server image to test"
         required: false
         default: "honuaio/honua-server:nightly"
-      fixture_sql_ref:
-        description: "Optional honua-server git ref to fetch a fresh tests/seed/mobile-offline-demo-v1.sql snapshot. Leave empty to use the vendored seed."
-        required: false
-        default: ""
 
 permissions:
   contents: read
   packages: read
 
-concurrency:
-  group: live-server-integration-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   DOTNET_VERSION: "11.0.100"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
   DOTNET_NOLOGO: "true"
-  # Pinned honua-server image. `:nightly` tracks current trunk so the vendored
-  # seed schema (tests/seed/mobile-offline-demo-v1.sql) matches; it is the
-  # version the Compatibility-Train conformance checks run against. Recorded
-  # explicitly here and echoed in the run (see "Record pinned versions").
-  HONUA_SERVER_IMAGE: ${{ inputs.honua_server_image || 'honuaio/honua-server:nightly' }}
-  HONUA_POSTGIS_IMAGE: "postgis/postgis:17-3.5-alpine"
-  # Pinned geospatial-grpc conformance fixtures version (Compatibility Train,
-  # epic geospatial-grpc#18). Mirror of <HonuaConformanceFixturesVersion> in
-  # Directory.Build.props; provenance recorded in tests/conformance/UPSTREAM.md.
-  HONUA_CONFORMANCE_FIXTURES_VERSION: "0.1.0-alpha.1"
-  HONUA_CONFORMANCE_FIXTURES_REPO: "honua-io/geospatial-grpc"
 
 jobs:
   live-server-integration:
     name: Live Server Integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       HONUA_MOBILE_LIVE_SERVER_TESTS: "1"
-      HONUA_MOBILE_LIVE_SERVER_IMAGE: ${{ inputs.honua_server_image || 'honuaio/honua-server:nightly' }}
-      HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE: "postgis/postgis:17-3.5-alpine"
+      HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL: ${{ github.workspace }}/tests/seed/mobile-offline-demo-v1.sql
+      HONUA_MOBILE_CONFORMANCE_FIXTURES_DIR: ${{ github.workspace }}/conformance-fixtures
       HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR: ${{ github.workspace }}/CloudAcceptanceEvidence
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # Make the pinned versions this run gates against explicit in the log and
-      # the job summary, so a reviewer can see exactly which honua-server image
-      # and which geospatial-grpc conformance fixture version produced the result.
-      - name: Record pinned versions
-        run: |
-          set -e
-          server_digest="$(docker manifest inspect "${HONUA_SERVER_IMAGE}" 2>/dev/null \
-            | sha256sum | awk '{print $1}' || echo 'unavailable')"
-          {
-            echo "### Live Server Integration — pinned versions"
-            echo ""
-            echo "| Anchor | Value |"
-            echo "| --- | --- |"
-            echo "| honua-server image | \`${HONUA_SERVER_IMAGE}\` |"
-            echo "| PostGIS image | \`${HONUA_POSTGIS_IMAGE}\` |"
-            echo "| geospatial-grpc conformance fixtures | \`${HONUA_CONFORMANCE_FIXTURES_VERSION}\` (repo \`${HONUA_CONFORMANCE_FIXTURES_REPO}\`) |"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "Pinned honua-server image: ${HONUA_SERVER_IMAGE}"
-          echo "Pinned conformance fixtures: ${HONUA_CONFORMANCE_FIXTURES_VERSION} from ${HONUA_CONFORMANCE_FIXTURES_REPO}"
+      - name: Read the server pins
+        id: pins
+        uses: ./.github/actions/server-pins
 
-      - name: Verify Docker available
+      - name: Select the server image
+        id: image
+        env:
+          PINNED_IMAGE: ${{ steps.pins.outputs.server-image }}
+          MOVING_IMAGE: ${{ !inputs.pinned && (inputs.server_image || 'honuaio/honua-server:nightly') || '' }}
+          DATABASE_IMAGE: ${{ steps.pins.outputs.database-image }}
+          FIXTURES_VERSION: ${{ steps.pins.outputs.fixtures-version }}
         run: |
-          docker version
-          docker info | head -20
-
-      - name: Pre-pull container images with retry
-        run: |
-          set -e
-          pull_with_retry() {
-            local image="$1"
-            local attempts=3
-            local delay=10
-            for i in $(seq 1 $attempts); do
-              echo "::group::docker pull $image (attempt $i/$attempts)"
-              if docker pull "$image"; then
-                echo "::endgroup::"
-                return 0
-              fi
-              echo "::endgroup::"
-              if [ "$i" -lt "$attempts" ]; then
-                echo "Pull failed, retrying in ${delay}s..."
-                sleep "$delay"
-                delay=$((delay * 2))
-              fi
-            done
-            echo "::error::Failed to pull $image after $attempts attempts"
-            return 1
-          }
-          pull_with_retry "${HONUA_SERVER_IMAGE}"
-          pull_with_retry "${HONUA_POSTGIS_IMAGE}"
+          set -euo pipefail
+          image="$PINNED_IMAGE"
+          if [[ -n "$MOVING_IMAGE" ]]; then
+            docker pull --quiet "$MOVING_IMAGE"
+            image="$(docker image inspect --format '{{index .RepoDigests 0}}' "$MOVING_IMAGE")"
+          fi
+          echo "This run tests ${image} with protocol fixtures ${FIXTURES_VERSION}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "server-image=${image}" >> "$GITHUB_OUTPUT"
+          echo "HONUA_MOBILE_LIVE_SERVER_IMAGE=${image}" >> "$GITHUB_ENV"
+          echo "HONUA_MOBILE_LIVE_SERVER_POSTGRES_IMAGE=${DATABASE_IMAGE}" >> "$GITHUB_ENV"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v6.1.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -127,7 +75,7 @@ jobs:
         run: dotnet nuget update source github-honua --username "${{ github.actor }}" --password "${{ secrets.GITHUB_TOKEN }}" --store-password-in-clear-text
 
       - name: Cache NuGet packages
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-live-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
@@ -135,98 +83,38 @@ jobs:
             ${{ runner.os }}-nuget-live-
             ${{ runner.os }}-nuget-
 
-      - name: Restore integration test project
-        run: dotnet restore tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj
+      - name: Build the live tests
+        run: dotnet build tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj --configuration Release
 
-      - name: Build integration test project
-        run: |
-          dotnet build tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
-            --no-restore --configuration Release
-
-      - name: Create artifact directories
-        run: |
-          mkdir -p TestResults
-          mkdir -p "${HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR}"
-
-      # Pull the pinned, published geospatial-grpc conformance fixtures
-      # (Compatibility Train, epic geospatial-grpc#18). The helper downloads the
-      # conformance-fixtures-<version>.tar.gz release asset, verifies its SHA-256,
-      # extracts it, re-verifies every file against the in-tarball SHA256SUMS, and
-      # asserts the embedded VERSION equals the pin. The live suite asserts live
-      # FeatureServer/OGC responses against these canonical contracts. GITHUB_TOKEN
-      # has read scope for `gh release download` from the same org.
-      - name: Fetch pinned conformance fixtures
-        id: conformance-fixtures
+      - name: Fetch the protocol fixtures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIXTURES_VERSION: ${{ steps.pins.outputs.fixtures-version }}
+          FIXTURES_REPOSITORY: ${{ steps.pins.outputs.fixtures-repository }}
         run: |
-          set -e
-          dest="${{ github.workspace }}/conformance-fixtures"
           tests/conformance/fetch-fixtures.sh \
-            --version "${HONUA_CONFORMANCE_FIXTURES_VERSION}" \
-            --repo "${HONUA_CONFORMANCE_FIXTURES_REPO}" \
-            --dest "${dest}"
-          test -d "${dest}/fixtures"
-          test -s "${dest}/VERSION"
-          echo "fixtures_dir=${dest}" >> "$GITHUB_OUTPUT"
-          echo "Fetched conformance fixtures $(cat "${dest}/VERSION") into ${dest}"
+            --version "$FIXTURES_VERSION" --repo "$FIXTURES_REPOSITORY" --dest "$HONUA_MOBILE_CONFORMANCE_FIXTURES_DIR"
 
-      # The seed SQL is vendored at tests/seed/mobile-offline-demo-v1.sql
-      # (see tests/seed/UPSTREAM.md for upstream provenance). PR-trigger runs
-      # consume the vendored copy directly, so the live suite is fully seeded
-      # on every PR and the dotnet test step below can be a hard gate.
-      #
-      # workflow_dispatch may override the vendored seed with a fresh upstream
-      # snapshot by supplying `fixture_sql_ref`. The token must have read scope
-      # on honua-io/honua-server for the sparse checkout to succeed; if it
-      # doesn't, we fail loudly rather than silently falling back, because the
-      # explicit override implies the caller wants that exact ref.
-      - name: Resolve fixture seed SQL path
-        id: fixture-seed
-        run: |
-          set -e
-          if [ -n "${{ inputs.fixture_sql_ref }}" ]; then
-            mkdir -p "${{ github.workspace }}/.fixture-seed"
-            cd "${{ github.workspace }}/.fixture-seed"
-            git init -q
-            git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/honua-io/honua-server.git
-            git config core.sparseCheckout true
-            echo "tests/seed/mobile-offline-demo-v1.sql" > .git/info/sparse-checkout
-            git fetch --depth=1 origin "${{ inputs.fixture_sql_ref }}"
-            git checkout FETCH_HEAD -- tests/seed/mobile-offline-demo-v1.sql
-            SEED_PATH="${{ github.workspace }}/.fixture-seed/tests/seed/mobile-offline-demo-v1.sql"
-            echo "Using workflow_dispatch override seed at ${SEED_PATH} (ref ${{ inputs.fixture_sql_ref }})"
-          else
-            SEED_PATH="${{ github.workspace }}/tests/seed/mobile-offline-demo-v1.sql"
-            echo "Using vendored seed at ${SEED_PATH}"
-          fi
-          test -s "${SEED_PATH}"
-          echo "HONUA_MOBILE_LIVE_SERVER_FIXTURE_SQL=${SEED_PATH}" >> "$GITHUB_ENV"
-          echo "seed_path=${SEED_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Start the server, its data and the fault proxy
+        id: server
+        uses: honua-io/honua-server/.github/actions/sdk-conformance@020082b257f7eec4b5d87ed24b9511d9cc719439
+        with:
+          server-image: ${{ steps.image.outputs.server-image }}
 
-      # Hard gate: the vendored seed is present on every PR run, so a failure
-      # here is a real failure and must block the PR. `workflow_dispatch` runs
-      # that override the seed are equally strict -- the caller asked for that
-      # ref to be exercised.
-      - name: Run LiveHonuaServerInteractionTests
-        id: live-tests
+      - name: Run the live tests
         env:
-          # Point the suite at the verified, pinned conformance fixtures so its
-          # FeatureServer/OGC contract checks assert against the shared canonical
-          # geospatial.v1 payloads (not hand-written shapes).
-          HONUA_MOBILE_CONFORMANCE_FIXTURES_DIR: ${{ steps.conformance-fixtures.outputs.fixtures_dir }}
+          HONUA_SDK_CONFORMANCE_ENVIRONMENT: ${{ steps.server.outputs.environment-path }}
         run: |
+          mkdir -p TestResults "$HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR"
           dotnet test tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
-            --no-build --no-restore --configuration Release \
-            --filter "FullyQualifiedName~LiveHonuaServerInteractionTests" \
+            --no-build --configuration Release \
+            --filter "Category=Live" \
             --logger "trx;LogFileName=live-server-integration.trx" \
             --logger "console;verbosity=normal" \
             --results-directory ./TestResults \
             --blame-hang-timeout 5m
 
-      # Tests that depend on rows of the vendored seed skip when another seed is given.
       - name: Refuse skipped tests without a reason
-        if: ${{ !inputs.fixture_sql_ref }}
         run: python3 scripts/ci/check_test_skips.py ./TestResults
 
       - name: Collect container logs on failure
@@ -234,7 +122,6 @@ jobs:
         run: |
           set +e
           mkdir -p "${HONUA_MOBILE_ACCEPTANCE_EVIDENCE_DIR}/container-logs"
-          echo "=== docker ps -a ==="
           docker ps -a
           for cid in $(docker ps -aq); do
             name=$(docker inspect --format='{{.Name}}' "$cid" | tr -d '/' | tr ' ' '_')
@@ -243,9 +130,9 @@ jobs:
 
       - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: live-server-integration-${{ github.run_id }}
+          name: live-server-integration-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             TestResults/
             CloudAcceptanceEvidence/

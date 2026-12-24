@@ -1,0 +1,466 @@
+[
+  {
+    "id": "unreachable-server-uses-up-an-edit",
+    "file": "src/Honua.Mobile.Offline/Sync/MobileSyncProblem.cs",
+    "text": "MobileSyncProblemCategory.Unreachable, TransportRetryMessage, Retryable: true)",
+    "replacement": "MobileSyncProblemCategory.InvalidOperation, TransportRetryMessage, Retryable: false)",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditDeliveryTests.EditsThatAlwaysBreakTheConnection_DoNotBlockOthers",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
+    ]
+  },
+  {
+    "id": "retryable-failure-ends-an-edit",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "SET status = 'retry',",
+    "replacement": "SET status = 'failed',",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditOnceTests.RepeatBeforeTheFirstAttemptEnds_WaitsForItsAnswer",
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditDeliveryTests.EditWaitingForRetry_HoldsBackOnlyItsOwnFeature"
+    ]
+  },
+  {
+    "id": "return-of-the-network-is-ignored",
+    "file": "src/Honua.Mobile.Offline/Sync/BackgroundSyncOrchestrator.cs",
+    "text": "if (!isOnline || wasOnline)",
+    "replacement": "if (!isOnline || !wasOnline)",
+    "tests": [
+      "Honua.Mobile.Maui.Tests.BackgroundSyncHostTests.RegisteredBackgroundSync_FollowsTheNetworkWithoutAManualStart",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
+    ]
+  },
+  {
+    "id": "expired-sign-in-refuses-the-edit",
+    "file": "src/Honua.Mobile.Offline/Sync/MobileSyncProblem.cs",
+    "text": "            { FailureKind: HonuaFailureKind.Authentication } =>\n                new MobileSyncProblem(MobileSyncProblemCategory.Authentication, SignInMessage, Retryable: true),",
+    "replacement": "            { FailureKind: HonuaFailureKind.Authentication } =>\n                new MobileSyncProblem(MobileSyncProblemCategory.InvalidOperation, SignInMessage, Retryable: false),",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditDeliveryTests.Expired_Token_KeepsQueue"
+    ]
+  },
+  {
+    "id": "edits-to-one-feature-overtake-each-other",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "if (isFirstForItsFeatures && reader.GetBoolean(7))",
+    "replacement": "if (reader.GetBoolean(7))",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditDeliveryTests.RetriedEdit_NeverOverwritesNewer",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.EditsToOneRow_ArriveInTheirOrder"
+    ]
+  },
+  {
+    "id": "failing-handler-ends-background-sync",
+    "file": "src/Honua.Mobile.Offline/Sync/BackgroundSyncOrchestrator.cs",
+    "text": "            catch (Exception ex)\n            {\n                _logger.LogError(ex, \"A handler",
+    "replacement": "            catch (InvalidCastException ex)\n            {\n                _logger.LogError(ex, \"A handler",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.BackgroundSyncOrchestratorTests.SyncCompleted_ThrowingHandlerIsLoggedAndLaterRunsContinue"
+    ]
+  },
+  {
+    "id": "queued-edit-loses-explicit-nulls",
+    "file": "src/Honua.Mobile.Offline/QueuedEditJson.cs",
+    "text": "public override bool HandleNull => true;",
+    "replacement": "public override bool HandleNull => false;",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.QueuedEditRoundTripTests.Queue_RoundTrips_AnyEdit"
+    ]
+  },
+  {
+    "id": "download-overwrites-an-unsent-edit",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.Downloads.cs",
+    "text": "if (edits.IsEdited(objectId, feature.Json) || rowsOfUnnamedChanges.Contains(objectId))",
+    "replacement": "if (rowsOfUnnamedChanges.Contains(objectId))",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Pull_KeepsLocalEdit",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.AConflict_SurvivesTheDownloadAndCanBeSentAgain"
+    ]
+  },
+  {
+    "id": "download-removes-an-edited-feature",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.Downloads.cs",
+    "text": "deleted.Where(objectId => !kept.Contains(objectId)).ToArray()",
+    "replacement": "deleted.ToArray()",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
+    ]
+  },
+  {
+    "id": "expiry-removes-an-edited-feature",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.cs",
+    "text": "layer.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray()",
+    "replacement": "layer.ToArray()",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Expiry_KeepsEditedRow"
+    ]
+  },
+  {
+    "id": "refused-edit-cannot-be-retried",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "            status = 'pending',\n            attempt_count = 0,",
+    "replacement": "            status = status,\n            attempt_count = 0,",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditReviewTests.RetryAndDiscard_EachChangeOneEdit",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.AConflict_SurvivesTheDownloadAndCanBeSentAgain"
+    ]
+  },
+  {
+    "id": "discarded-edit-stays-queued",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.EditReview.cs",
+    "text": "DeleteQueuedOperationAsync(connection, operationId, ct)",
+    "replacement": "DeleteQueuedOperationAsync(connection, layerKey, ct)",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditReviewTests.RetryAndDiscard_EachChangeOneEdit",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
+    ]
+  },
+  {
+    "id": "damaged-row-stops-the-queue",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/GeoPackageSdkOfflineStoreAdapter.cs",
+    "text": "            catch (Exception ex) when (DamagedEdit.IsDamage(ex))\n            {\n                damagedEdits.Add(new DamagedEdit(operation.OperationId, ex));",
+    "replacement": "            catch (Exception ex) when (DamagedEdit.IsDamage(ex) && ex is OverflowException)\n            {\n                damagedEdits.Add(new DamagedEdit(operation.OperationId, ex));",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditReviewTests.CorruptQueueRow_IsIsolated"
+    ]
+  },
+  {
+    "id": "sync-stops-after-one-batch",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncCycle.cs",
+    "text": "while (round.Loaded > round.RetryableFailures);",
+    "replacement": "while (round.Loaded < round.RetryableFailures);",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.ALongQueue_ArrivesInOneSync"
+    ]
+  },
+  {
+    "id": "rest-write-has-no-key",
+    "file": "src/Honua.Mobile.Sdk/HonuaMobileClient.Idempotency.cs",
+    "text": "request.Headers.Add(IdempotencyKeyHeader, idempotencyKey);",
+    "replacement": "request.Headers.Add(\"X-Request-Key\", idempotencyKey);",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.IdempotencyKeyContractTests.Write_SendsTheKeyOrRefuses",
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditOnceTests.LostResponse_DoesNotDuplicate",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.AddWithALostAnswer_IsSentAgainWithItsKeyAndSavedOnce"
+    ]
+  },
+  {
+    "id": "requests-of-one-edit-share-a-key",
+    "file": "src/Honua.Mobile.Sdk/HonuaMobileClient.Idempotency.cs",
+    "text": "position <= 1 ? key :",
+    "replacement": "position >= 1 ? key :",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.IdempotencyKeyContractTests.OgcEditWithSeveralRequests_GivesEachItsOwnKey"
+    ]
+  },
+  {
+    "id": "ogc-add-is-repeated",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "condition: \"unconfirmed_send_at_utc IS NULL\",",
+    "replacement": "condition: \"TRUE\",",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditOnceTests.OgcAdd_WithALostAnswer_IsSentAgainOnlyWhenTheUserAsks",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.OgcAddWithALostAnswer_IsSavedOnceAndReported"
+    ]
+  },
+  {
+    "id": "claimed-edit-can-be-claimed-again",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "SET status = 'in_progress',",
+    "replacement": "SET status = 'pending',",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.GeoPackageSyncStoreTests.ClaimEditsAsync_ClaimsRowsToPreventDuplicateProcessing"
+    ]
+  },
+  {
+    "id": "running-first-attempt-is-a-conflict",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncEditClient.cs",
+    "text": "code == (int)HttpStatusCode.Conflict &&",
+    "replacement": "code == (int)HttpStatusCode.Gone &&",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditOnceTests.RepeatBeforeTheFirstAttemptEnds_WaitsForItsAnswer"
+    ]
+  },
+  {
+    "id": "uploaded-add-keeps-its-local-row",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.cs",
+    "text": "await RemoveFeaturesBatchAsync(connection, layerKey, [localObjectId], ct)",
+    "replacement": "await RemoveFeaturesBatchAsync(connection, layerKey, [], ct)",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.OfflineAddedFeatureIdentityTests.UploadedAdd_MovesTheCachedRowThatWasWrittenWithIt"
+    ]
+  },
+  {
+    "id": "later-edits-keep-the-local-id",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSyncQueueStore.cs",
+    "text": "OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, localObjectId, serverObjectId)",
+    "replacement": "OfflineEditFeatureKeys.ReplaceObjectId(payloadJson, serverObjectId, localObjectId)",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.OfflineAddedFeatureIdentityTests.UploadedAdd_ChangesOnlyLaterEditsOfTheSameFeature"
+    ]
+  },
+  {
+    "id": "download-stops-after-one-page",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncQueryClient.cs",
+    "text": "while (page is { HasMoreResults: true, Features.Count: > 0 });",
+    "replacement": "while (page is { HasMoreResults: true, Features.Count: 0 });",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Pull_DownloadsWholeLayer",
+      "Honua.Mobile.ServerIntegration.Tests.LiveLayerReadTests.DownloadingALayer_KeepsEveryFeature"
+    ]
+  },
+  {
+    "id": "page-boundary-skips-a-feature",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncQueryClient.cs",
+    "text": "offset += page.Features.Count;",
+    "replacement": "offset += page.Features.Count + 1;",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Pull_DownloadsWholeLayer",
+      "Honua.Mobile.ServerIntegration.Tests.LiveLayerReadTests.DownloadingALayer_KeepsEveryFeature"
+    ]
+  },
+  {
+    "id": "partial-download-looks-complete",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncQueryClient.cs",
+    "text": "if (lastPage is null or { HasMoreResults: true } || receivedCount < matchedCount)",
+    "replacement": "if (lastPage is null)",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.PagesThatEndBeforeTheLastFeature_RemoveNothing"
+    ]
+  },
+  {
+    "id": "too-many-pages-look-complete",
+    "file": "src/Honua.Mobile.Sdk/HonuaMobileClient.RestReads.cs",
+    "text": "throw new HonuaIncompletePagesException(ex.Message, ex);",
+    "replacement": "return (false, new RestRead { HasSentRequest = true });",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.LayerWithMorePagesThanAClientReads_IsPartial",
+      "Honua.Mobile.ServerIntegration.Tests.LiveLayerReadTests.ReadingMorePagesThanTheClientFollows_EndsWithAnError"
+    ]
+  },
+  {
+    "id": "server-delete-is-kept",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.Downloads.cs",
+    "text": "deleted.Where(objectId => !kept.Contains(objectId)).ToArray()",
+    "replacement": "deleted.Where(kept.Contains).ToArray()",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineDownloadTests.Pull_RemovesServerDeletes",
+      "Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.WorkDuringAnOutage_ReachesTheServerWhenItIsBack"
+    ]
+  },
+  {
+    "id": "replica-delete-is-kept",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.Downloads.cs",
+    "text": "deletedObjectIds.Where(objectId => !editedObjectIds.Contains(objectId)).ToArray()",
+    "replacement": "deletedObjectIds.Where(editedObjectIds.Contains).ToArray()",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.GeoPackageSyncStoreTests.NativeReplicaDownload_RemovesAServerDeleteAfterTheUploadOfAnEditThatNamesNoFeature"
+    ]
+  },
+  {
+    "id": "present-feature-counts-as-deleted",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.Downloads.cs",
+    "text": ".Where(feature => !foundObjectIds.Contains(feature.ObjectId) &&",
+    "replacement": ".Where(feature => foundObjectIds.Contains(feature.ObjectId) ||",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.GeoPackageSyncStoreTests.CompleteDownloadAsync_RemovesOnlyTheMissingFeaturesThatTheServerDoesNotFind"
+    ]
+  },
+  {
+    "id": "repeated-delete-is-a-failure",
+    "file": "src/Honua.Mobile.Offline/Sync/OfflineSyncEditClient.cs",
+    "text": "HttpStatusCode.NotFound or HttpStatusCode.Gone;",
+    "replacement": "HttpStatusCode.Gone;",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.OfflineEditOnceTests.OgcDelete_WithALostAnswer_EndsAsApplied"
+    ]
+  },
+  {
+    "id": "redirect-carries-the-credential",
+    "file": "src/Honua.Mobile.Sdk/Security/HonuaCredentialSafeRedirectHandler.cs",
+    "text": "if (crossOrigin && CredentialHeaders",
+    "replacement": "if (!crossOrigin && CredentialHeaders",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.CredentialOriginContractTests.RedirectToAnotherOrigin_CarriesNoCredential"
+    ]
+  },
+  {
+    "id": "credential-goes-to-any-origin",
+    "file": "src/Honua.Mobile.Sdk/Auth/HonuaAuthHttpMessageHandler.cs",
+    "text": "if (!IsCredentialOrigin(ResolveAbsoluteRequestUri(request), _credentialOrigins))",
+    "replacement": "if (_credentialOrigins is null)",
+    "tests": [
+      "Honua.Mobile.Sdk.Tests.MobileTransportSecurityAndAuthHandlerTests.HonuaAuthHttpMessageHandler_CredentialOrigins_NeverSendsCredentialsToForeignOrigins"
+    ]
+  },
+  {
+    "id": "public-proxy-carries-the-credential",
+    "file": "src/Honua.Mobile.Maui.Maps/VirtualBridge/HonuaVirtualResourceRouter.cs",
+    "text": "            targetUri = publicUri;\n            attachHonuaCredentials = false;",
+    "replacement": "            targetUri = publicUri;\n            attachHonuaCredentials = true;",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.HonuaVirtualResourceRouterTests.Route6_ServerProxy_EnforcesSsrfCredentialIsolationHeaderStrippingAndSeekableBuffering"
+    ]
+  },
+  {
+    "id": "missing-server-address-is-accepted",
+    "file": "src/Honua.Mobile.Sdk/HonuaMobileClientOptions.cs",
+    "text": "if (!HonuaEndpointSecurity.IsServerAddress(BaseUri))",
+    "replacement": "if (!BaseUri.IsAbsoluteUri)",
+    "tests": [
+      "Honua.Mobile.Sdk.Tests.ServerAddressRequirementTests.CreatingAClient_WithAnUnusableBaseUri_NamesTheSetting"
+    ]
+  },
+  {
+    "id": "store-without-key-is-plaintext",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/OfflineSqliteConnectionFactory.cs",
+    "text": "internal bool IsEncrypted => !Options.AllowUnencryptedStore;",
+    "replacement": "internal bool IsEncrypted => Options.EncryptionKey is not null;",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.DefaultStoreEncryptionTests.RegisteredStore_IsEncryptedWithoutAnyKeyInAppCode"
+    ]
+  },
+  {
+    "id": "lost-key-is-replaced",
+    "file": "src/Honua.Mobile.Maui/Auth/SecureStorageOfflineStoreKeyProvider.cs",
+    "text": "if (storeExists)",
+    "replacement": "if (storeExists && storageKey.Length == 0)",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.DefaultStoreEncryptionTests.ExistingStore_WhenItsKeyIsMissing_NeverGetsANewKey"
+    ]
+  },
+  {
+    "id": "expired-session-uses-the-api-key",
+    "file": "src/Honua.Mobile.Sdk/HonuaMobileClient.Internals.cs",
+    "text": "if (providerToken.IsExpired(_options.TimeProvider.GetUtcNow()))\n            {",
+    "replacement": "if (providerToken.IsExpired(_options.TimeProvider.GetUtcNow()) && !string.IsNullOrEmpty(_options.ApiKey))\n            {\n                return new ResolvedMobileCredential(HonuaAuthScheme.ApiKey, _options.ApiKey);\n            }\n\n            if (providerToken.IsExpired(_options.TimeProvider.GetUtcNow()))\n            {",
+    "tests": [
+      "Honua.Mobile.Sdk.Tests.AuthTokenProviderTests.QueryAsync_WithBearerProviderAndStaticApiKey_NeverSendsApiKeyAndFailsClosedOnExpiration"
+    ]
+  },
+  {
+    "id": "unknown-certificate-is-trusted",
+    "file": "src/Honua.Mobile.Sdk/Security/HonuaCertificatePinning.cs",
+    "text": "        return normalizedPins.Contains(ComputeSpkiPin(leaf));",
+    "replacement": "        return normalizedPins.Count > 0;",
+    "tests": [
+      "Honua.Mobile.Sdk.Tests.MobileTransportSecurityAndAuthHandlerTests.HonuaCertificatePinning_ValidatesSpkiPinsAdditivelyAndFailsClosed"
+    ]
+  },
+  {
+    "id": "expired-token-is-sent",
+    "file": "src/Honua.Mobile.Sdk/Auth/RefreshingAuthTokenProvider.cs",
+    "text": "if (!token.ShouldRefresh(_options.TimeProvider.GetUtcNow(), _options.RefreshSkew))",
+    "replacement": "if (token.AccessToken.Length > 0)",
+    "tests": [
+      "Honua.Mobile.Sdk.Tests.AuthTokenProviderTests.QueryFeaturesAsync_WithExpiredBearerToken_RefreshesBeforeSending"
+    ]
+  },
+  {
+    "id": "damaged-scene-asset-is-accepted",
+    "file": "src/Honua.Mobile.Offline/ScenePackages/ScenePackageDownloader.cs",
+    "text": "if (HashMatches(expected, hash))",
+    "replacement": "if (HashMatches(expected, hash) || hash.Length > 0)",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.ScenePackageDownloaderTests.DownloadAsync_ChecksumFailure_ThrowsAndCleansPartialPackage"
+    ]
+  },
+  {
+    "id": "resumed-asset-starts-anywhere",
+    "file": "src/Honua.Mobile.Offline/ScenePackages/ScenePackageDownloader.cs",
+    "text": "contentRange.From != resumeBytes)",
+    "replacement": "contentRange.From < 0)",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.ScenePackageDownloaderTests.DownloadAsync_ResumeWithInvalidContentRange_ThrowsAndRejectsAppend"
+    ]
+  },
+  {
+    "id": "scene-path-leaves-its-package",
+    "file": "src/Honua.Mobile.Maui.Maps/VirtualBridge/HonuaVirtualResourceRouter.cs",
+    "text": "                || decoded is \".\" or \"..\"\n                || decoded.Contains('\\0')\n                || decoded.Contains('/')\n                || decoded.Contains('\\\\')\n                || decoded.Contains(':'))",
+    "replacement": "                || decoded.Contains('\\0'))",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.HonuaVirtualResourceRouterTests.Route5_OfflineSceneAssets_ServesContainedAssetsAndRejectsPathTraversalAndExpiry"
+    ]
+  },
+  {
+    "id": "server-path-with-a-colon-is-refused",
+    "file": "src/Honua.Mobile.Maui.Maps/VirtualBridge/HonuaVirtualResourceRouter.cs",
+    "text": "                || decoded.Contains('\\\\'))\n            {",
+    "replacement": "                || decoded.Contains('\\\\')\n                || decoded.Contains(':'))\n            {",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.HonuaVirtualResourceRouterTests.ProxyPath_MayContainAtSignsAndColonsAndStaysOnItsServer"
+    ]
+  },
+  {
+    "id": "failed-layer-query-is-silent",
+    "file": "src/Honua.Mobile.Maui.Maps/Controller/HonuaMapController.cs",
+    "text": "            QueryErrorOccurred?.Invoke(this, new HonuaMapErrorEventArgs(\n                HonuaMapErrorCode.QueryFailed,\n                $\"Feature query failed for layer",
+    "replacement": "            if (load is not null)\n                QueryErrorOccurred?.Invoke(this, new HonuaMapErrorEventArgs(\n                HonuaMapErrorCode.QueryFailed,\n                $\"Feature query failed for layer",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.FailedLayerQuery_RaisesMapErrorOnce"
+    ]
+  },
+  {
+    "id": "partial-layer-looks-complete",
+    "file": "src/Honua.Mobile.Maui/Display/HonuaNativeMapDisplayController.cs",
+    "text": "return Combine(hasMoreResults: true);",
+    "replacement": "return Combine(hasMoreResults: false);",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.Viewport_AtTheLimit_IsPartialAndSaysHowManyAreLoaded"
+    ]
+  },
+  {
+    "id": "ogc-layer-uses-the-display-crs",
+    "file": "src/Honua.Mobile.Maui/Display/HonuaNativeMapDisplayController.cs",
+    "text": "OutputCrs = isOgcSource ? HonuaNativeMapProjection.Crs84 : view.DisplayCrs,",
+    "replacement": "OutputCrs = view.DisplayCrs,",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.OgcLayer_DrawsInPlace"
+    ]
+  },
+  {
+    "id": "map-feature-has-no-exact-id",
+    "file": "src/Honua.Mobile.Maui.Maps/Controller/HonuaMapController.cs",
+    "text": "if (!string.IsNullOrWhiteSpace(feature.Id))\n                {\n                    writer.WriteString(HonuaGeoJsonFeatureNormalizer.ExactIdProperty",
+    "replacement": "if (feature.Id is { Length: < 10 })\n                {\n                    writer.WriteString(HonuaGeoJsonFeatureNormalizer.ExactIdProperty",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.HonuaMapControllerTests.RenderFeaturesAsync_CarriesTheExactIdInAProperty"
+    ]
+  },
+  {
+    "id": "antimeridian-loads-one-side",
+    "file": "src/Honua.Mobile.Maui/Display/HonuaNativeMapDisplayController.cs",
+    "text": "return wrapped.MinX <= wrapped.MaxX\n",
+    "replacement": "return wrapped.MinX != wrapped.MaxX\n",
+    "tests": [
+      "Honua.Mobile.Maui.Maps.Tests.MapLayerTests.ViewPastTheAntimeridian_LoadsBothSides"
+    ]
+  },
+  {
+    "id": "fence-is-a-circle",
+    "file": "src/Honua.Mobile.Maui/Location/GeofenceRegionEvaluator.cs",
+    "text": "LocalPlane.CreateGeometry(_toLocalMeters.Transform(binding.Definition.Geometry)),",
+    "replacement": "LocalPlane.CreateGeometry(_toLocalMeters.Transform(binding.Definition.Geometry.Envelope)),",
+    "tests": [
+      "Honua.Mobile.Maui.Tests.HonuaDeviceLocationTests.LShapedFence_FiresOnRealBoundary"
+    ]
+  },
+  {
+    "id": "area-search-misses-features",
+    "file": "src/Honua.Mobile.Offline/GeoPackage/NativeReplicaFeatureStore.cs",
+    "text": "AND r.max_x >= $min_x",
+    "replacement": "AND r.max_x < $min_x",
+    "tests": [
+      "Honua.Mobile.Offline.Tests.GeoPackageSyncStoreTests.UpsertFeatureAsync_WithGeoJsonPolygonGeometry_CreatesRTreeIndexAndSupportsBboxQuery"
+    ]
+  },
+  {
+    "id": "server-reason-is-dropped",
+    "file": "src/Honua.Mobile.Sdk/ServerFailure.cs",
+    "text": ": {reason}\",",
+    "replacement": "\",",
+    "tests": [
+      "Honua.Mobile.ServerIntegration.Tests.RequestFailureTests.Refusal_ThrowsTheReasonOfTheServer"
+    ]
+  }
+]

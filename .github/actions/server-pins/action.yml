@@ -1,0 +1,25 @@
+name: Read the server pins
+description: >
+  Reads from Directory.Build.props what the live tests run against, names it in the log and the job summary, and
+  refuses pins that do not belong together.
+
+outputs:
+  server-image:
+    description: Honua Server image, by digest
+    value: ${{ steps.pins.outputs.server-image }}
+  database-image:
+    description: PostGIS image, by digest
+    value: ${{ steps.pins.outputs.database-image }}
+  fixtures-version:
+    description: Version of the protocol fixtures
+    value: ${{ steps.pins.outputs.fixtures-version }}
+  fixtures-repository:
+    description: Repository that releases the protocol fixtures
+    value: ${{ steps.pins.outputs.fixtures-repository }}
+
+runs:
+  using: composite
+  steps:
+    - id: pins
+      shell: bash
+      run: python3 scripts/ci/server_pins.py

@@ -85,12 +85,10 @@ just unit tests. The structure and current counts are tracked in
 - [ ] **In-process integration (loopback)** — the offline server-integration
   tests exercise download, queued offline edit, and reconnect upload against the
   loopback Honua server on every PR.
-- [ ] **Live server (Docker), hard-gated** — the `Live Server Integration`
-  workflow runs against the official Honua server image with the vendored seed
-  (`tests/seed/mobile-offline-demo-v1.sql`) and is a **hard merge gate** (no
-  `continue-on-error`). The offline replica-sync and edit round-trip paths are
-  among the live-covered capabilities. This gate is green on the graduating
-  build.
+- [ ] **Live server (Docker), hard-gated** — the `live-server` job of `CI Gate`
+  runs against the pinned Honua server image. The offline replica-sync and edit
+  round-trip paths are among the live-covered capabilities. This gate is green on
+  the graduating build.
 - [ ] **Cloud acceptance (staging)** — `DisconnectedFieldWorkflowAcceptanceTests`
   pass against a staging Honua deployment via the `Cloud Acceptance` workflow,
   producing an evidence artifact

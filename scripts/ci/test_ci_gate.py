@@ -44,6 +44,7 @@ class ChangedScopesTests(unittest.TestCase):
 
     def test_shared_build_files_and_the_live_query_test_select_the_platform_jobs(self) -> None:
         for path in ("build/Honua.Mobile.BuildMetadata.props", "tests/Honua.Mobile.Smoke.Tests/SmokeTests.cs",
+                     ".github/actions/server-pins/action.yml",
                      "tests/Honua.Mobile.TestSupport/FeatureScenarioServer.cs"):
             with self.subTest(path=path):
                 scopes = changed_scopes([path])

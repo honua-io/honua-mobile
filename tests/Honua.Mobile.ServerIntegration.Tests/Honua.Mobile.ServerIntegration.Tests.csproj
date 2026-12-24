@@ -31,6 +31,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="HonuaServerImage" Value="$(HonuaServerImage)" />
+    <AssemblyMetadata Include="HonuaServerDatabaseImage" Value="$(HonuaServerDatabaseImage)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Honua.Mobile.Maui\Honua.Mobile.Maui.csproj" />
     <ProjectReference Include="..\..\src\Honua.Mobile.Offline\Honua.Mobile.Offline.csproj" />
     <ProjectReference Include="..\..\src\Honua.Mobile.Sdk\Honua.Mobile.Sdk.csproj" />

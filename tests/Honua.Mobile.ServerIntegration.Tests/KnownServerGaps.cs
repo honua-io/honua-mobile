@@ -9,8 +9,7 @@ namespace Honua.Mobile.ServerIntegration.Tests;
 /// Registry of <b>already-tracked</b> <c>honua-server:nightly</c> contract gaps
 /// that the Compatibility-Train conformance checks are expected to hit until the
 /// matching server fix lands. Each gap is recorded with an explicit issue
-/// reference so the <c>Live Server Integration</c> job stays green (the harness
-/// is wired) while a tracked server regression is <b>visibly</b> marked
+/// reference so that a tracked server regression is <b>visibly</b> marked
 /// known-expected-failing (xfail) — never silenced, never blanket
 /// <c>continue-on-error</c>.
 /// </summary>

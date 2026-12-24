@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Honua.Mobile.Maui;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.Sync;
@@ -25,11 +26,23 @@ public enum OfflineSetup
     NativeReplica,
 }
 
+/// <summary>The layer that a device keeps for offline use, and the server that has it.</summary>
+internal sealed record DeviceLayer(
+    Uri RestUri,
+    Uri GrpcUri,
+    string ServiceId,
+    int LayerId,
+    string CollectionId,
+    string? ApiKey = null);
+
 /// <summary>A device set up through the public registration methods, with a clock that the test controls.</summary>
 internal sealed class OfflineEditDevice : IAsyncDisposable
 {
     /// <summary>The source that comes before the others when the test names a layer that the server does not have.</summary>
     public const string MissingSourceId = "missing";
+
+    private static readonly JsonSerializerOptions WithoutMissingGeometry = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
@@ -48,18 +61,42 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         TimeSpan? cacheTtl = null,
         TimeSpan? timeout = null,
         int? missingLayerId = null)
+        : this(
+            new DeviceLayer(server.RestUri, server.GrpcUri, "field", 0, "field"),
+            setup,
+            conflictStrategy,
+            tokenProvider,
+            pageSize,
+            maxFeatureCount,
+            cacheTtl,
+            timeout,
+            missingLayerId)
+    {
+    }
+
+    public OfflineEditDevice(
+        DeviceLayer layer,
+        OfflineSetup setup,
+        OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
+        IAuthTokenProvider? tokenProvider = null,
+        int? pageSize = null,
+        int? maxFeatureCount = null,
+        TimeSpan? cacheTtl = null,
+        TimeSpan? timeout = null,
+        int? missingLayerId = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
-            ? new FeatureSource { CollectionId = "field" }
-            : new FeatureSource { ServiceId = "field", LayerId = 0 };
+            ? new FeatureSource { CollectionId = layer.CollectionId }
+            : new FeatureSource { ServiceId = layer.ServiceId, LayerId = layer.LayerId };
         var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
             .AddSingleton<IConnectivityStateProvider>(Connectivity)
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
-                BaseUri = server.RestUri,
-                GrpcEndpoint = server.GrpcUri,
+                BaseUri = layer.RestUri,
+                GrpcEndpoint = layer.GrpcUri,
+                ApiKey = tokenProvider is null ? layer.ApiKey : null,
                 PreferGrpcForFeatureQueries = !overHttp,
                 PreferGrpcForFeatureEdits = !overHttp,
                 AllowInsecureTransportForDevelopment = true,
@@ -187,7 +224,12 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
 
     /// <summary>Writes the feature to the cache under the key that a download of this layer uses.</summary>
     public Task ShowAsync(FeatureEditFeature feature)
-        => Store.UpsertFeatureAsync(LayerKey, JsonSerializer.Serialize(new { attributes = feature.Attributes }));
+        => Store.UpsertFeatureAsync(
+            LayerKey,
+            JsonSerializer.Serialize(new { attributes = feature.Attributes, geometry = feature.Geometry }, WithoutMissingGeometry));
+
+    public async Task<IReadOnlyList<JsonElement>> ReadCachedFeaturesAsync()
+        => (await Store.GetFeaturesAsync(LayerKey)).Select(json => JsonSerializer.Deserialize<JsonElement>(json)).ToArray();
 
     public Task HideAsync(long objectId) => Store.DeleteFeatureAsync(LayerKey, objectId);
 
@@ -204,10 +246,9 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     }
 
     public async Task<IReadOnlyList<ReceivedEdit>> ReadCacheAsync()
-        => (await Store.GetFeaturesAsync(LayerKey)).Select(json =>
+        => (await ReadCachedFeaturesAsync()).Select(feature =>
         {
-            using var feature = JsonDocument.Parse(json);
-            var attributes = feature.RootElement.GetProperty("attributes");
+            var attributes = feature.GetProperty("attributes");
             return new ReceivedEdit(attributes.GetProperty("objectid").GetInt64(), attributes.GetProperty("note").GetString()!);
         }).ToArray();
 
