@@ -34,7 +34,7 @@ SNIPPET = {"csharp": "//#snippet", "xaml": "<!--#snippet-->"}
 SUFFIX = {"csharp": ".cs", "xaml": ".xaml"}
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<quote>(?:>[ \t]*)*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^`]*)$")
 USING = re.compile(r"\s*using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>, ]+)?;\s*")
-OTHER_LANGUAGES = {"bash", "json", "markdown", "mermaid", "powershell", "sh", "text", "typescript", "xml", "yaml"}
+OTHER_LANGUAGES = {"bash", "json", "markdown", "mermaid", "powershell", "sh", "sql", "text", "typescript", "xml", "yaml"}
 CSHARP_CODE = re.compile(
     r"^\s*(?:using [A-Z][\w.]*;|(?:var|await|public|private|protected|internal)\s.*[;={]\s*$|await [\w.]+\()"
     r"|\bnew Honua\w+\s*[({]|\bbuilder\.\w+\.?\w*\(|\bservices\.Add\w+\(", re.MULTILINE)
