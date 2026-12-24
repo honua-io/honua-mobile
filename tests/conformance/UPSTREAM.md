@@ -75,10 +75,10 @@ class of regression (JSONB-attribute projection emitting bare SQL columns →
 FeatureServer 400 / OGC 500) reads as a named contract failure rather than a
 bare HTTP error.
 
-Some `honua-server:nightly` gaps are **already tracked** and are marked
-known-expected-failing (xfail) in the suite, with an explicit issue reference,
-so the job stays green while the harness is wired — but any **new / untracked**
-contract drift still fails. When a tracked server fix lands, flip the xfail to
+Some server gaps are **already tracked**. The suite reports them as skipped, with an
+explicit issue reference. The job accepts such a skip only while
+`tests/allowed-skips.json` lists the test with a reason and an expiry date. Any
+**new / untracked** contract drift fails. When a tracked server fix lands, flip the xfail to
 required (see `KnownServerGaps` in the test source). Currently tracked:
 
 | Issue | Contract surface |

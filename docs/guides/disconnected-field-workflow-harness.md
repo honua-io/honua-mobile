@@ -164,5 +164,5 @@ has a layer with 50,250 features, edge cases, a projected layer, editable layers
 that it can reset, and a proxy that can lose answers.
 
 The log and the summary of the job name the image digest and the fixture version.
-A skipped test fails the job. TRX results, container logs (on failure) and the
+A skipped test fails the job unless `tests/allowed-skips.json` lists it. TRX results, container logs (on failure) and the
 acceptance evidence directory are uploaded as a single artifact.
