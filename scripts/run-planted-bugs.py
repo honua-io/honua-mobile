@@ -200,6 +200,8 @@ def main() -> None:
     if arguments.range:
         bugs = select(bugs, set(changed_paths(arguments.range, ROOT)), catalog_before(arguments.range, ROOT))
     elif arguments.id:
+        if unknown := set(arguments.id) - {bug.id for bug in bugs}:
+            parser.error(f"The catalogue has no planted bug {', '.join(sorted(unknown))}")
         bugs = [bug for bug in bugs if bug.id in arguments.id]
     print(f"Selected {len(bugs)} planted bugs:", *(bug.id for bug in bugs), sep="\n", flush=True)
     if arguments.list:
