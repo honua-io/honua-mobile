@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using Microsoft.Data.Sqlite;
@@ -53,15 +54,15 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
         await _store.InitializeAsync();
         foreach (var (localId, serverId) in new[] { (-1, 41), (-2, 42) })
         {
-            await _store.EnqueueAsync(CreateOperation($"add{localId}", OfflineOperationType.Add, CreatePayload(localId, "local")));
+            await _store.EnqueueAsync(CreateOperation($"add-{serverId}", OfflineOperationType.Add, CreatePayload(localId, "local")));
             await _store.UpsertFeatureAsync(LayerKey, CreateFeature(localId, "local"));
             await _store.UpsertFeatureAsync(LayerKey, CreateFeature(serverId, "downloaded"));
         }
 
         await _store.EnqueueAsync(CreateOperation("edit", OfflineOperationType.Update, CreatePayload(-2, "edited")));
 
-        await _store.MarkUploadedAsync("add-1", ["41"]);
-        await _store.MarkUploadedAsync("add-2", ["42"]);
+        await _store.MarkUploadedAsync("add-41", ["41"]);
+        await _store.MarkUploadedAsync("add-42", ["42"]);
 
         Assert.Equal([CreateFeature(41, "downloaded"), CreateFeature(42, "local")], await _store.GetFeaturesAsync(LayerKey));
     }
@@ -155,5 +156,6 @@ public sealed class OfflineAddedFeatureIdentityTests : IAsyncDisposable
 
     private static string CreatePayload(long objectId, string note) => $$"""{"feature":{{CreateFeature(objectId, note)}}}""";
 
-    private static string CreateFeature(long objectId, string note) => $$$"""{"attributes":{"objectid":{{{objectId}}},"note":"{{{note}}}"}}""";
+    private static string CreateFeature(long objectId, string note)
+        => string.Create(CultureInfo.InvariantCulture, $$$"""{"attributes":{"objectid":{{{objectId}}},"note":"{{{note}}}"}}""");
 }

@@ -12,6 +12,7 @@ using Honua.Mobile.Maui.Maps.VirtualBridge;
 using Honua.Mobile.Offline.Archives;
 using Honua.Mobile.Offline.MapAreas;
 using Honua.Mobile.Sdk;
+using Honua.Mobile.TestSupport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Web.WebView2.Core;
 using NativeGrid = Microsoft.UI.Xaml.Controls.Grid;
@@ -27,7 +28,7 @@ internal static class WindowsMapSmoke
 
     public static void ConfigureServices(IServiceCollection services)
     {
-        services.AddKeyedSingleton<HttpMessageHandler>("smoke-upstream", (_, _) => new SmokeUpstream());
+        services.AddKeyedSingleton<HttpMessageHandler>("smoke-upstream", (_, _) => new StubHttpMessageHandler(AnswerAsUpstream));
         services.AddSingleton(sp => new HonuaVirtualResourceRouter(
             sp.GetRequiredService<IHonuaLocalResourceRegistry>(),
             new HonuaVirtualResourceRouterOptions { ServerBaseUri = Upstream },
@@ -325,21 +326,18 @@ internal static class WindowsMapSmoke
         }
     }
 
-    private sealed class SmokeUpstream : HttpMessageHandler
+    private static HttpResponseMessage AnswerAsUpstream(HttpRequestMessage request)
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        if (request.RequestUri != new Uri(Upstream, "tiles/test")
+            || request.Headers.Authorization?.Scheme != "Bearer" || request.Headers.Authorization.Parameter != Credential)
         {
-            if (request.RequestUri != new Uri(Upstream, "tiles/test")
-                || request.Headers.Authorization?.Scheme != "Bearer" || request.Headers.Authorization.Parameter != Credential)
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
-            }
-
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("authenticated") };
-            response.Headers.TryAddWithoutValidation("Authorization", Credential);
-            response.Headers.TryAddWithoutValidation("Set-Cookie", "smoke=native-only");
-            response.Headers.TryAddWithoutValidation("X-API-Key", Credential);
-            return Task.FromResult(response);
+            return new HttpResponseMessage(HttpStatusCode.Forbidden);
         }
+
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("authenticated") };
+        response.Headers.TryAddWithoutValidation("Authorization", Credential);
+        response.Headers.TryAddWithoutValidation("Set-Cookie", "smoke=native-only");
+        response.Headers.TryAddWithoutValidation("X-API-Key", Credential);
+        return response;
     }
 }

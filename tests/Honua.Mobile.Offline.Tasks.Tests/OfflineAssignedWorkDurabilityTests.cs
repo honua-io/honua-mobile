@@ -734,18 +734,12 @@ public sealed class OfflineAssignedWorkDurabilityTests : IDisposable
         => new(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
 
     private static HttpClient CreateClient(Func<HttpRequestMessage, Task<HttpResponseMessage>> send)
-        => new(new DelegateHandler(send)) { BaseAddress = new Uri("https://honua.test") };
+        => new(new StubHttpMessageHandler((request, _) => send(request))) { BaseAddress = new Uri("https://honua.test") };
 
     public void Dispose()
     {
         if (File.Exists(_path))
             File.Delete(_path);
-    }
-
-    private sealed class DelegateHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => send(request);
     }
 
     private sealed class CompletionAttachmentClient(

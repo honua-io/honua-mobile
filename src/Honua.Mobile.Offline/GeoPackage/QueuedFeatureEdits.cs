@@ -72,9 +72,12 @@ internal sealed class QueuedFeatureEdits
     private async Task<IReadOnlyList<long>> FindObjectIdsAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         var named = EditedObjectIds.ToArray();
-        var found = HasNamesThatAreNotObjectIds
-            ? await FindByEveryNameAsync(connection, layerKey, ct).ConfigureAwait(false)
-            : await FindByServerIdAsync(connection, layerKey, named, ct).ConfigureAwait(false);
+        var found = await FindByServerIdAsync(connection, layerKey, named, ct).ConfigureAwait(false);
+        if (HasNamesThatAreNotObjectIds)
+        {
+            found = [.. found, .. await FindByTextNameAsync(connection, layerKey, ct).ConfigureAwait(false)];
+        }
+
         return found.Intersect(named).Concat(found).Concat(named).Distinct().ToArray();
     }
 
@@ -106,20 +109,24 @@ internal sealed class QueuedFeatureEdits
         return objectIds;
     }
 
-    private async Task<IReadOnlyList<long>> FindByEveryNameAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
+    /// <summary>Uses the names that were read when a row was written. A row from an earlier version of the app has none yet.</summary>
+    private async Task<IReadOnlyList<long>> FindByTextNameAsync(SqliteConnection connection, string layerKey, CancellationToken ct)
     {
         var objectIds = new List<long>();
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT object_id, feature_json FROM honua_features WHERE layer_key = $layer_key
+            SELECT object_id, NULL FROM honua_feature_names WHERE layer_key = $layer_key AND name IN (SELECT value FROM json_each($names))
+            UNION ALL
+            SELECT object_id, feature_json FROM honua_features WHERE layer_key = $layer_key AND has_read_names IS NULL
             UNION ALL
             SELECT object_id, feature_json FROM honua_server_features WHERE layer_key = $layer_key AND feature_json IS NOT NULL;
             """;
         command.Parameters.AddWithValue("$layer_key", layerKey);
+        command.Parameters.AddWithValue("$names", ToTextNamesJson(_editedKeys));
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            if (IsEdited(reader.GetInt64(0), reader.GetString(1)))
+            if (reader.IsDBNull(1) || IsEdited(reader.GetInt64(0), reader.GetString(1)))
             {
                 objectIds.Add(reader.GetInt64(0));
             }
@@ -148,6 +155,10 @@ internal sealed class QueuedFeatureEdits
             }
         }
     }
+
+    /// <summary>Lists the names that are not numbers, in the form that the database compares.</summary>
+    public static string ToTextNamesJson(IEnumerable<string> names)
+        => OfflineSyncQueueStore.ToNonBlankIdsJson(names.Where(name => ToObjectId(name) is null).Select(name => name.ToUpperInvariant()));
 
     private bool Contains(HashSet<string> keys, long objectId, string featureJson)
         => keys.Contains(ToKey(objectId)) ||

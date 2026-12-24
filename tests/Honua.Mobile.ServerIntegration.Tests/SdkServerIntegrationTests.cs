@@ -13,7 +13,7 @@ public sealed class SdkServerIntegrationTests
     [Fact]
     public async Task QueryPagesAsync_StreamsTheWholeLayerOfTheScenarioServer()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         for (var objectId = 1; objectId <= 2500; objectId++)
         {
             server.Seed(objectId, "streamed");

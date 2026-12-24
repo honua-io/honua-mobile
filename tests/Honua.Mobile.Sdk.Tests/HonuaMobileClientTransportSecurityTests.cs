@@ -11,7 +11,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public async Task QueryFeaturesAsync_WithApiKeyOverHttp_ThrowsAndDoesNotSendRequest()
     {
-        var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json"),
         }));
@@ -30,7 +30,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public async Task QueryAsync_WithApiKeyOverHttp_AllowsWhenInsecureDevOverrideEnabled()
     {
-        var handler = new RecordingHandler((request, _) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             Assert.True(request.Headers.Contains("X-API-Key"));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -55,7 +55,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public async Task QueryAsync_WithBearerTokenOverHttp_ThrowsAndDoesNotSendRequest()
     {
-        var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json"),
         }));
@@ -74,7 +74,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public async Task QueryAsync_WithGrpcAuthOverHttp_ThrowsAndDoesNotFallBackToRest()
     {
-        var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json"),
         }));
@@ -95,7 +95,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public void BuildGrpcClientOptions_WithGrpcAuthOverLoopbackHttp_ThrowsUnlessDevOverrideEnabled()
     {
-        var client = CreateClient(new RecordingHandler(CreateEmptyResponse), new HonuaMobileClientOptions
+        var client = CreateClient(new StubHttpMessageHandler(CreateEmptyResponse), new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
             GrpcEndpoint = new Uri("http://localhost:5000"),
@@ -109,7 +109,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public void BuildGrpcClientOptions_WithGrpcAuthOverLoopbackHttp_AllowsWhenDevOverrideEnabled()
     {
-        var client = CreateClient(new RecordingHandler(CreateEmptyResponse), new HonuaMobileClientOptions
+        var client = CreateClient(new StubHttpMessageHandler(CreateEmptyResponse), new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://api.honua.test"),
             GrpcEndpoint = new Uri("http://localhost:5000"),
@@ -126,7 +126,7 @@ public sealed class HonuaMobileClientTransportSecurityTests
     [Fact]
     public async Task GetGrpcClient_WhenCalledConcurrently_ReturnsSingleSharedClient()
     {
-        using var client = CreateClient(new RecordingHandler(CreateEmptyResponse), new HonuaMobileClientOptions
+        using var client = CreateClient(new StubHttpMessageHandler(CreateEmptyResponse), new HonuaMobileClientOptions
         {
             BaseUri = new Uri("https://localhost:5001"),
         });
@@ -160,22 +160,4 @@ public sealed class HonuaMobileClientTransportSecurityTests
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json"),
         });
-
-    private sealed class RecordingHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
-
-        public RecordingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
-        {
-            _responder = responder;
-        }
-
-        public int RequestCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            RequestCount++;
-            return _responder(request, cancellationToken);
-        }
-    }
 }

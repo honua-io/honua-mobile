@@ -12,6 +12,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Maui.Hosting;
 using IOfflineSyncRunner = Honua.Mobile.Offline.Sync.IOfflineSyncRunner;
 
 namespace Honua.Mobile.ServerIntegration.Tests;
@@ -27,6 +28,8 @@ public enum OfflineSetup
 /// <summary>A device set up through the public registration methods, with a clock that the test controls.</summary>
 internal sealed class OfflineEditDevice : IAsyncDisposable
 {
+    /// <summary>The source that comes before the others when the test names a layer that the server does not have.</summary>
+    public const string MissingSourceId = "missing";
     private const string PackageId = "field-package";
     private const string SourceId = "sites";
     private const string LayerKey = $"sdk-package:{PackageId}:{SourceId}";
@@ -36,14 +39,15 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     private ServiceProvider _services;
 
     public OfflineEditDevice(
-        EditScenarioServer server,
+        FeatureScenarioServer server,
         OfflineSetup setup,
         OfflineConflictStrategy conflictStrategy = OfflineConflictStrategy.ManualReview,
         IAuthTokenProvider? tokenProvider = null,
         int? pageSize = null,
         int? maxFeatureCount = null,
         TimeSpan? cacheTtl = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        int? missingLayerId = null)
     {
         var overHttp = setup is OfflineSetup.SdkOverRest or OfflineSetup.SdkOverOgc;
         _source = setup == OfflineSetup.SdkOverOgc
@@ -51,7 +55,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             : new FeatureSource { ServiceId = "field", LayerId = 0 };
         var services = _registrations
             .AddLogging(logging => logging.AddProvider(EngineLog))
-            .AddSingleton<IConnectivityStateProvider, OnlineConnectivity>()
+            .AddSingleton<IConnectivityStateProvider>(Connectivity)
             .AddHonuaMobileSdk(new HonuaMobileClientOptions
             {
                 BaseUri = server.RestUri,
@@ -79,7 +83,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             OfflineSetup.SdkOverRest => FeatureProtocolIds.GeoServicesFeatureService,
             OfflineSetup.SdkOverOgc => FeatureProtocolIds.OgcFeatures,
             _ => FeatureProtocolIds.Grpc,
-        }, pageSize, maxFeatureCount);
+        }, pageSize, maxFeatureCount, missingLayerId);
         if (setup == OfflineSetup.NativeReplica)
         {
             services.AddHonuaNativeGeoPackageOfflineSync(storeOptions, manifest, accountScope: "field-user", syncOptions);
@@ -89,8 +93,17 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             services.AddHonuaSdkGeoPackageOfflineSync(storeOptions, manifest, syncOptions);
         }
 
-        services.AddHonuaBackgroundSync();
+        services.AddHonuaBackgroundSync(new BackgroundSyncOrchestratorOptions { TimeProvider = Clock });
         _services = services.BuildServiceProvider();
+    }
+
+    /// <summary>Starts the app the way .NET MAUI does, which starts background sync.</summary>
+    public void StartApp()
+    {
+        foreach (var initializer in _services.GetServices<IMauiInitializeService>())
+        {
+            initializer.Initialize(_services);
+        }
     }
 
     /// <summary>Ends the app and starts it again with the same database.</summary>
@@ -101,6 +114,8 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
     }
 
     public AdjustableClock Clock { get; } = new();
+
+    public SwitchableConnectivity Connectivity { get; } = new();
 
     public EngineLogProvider EngineLog { get; } = new();
 
@@ -230,7 +245,7 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
         File.Delete(_databasePath);
     }
 
-    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount)
+    private OfflinePackageManifest CreateManifest(string protocol, int? pageSize, int? maxFeatureCount, int? missingLayerId)
         => new()
         {
             PackageId = PackageId,
@@ -238,36 +253,47 @@ internal sealed class OfflineEditDevice : IAsyncDisposable
             Version = "1",
             Sources =
             [
-                new OfflineSourceDescriptor
-                {
-                    SourceId = SourceId,
-                    PageSize = pageSize,
-                    MaxFeatureCount = maxFeatureCount,
-                    Source = new SourceDescriptor
-                    {
-                        Id = SourceId,
-                        Protocol = protocol,
-                        Locator = new SourceLocator
-                        {
-                            ServiceId = _source.ServiceId,
-                            LayerId = _source.LayerId,
-                            CollectionId = _source.CollectionId,
-                        },
-                    },
-                },
+                .. missingLayerId is null
+                    ? Array.Empty<OfflineSourceDescriptor>()
+                    : [CreateSource(MissingSourceId, protocol, _source with { LayerId = missingLayerId })],
+                CreateSource(SourceId, protocol, _source) with { PageSize = pageSize, MaxFeatureCount = maxFeatureCount },
             ],
+        };
+
+    private static OfflineSourceDescriptor CreateSource(string sourceId, string protocol, FeatureSource source)
+        => new()
+        {
+            SourceId = sourceId,
+            Source = new SourceDescriptor
+            {
+                Id = sourceId,
+                Protocol = protocol,
+                Locator = new SourceLocator
+                {
+                    ServiceId = source.ServiceId,
+                    LayerId = source.LayerId,
+                    CollectionId = source.CollectionId,
+                },
+            },
         };
 }
 
-internal sealed class OnlineConnectivity : IConnectivityStateProvider
+/// <summary>Network state that a test switches.</summary>
+internal sealed class SwitchableConnectivity : IConnectivityStateProvider
 {
-    public event EventHandler? ConnectivityChanged
-    {
-        add { }
-        remove { }
-    }
+    private bool _isOnline = true;
 
-    public bool IsOnline => true;
+    public event EventHandler? ConnectivityChanged;
+
+    public bool IsOnline
+    {
+        get => _isOnline;
+        set
+        {
+            _isOnline = value;
+            ConnectivityChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 }
 
 /// <summary>Counts the messages that the sync engine writes to the app's log.</summary>
@@ -292,15 +318,6 @@ internal sealed class EngineLogProvider : ILoggerProvider, ILogger
     public void Dispose()
     {
     }
-}
-
-internal sealed class AdjustableClock : TimeProvider
-{
-    private TimeSpan _offset;
-
-    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + _offset;
-
-    public void Advance(TimeSpan by) => _offset += by;
 }
 
 /// <summary>Gives no token while the user is signed in and fails when the session has ended.</summary>

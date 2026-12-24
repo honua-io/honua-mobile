@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Honua.Sdk.Abstractions.Features;
 using Honua.Sdk.GeoServices.FeatureServer;
 using Honua.Sdk.GeoServices.FeatureServer.Conversion;
@@ -44,11 +45,11 @@ public sealed partial class HonuaMobileClient
     /// Streams feature query pages through the SDK provider-neutral feature contract. Geometries state an unrequested
     /// coordinate system as they do for <see cref="QueryAsync"/>.
     /// </summary>
-    /// <param name="request">SDK feature query request.</param>
+    /// <param name="request">SDK feature query request. Its limit is the largest number of features in one page.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>An async sequence of provider-neutral feature query pages.</returns>
     /// <exception cref="HonuaIncompletePagesException">
-    /// A REST server has more features than the pages before this exception, and paging cannot reach them.
+    /// The server has more features than the pages before this exception, and paging cannot reach them.
     /// </exception>
     public async IAsyncEnumerable<FeatureQueryResult> QueryPagesAsync(
         FeatureQueryRequest request,
@@ -198,10 +199,52 @@ public sealed partial class HonuaMobileClient
         CancellationToken ct)
         => StreamWithGrpcFallbackAsync(
             CanUseGrpcForQueries
-                ? token => GetGrpcClient().QueryPagesAsync(request, token)
+                ? token => QueryGrpcPagesAsync(request, token)
                 : null,
             token => QueryFeatureServerSdkRestPagesAsync(request, token),
             ct);
+
+    /// <summary>
+    /// The server ends a stream at the limit of its request, while <see cref="FeatureQueryBase.Limit"/> is the size of one
+    /// page. Pages of a given size are therefore requested one after the other, and the timeout counts for each of them.
+    /// </summary>
+    private IAsyncEnumerable<FeatureQueryResult> QueryGrpcPagesAsync(FeatureQueryRequest request, CancellationToken ct)
+        => request.Limit > 0 ? RequestEachGrpcPageAsync(request, ct) : GetGrpcClient().QueryPagesAsync(request, ct);
+
+    private async IAsyncEnumerable<FeatureQueryResult> RequestEachGrpcPageAsync(
+        FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var offset = request.Offset ?? 0;
+        IReadOnlyList<FeatureRecord> previousFeatures = [];
+        FeatureQueryResult page;
+        do
+        {
+            page = await GetGrpcClient().QueryAsync(request with { Offset = offset }, ct).ConfigureAwait(false);
+            if (page.Features.Count > 0 && page.Features.Count == previousFeatures.Count &&
+                page.Features.Zip(previousFeatures).All(pair => IsSameFeature(pair.First, pair.Second)))
+            {
+                throw new HonuaIncompletePagesException($"The server repeated a page at offset {offset}, so paging cannot reach the other features.");
+            }
+
+            previousFeatures = page.Features;
+            offset += page.Features.Count;
+            yield return page;
+        }
+        while (page is { HasMoreResults: true, Features.Count: > 0 });
+    }
+
+    /// <summary>Compares the values as well as the identifiers, because all rows of a distinct query have the same identifier.</summary>
+    private static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
+        => first.Id is not null && first.Id == second.Id &&
+           first.Attributes.Count == second.Attributes.Count &&
+           first.Attributes.All(attribute =>
+               second.Attributes.TryGetValue(attribute.Key, out var value) && JsonElement.DeepEquals(attribute.Value, value)) &&
+           (first.Geometry, second.Geometry) switch
+           {
+               ({ } firstGeometry, { } secondGeometry) => JsonElement.DeepEquals(firstGeometry, secondGeometry),
+               (null, null) => true,
+               _ => false,
+           };
 
     private async Task<FeatureEditResponse> ApplyOgcSdkEditsAsync(
         FeatureEditRequest request, string? idempotencyKey, CancellationToken ct)

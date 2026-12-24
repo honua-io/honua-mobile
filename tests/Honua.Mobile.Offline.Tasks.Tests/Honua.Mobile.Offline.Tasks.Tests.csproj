@@ -13,6 +13,8 @@
     <PackageReference Condition="'$(HonuaMobileTasksPackageVersion)' != ''"
                       Include="Honua.Mobile.Offline.Tasks" />
     <ProjectReference Condition="'$(HonuaMobileTasksPackageVersion)' == ''" Include="../../src/Honua.Mobile.Offline.Tasks/Honua.Mobile.Offline.Tasks.csproj" />
+    <ProjectReference Include="../Honua.Mobile.TestSupport/Honua.Mobile.TestSupport.csproj" />
+    <Using Include="Honua.Mobile.TestSupport" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

@@ -15,7 +15,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void Repository_OffersNoSourceRewriteTool()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         string[] maintainedFolders = ["apps", "docs", "examples", "quality", "scripts", "src", "templates", "tests", "tools", ".github"];
         string[] textExtensions = [".csproj", ".json", ".md", ".props", ".sh", ".sln", ".targets", ".yml"];
         string[] generatedFolders = ["bin", "obj", "node_modules", "worktrees"];
@@ -35,7 +35,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void SampleAndMockFiles_UseOnlyReservedExampleDomainsInEmailAddresses()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         string[] sampleFolders = ["examples", "templates", "tests/fixtures", "tests/seed", "tests/Honua.Mobile.Sdk.Tests/Fixtures", "contracts/fixtures"];
         string[] textExtensions = [".cs", ".html", ".json", ".md", ".sql", ".svg", ".txt", ".xaml", ".xml"];
         const string emailOutsideReservedDomains =
@@ -56,7 +56,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void DotNetPublishWorkflow_IsSignedTagOnlyAndPublicRestoreGated()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "publish-dotnet-mobile.yml"));
 
         Assert.Contains("- \"mobile-dotnet-v*\"", workflow);
@@ -95,7 +95,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void DotNetSigningWorkflow_UsesProtectedTrunkAndCandidateEvidence()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var workflows = Path.Combine(root, ".github", "workflows");
         var signing = File.ReadAllText(Path.Combine(workflows, "sign-dotnet-mobile.yml"));
         var publish = File.ReadAllText(Path.Combine(workflows, "publish-dotnet-mobile.yml"));
@@ -119,7 +119,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void CiWorkflow_DefinesMobilePlatformSmokeMatrix()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
 
         Assert.Contains("scripts/check-maps-package.py", workflow);
@@ -162,7 +162,7 @@ public sealed partial class RepoScaffoldingGateTests
     [InlineData("maps-windows-package=packaging")]
     public void RequiredGate_CoversEveryPlatformJob(string jobAndScope)
     {
-        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", "ci.yml"));
+        var workflow = File.ReadAllText(Path.Combine(RepositoryRoot.Path, ".github", "workflows", "ci.yml"));
         var gate = workflow[workflow.IndexOf("  ci-gate:", StringComparison.Ordinal)..];
 
         Assert.Contains("name: CI Gate", gate);
@@ -174,7 +174,7 @@ public sealed partial class RepoScaffoldingGateTests
     [InlineData("pr-validation.yml")]
     public void PullRequestJobs_NeverDependOnWhoOpenedThePullRequest(string name)
     {
-        var workflow = File.ReadAllText(Path.Combine(FindRepositoryRoot(), ".github", "workflows", name));
+        var workflow = File.ReadAllText(Path.Combine(RepositoryRoot.Path, ".github", "workflows", name));
 
         Assert.DoesNotContain("user.login", workflow);
         Assert.DoesNotContain("github.actor ==", workflow);
@@ -185,7 +185,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void Tests_NeverReturnBeforeTheyAssert()
     {
-        var root = Path.Combine(FindRepositoryRoot(), "tests");
+        var root = Path.Combine(RepositoryRoot.Path, "tests");
         var silentPasses = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .SelectMany(path => FindSilentPasses(File.ReadAllText(path)).Select(line => $"{Path.GetRelativePath(root, path)}:{line}"));
 
@@ -199,6 +199,32 @@ public sealed partial class RepoScaffoldingGateTests
     [InlineData("Skip.IfNot(IsConfigured, \"No server\");\n        Assert.True(Works());", 0)]
     public void FindSilentPasses_FindsAReturnWithoutAnAssertion(string body, int count)
         => Assert.Equal(count, FindSilentPasses($"    [Fact]\n    public void Test()\n    {{\n        {body}\n    }}\n").Count());
+
+    [Fact]
+    public void Tests_ShareOneHttpStubOneRootHelperAndOneFeatureServer()
+    {
+        var root = Path.Combine(RepositoryRoot.Path, "tests");
+        var copies = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !path.Contains("Honua.Mobile.TestSupport", StringComparison.Ordinal))
+            .Where(path => Path.GetFileName(path) != "RepoScaffoldingGateTests.cs")
+            .SelectMany(path => SharedHelperCopyPattern().Matches(File.ReadAllText(path))
+                .Select(copy => $"{Path.GetRelativePath(root, path)}: {copy.Value.Trim()}"));
+
+        Assert.Empty(copies);
+    }
+
+    [Theory]
+    [InlineData("private sealed class StubHandler : HttpMessageHandler", true)]
+    [InlineData("private sealed class Answer(HttpStatusCode status) : HttpMessageHandler", true)]
+    [InlineData("private static string FindRepositoryRoot()", true)]
+    [InlineData("var directory = new DirectoryInfo(AppContext.BaseDirectory);", true)]
+    [InlineData("var request = QueryFeaturesRequest.Parser.ParseFrom(body);", true)]
+    [InlineData("private sealed class LoseReceipt() : DelegatingHandler(new HttpClientHandler())", false)]
+    public void SharedHelperCopyPattern_FindsACopy(string code, bool isCopy)
+        => Assert.Equal(isCopy, SharedHelperCopyPattern().IsMatch(code));
+
+    [GeneratedRegex(@"class \w+(\([^\n]*\))? : HttpMessageHandler\b|string Find\w*Root\(|new DirectoryInfo\(AppContext\.BaseDirectory\)|QueryFeaturesRequest\.Parser")]
+    private static partial Regex SharedHelperCopyPattern();
 
     /// <summary>Gives the line of every bare return that a test method can reach before its first assertion.</summary>
     private static IEnumerable<int> FindSilentPasses(string source)
@@ -217,7 +243,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void SecurityAndDependencyAutomation_CoverDependabotAndTrivy()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var dependabot = File.ReadAllText(Path.Combine(root, ".github", "dependabot.yml"));
         var ci = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
 
@@ -240,7 +266,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void ReadmeAndDocs_LinkServerRoadmapAndScaffoldingRunbook()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var readme = File.ReadAllText(Path.Combine(root, "README.md"));
         var guideIndex = File.ReadAllText(Path.Combine(root, "docs", "guides", "README.md"));
         var runbook = File.ReadAllText(Path.Combine(root, "docs", "guides", "repo-scaffolding-gates.md"));
@@ -258,7 +284,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void LicenseAndNugetPackageMetadata_AreReleaseReady()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var license = File.ReadAllText(Path.Combine(root, "LICENSE"));
 
         Assert.Contains("Apache License", license);
@@ -296,7 +322,7 @@ public sealed partial class RepoScaffoldingGateTests
     [Fact]
     public void BranchProtectionVerification_IsDocumentedAndRunnable()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         var script = File.ReadAllText(Path.Combine(root, "scripts", "verify-branch-protection.sh"));
         var ci = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
         var checklist = File.ReadAllText(Path.Combine(root, "quality", "release-checklist.md"));
@@ -325,25 +351,5 @@ public sealed partial class RepoScaffoldingGateTests
         {
             Assert.Matches(@"uses:\s+\S+@[0-9a-f]{40}\s+#\s+v\S+\s*$", line);
         }
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null)
-        {
-            var agentsPath = Path.Combine(directory.FullName, "AGENTS.md");
-            var docsPath = Path.Combine(directory.FullName, "docs");
-
-            if (File.Exists(agentsPath) && Directory.Exists(docsPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }

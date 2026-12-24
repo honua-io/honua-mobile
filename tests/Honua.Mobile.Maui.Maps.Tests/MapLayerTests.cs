@@ -21,6 +21,7 @@ public sealed class MapLayerTests
     private const string Grpc = "gRPC";
     private const string GeoServicesRest = "GeoServices REST";
     private const string OgcApiFeatures = "OGC API Features";
+    private const int ServedLayerId = 0;
 
     [Theory]
     [InlineData(Grpc)]
@@ -28,7 +29,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures)]
     public async Task Layer_DrawsWithTheBasicRegistration(string transport)
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -44,7 +45,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures)]
     public async Task Viewport_LoadsAllPages(string transport)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
+        await using var server = await StartServerAsync(new() { FeatureCount = 5000 });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -62,7 +63,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures)]
     public async Task Viewport_AtTheLimit_IsPartialAndSaysHowManyAreLoaded(string transport)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 5000 });
+        await using var server = await StartServerAsync(new() { FeatureCount = 5000 });
         await using var map = await MapUnderTest.ShowAsync(server, transport, maxFeaturesPerLayer: 2000);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -77,7 +78,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task LayerThatExactlyFillsTheLimit_IsComplete()
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 2000 });
+        await using var server = await StartServerAsync(new() { FeatureCount = 2000 });
         await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest, maxFeaturesPerLayer: 2000);
 
         await map.AddLayerAsync(CreateFeatureServerLayer());
@@ -89,7 +90,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task OgcLayer_DrawsInPlace()
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
 
         await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
@@ -105,7 +106,7 @@ public sealed class MapLayerTests
     [InlineData(-300, 100)]
     public async Task OgcLayer_DrawsWhenTheViewReachesPastTheAntimeridian(double west, double east)
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
 
         await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
@@ -118,7 +119,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task OgcLayerWithAnEmptyLastPage_IsComplete()
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AlwaysLinksToNextPage = true });
+        await using var server = await StartServerAsync(new() { AlwaysLinksToNextPage = true });
         await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
 
         await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
@@ -130,8 +131,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task OgcLayerWithARepeatingNextLink_DrawsTheLoadedPagesAndIsPartial()
     {
-        await using var server = await MapFeatureServer.StartAsync(
-            new MapFeatureServerOptions { FeatureCount = 3000, RepeatsNextLink = true });
+        await using var server = await StartServerAsync(new() { FeatureCount = 3000, RepeatsNextLink = true });
         await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
 
         await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
@@ -146,7 +146,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures, 1010)]
     public async Task LayerWithMorePagesThanAClientReads_IsPartial(string transport, int loadedCount)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 1500, PageCap = 10 });
+        await using var server = await StartServerAsync(new() { FeatureCount = 1500, PageCap = 10 });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -161,8 +161,8 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures)]
     public async Task LayerOfAServerThatIgnoresTheOffset_DrawsTheLoadedPageAndIsPartial(string transport)
     {
-        await using var server = await MapFeatureServer.StartAsync(
-            new MapFeatureServerOptions { FeatureCount = 1500, IgnoresOffset = true });
+        await using var server = await StartServerAsync(
+            new() { FeatureCount = 1500, IgnoresOffset = true });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -180,7 +180,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures, 101)]
     public async Task SignInThatFailsOnALaterPage_IsReportedAsAFailedQuery(string transport, int failingRequest)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { FeatureCount = 1500, PageCap = 10 });
+        await using var server = await StartServerAsync(new() { FeatureCount = 1500, PageCap = 10 });
         var requestCount = 0;
         await using var map = await MapUnderTest.ShowAsync(server, transport, accessTokenProvider: _ =>
             Interlocked.Increment(ref requestCount) == failingRequest
@@ -207,7 +207,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures, 170, 200, "1,2,3,6")]
     public async Task ViewPastTheAntimeridian_LoadsBothSides(string transport, double west, double east, string expectedIds)
     {
-        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var server = await StartServerAsync(AroundTheAntimeridian);
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -223,7 +223,7 @@ public sealed class MapLayerTests
     public async Task ViewInMetresPastTheAntimeridian_LoadsBothSides()
     {
         const double metresPerDegree = 20_037_508.342789244 / 180;
-        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var server = await StartServerAsync(AroundTheAntimeridian);
         await using var map = await MapUnderTest.ShowAsync(server, Grpc);
         var view = new HonuaNativeMapViewState
         {
@@ -250,7 +250,7 @@ public sealed class MapLayerTests
     [InlineData(4, false)]
     public async Task ViewPastTheAntimeridian_KeepsOneLimitForBothSides(int limit, bool isPartial)
     {
-        await using var server = await MapFeatureServer.StartAsync(AroundTheAntimeridian);
+        await using var server = await StartServerAsync(AroundTheAntimeridian);
         await using var map = await MapUnderTest.ShowAsync(server, Grpc, maxFeaturesPerLayer: limit);
 
         await map.AddLayerAsync(CreateFeatureServerLayer());
@@ -262,7 +262,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task ExceptionOfALayerLoadedHandler_IsNotAFailedQuery()
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var services = MapUnderTest.CreateServices(server, GeoServicesRest, new FakeRendererFactory());
         using var controller = services.GetRequiredService<Func<HonuaMapController>>()();
         var queryErrors = new List<HonuaMapErrorEventArgs>();
@@ -282,7 +282,7 @@ public sealed class MapLayerTests
     [InlineData(4326)]
     public async Task OgcLayer_DrawsInTheCoordinateSystemThatTheServerStates(int epsg)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AnswersOnlyIn = epsg });
+        await using var server = await StartServerAsync(new() { AnswersOnlyIn = epsg });
         await using var map = await MapUnderTest.ShowAsync(server, OgcApiFeatures);
 
         await map.AddLayerAsync(CreateLayer(OgcApiFeatures));
@@ -297,7 +297,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures)]
     public async Task DisplayInMetres_DrawsInPlace(string transport)
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, transport);
         var toMetres = new HonuaCoordinateTransformer();
         var southWest = toMetres.Transform(new NetTopologySuite.Geometries.Coordinate(-158, 21), HonuaSpatialReference.Wgs84, HonuaSpatialReference.WebMercator);
@@ -323,7 +323,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task ProjectedLayer_DrawsInPlace()
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { AnswersOnlyIn = 3857 });
+        await using var server = await StartServerAsync(new() { AnswersOnlyIn = 3857 });
         await using var map = await MapUnderTest.ShowAsync(server, Grpc);
 
         await map.AddLayerAsync(CreateFeatureServerLayer());
@@ -344,7 +344,7 @@ public sealed class MapLayerTests
     [InlineData(OgcApiFeatures, 500)]
     public async Task FailedLayerQuery_RaisesMapErrorOnce(string transport, int status)
     {
-        await using var server = await MapFeatureServer.StartAsync(new MapFeatureServerOptions { QueryFailure = status });
+        await using var server = await StartServerAsync(new() { QueryStatus = status });
         await using var map = await MapUnderTest.ShowAsync(server, transport);
 
         await map.AddLayerAsync(CreateLayer(transport));
@@ -360,7 +360,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task MissingLayer_RaisesMapErrorAndTheOtherLayerDraws()
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest);
         var missing = CreateFeatureServerLayer() with
         {
@@ -381,7 +381,7 @@ public sealed class MapLayerTests
     public async Task FailedLayerQuery_IsReportedOnlyByTheControllerOfTheView()
     {
         var failingClient = new FakeFeatureQueryClient((_, _) => throw new InvalidOperationException("refused"));
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var map = await MapUnderTest.ShowAsync(server, GeoServicesRest);
         using var first = new HonuaMapController(failingClient, cameraIdleDebounceDelay: TimeSpan.Zero);
         using var second = new HonuaMapController(failingClient, cameraIdleDebounceDelay: TimeSpan.Zero);
@@ -417,7 +417,7 @@ public sealed class MapLayerTests
     [Fact]
     public async Task RegisteredController_QueriesTheServer()
     {
-        await using var server = await MapFeatureServer.StartAsync();
+        await using var server = await StartServerAsync();
         await using var services = MapUnderTest.CreateServices(server, GeoServicesRest, new FakeRendererFactory());
         var createController = services.GetRequiredService<Func<HonuaMapController>>();
         using var controller = createController();
@@ -427,7 +427,7 @@ public sealed class MapLayerTests
         await controller.RefreshVisibleFeatureLayersForViewportAsync(MapUnderTest.VisibleBounds);
 
         Assert.NotSame(controller, other);
-        Assert.Equal(1, server.QueryCount);
+        Assert.Equal(1, server.RequestCount);
     }
 
     [Fact]
@@ -451,7 +451,7 @@ public sealed class MapLayerTests
     }
 
     /// <summary>Features 3 and 6 are on the antimeridian, which has two longitudes.</summary>
-    private static MapFeatureServerOptions AroundTheAntimeridian { get; } = new()
+    private static LayerScenario AroundTheAntimeridian { get; } = new()
     {
         Positions = [new(0, 175), new(0, -165), new(0, 180), new(0, 10), new(0, -100), new(0, -180)],
     };
@@ -471,7 +471,7 @@ public sealed class MapLayerTests
         Assert.Equal(3, features.Count);
         foreach (var feature in features)
         {
-            var expected = MapFeatureServer.PositionOf(int.Parse(feature.Id, System.Globalization.CultureInfo.InvariantCulture));
+            var expected = PositionOf(int.Parse(feature.Id, System.Globalization.CultureInfo.InvariantCulture));
             Assert.Equal(expected.Longitude, feature.Longitude, oneMetreInDegrees);
             Assert.Equal(expected.Latitude, feature.Latitude, oneMetreInDegrees);
         }
@@ -484,20 +484,67 @@ public sealed class MapLayerTests
             {
                 Id = "hydrants",
                 Protocol = FeatureProtocolIds.OgcFeatures,
-                Locator = new SourceLocator { CollectionId = MapFeatureServer.CollectionId },
+                Locator = new SourceLocator { CollectionId = "hydrants" },
             },
         }
         : CreateFeatureServerLayer();
 
     private static HonuaNativeMapLayer CreateFeatureServerLayer()
-        => new() { Id = "hydrants", Source = CreateFeatureServerSource(MapFeatureServer.LayerId) };
+        => new() { Id = "hydrants", Source = CreateFeatureServerSource(ServedLayerId) };
 
     private static SourceDescriptor CreateFeatureServerSource(int layerId) => new()
     {
         Id = "hydrants",
         Protocol = FeatureProtocolIds.GeoServicesFeatureService,
-        Locator = new SourceLocator { ServiceId = MapFeatureServer.ServiceId, LayerId = layerId },
+        Locator = new SourceLocator { ServiceId = "field", LayerId = layerId },
     };
+
+    private static async Task<FeatureScenarioServer> StartServerAsync(LayerScenario? scenario = null)
+    {
+        scenario ??= new LayerScenario();
+        var server = new FeatureScenarioServer
+        {
+            OnlyLayerId = ServedLayerId,
+            PageCap = scenario.PageCap,
+            AnswersOnlyIn = scenario.AnswersOnlyIn,
+            AlwaysLinksToNextPage = scenario.AlwaysLinksToNextPage,
+            RepeatsNextLink = scenario.RepeatsNextLink,
+            IgnoresOffset = scenario.IgnoresOffset,
+            ReplyToQuery = () => Task.FromResult(scenario.QueryStatus),
+        };
+        var positions = scenario.Positions ?? Enumerable.Range(1, scenario.FeatureCount).Select(PositionOf).ToArray();
+        for (var index = 0; index < positions.Count; index++)
+        {
+            server.Seed(index + 1, "hydrant", positions[index]);
+        }
+
+        await server.StartAsync();
+        return server;
+    }
+
+    /// <summary>Position of the feature with this number, which starts at one.</summary>
+    private static FeaturePosition PositionOf(int featureNumber)
+        => new(21.3 + (((featureNumber - 1) / 100) * 0.0001), -157.86 + (((featureNumber - 1) % 100) * 0.0001));
+
+    private sealed record LayerScenario
+    {
+        public int FeatureCount { get; init; } = 3;
+
+        public int PageCap { get; init; } = 1000;
+
+        public int QueryStatus { get; init; } = 200;
+
+        public int? AnswersOnlyIn { get; init; }
+
+        public bool AlwaysLinksToNextPage { get; init; }
+
+        public bool RepeatsNextLink { get; init; }
+
+        public bool IgnoresOffset { get; init; }
+
+        /// <summary>Positions of the features, when they are not near each other.</summary>
+        public IReadOnlyList<FeaturePosition>? Positions { get; init; }
+    }
 
     private sealed record DrawnFeature(string Id, double Longitude, double Latitude);
 
@@ -537,7 +584,7 @@ public sealed class MapLayerTests
         public HonuaMapController Controller => _handler.ActiveController!;
 
         public static ServiceProvider CreateServices(
-            MapFeatureServer server,
+            FeatureScenarioServer server,
             string transport,
             FakeRendererFactory rendererFactory,
             int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer,
@@ -545,7 +592,7 @@ public sealed class MapLayerTests
             => new ServiceCollection()
                 .AddHonuaMobileSdk(new HonuaMobileClientOptions
                 {
-                    BaseUri = server.BaseUri,
+                    BaseUri = server.RestUri,
                     GrpcEndpoint = server.GrpcUri,
                     PreferGrpcForFeatureQueries = transport == Grpc,
                     AllowInsecureTransportForDevelopment = true,
@@ -555,7 +602,7 @@ public sealed class MapLayerTests
                 .BuildServiceProvider();
 
         public static async Task<MapUnderTest> ShowAsync(
-            MapFeatureServer server,
+            FeatureScenarioServer server,
             string transport,
             int maxFeaturesPerLayer = HonuaNativeMapDisplayController.DefaultMaxFeaturesPerLayer,
             Func<CancellationToken, ValueTask<string?>>? accessTokenProvider = null)

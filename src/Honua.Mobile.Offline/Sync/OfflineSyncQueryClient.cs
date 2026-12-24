@@ -135,9 +135,10 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     }
 
     /// <summary>
-    /// Adds the features with the given IDs to <paramref name="pages"/>. A collection refuses the whole query when one ID
-    /// does not have the format of its IDs, such as the local ID of a feature that was added offline. No feature of the
-    /// collection has such an ID, so the others are asked for without it.
+    /// Adds the features with the given IDs to <paramref name="pages"/>. A refused query is asked again in halves, because
+    /// the server can allow fewer records at once. A collection also refuses the whole query when one ID does not have the
+    /// format of its IDs, such as the local ID of a feature that was added offline. No feature of the collection has such
+    /// an ID, so the others are asked for without it.
     /// </summary>
     private async Task FindFeaturesAsync(
         FeatureQueryRequest request, ArraySegment<string> ids, List<FeatureQueryResult> pages, CancellationToken ct)
@@ -151,7 +152,9 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
             }
         }
         catch (HonuaException ex) when (
-            ex.HttpStatus == (int)HttpStatusCode.BadRequest && !string.IsNullOrWhiteSpace(request.Source.CollectionId))
+            ids.Count > 1
+                ? ex.FailureKind == HonuaFailureKind.Validation || ex.HttpStatus == (int)HttpStatusCode.BadRequest
+                : ex.HttpStatus == (int)HttpStatusCode.BadRequest && !string.IsNullOrWhiteSpace(request.Source.CollectionId))
         {
             if (ids.Count > 1)
             {

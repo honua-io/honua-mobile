@@ -13,7 +13,7 @@ public sealed class HonuaSceneClientAdapterTests
     public async Task ListScenesAsync_ParsesSceneCatalogFixture()
     {
         Uri? uri = null;
-        var handler = new RecordingHandler((request, _) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             uri = request.RequestUri;
             return Task.FromResult(JsonResponse(ReadFixture("list-scenes.json")));
@@ -39,7 +39,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task GetSceneAsync_ParsesEndpointMetadata()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(ReadFixture("scene-metadata.json")));
         });
@@ -58,7 +58,7 @@ public sealed class HonuaSceneClientAdapterTests
     public async Task ResolveSceneAsync_ReturnsClientReadyUrls()
     {
         Uri? uri = null;
-        var handler = new RecordingHandler((request, _) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             uri = request.RequestUri;
             return Task.FromResult(JsonResponse(ReadFixture("resolve-scene.json")));
@@ -84,7 +84,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_ParsesSignedUrlAccessEnvelope()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(ReadFixture("resolve-access-scene.json")));
         });
@@ -121,7 +121,7 @@ public sealed class HonuaSceneClientAdapterTests
         bool supported,
         bool customHeadersAllowed)
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(AccessModeFixture(mode, customHeadersAllowed)));
         });
@@ -139,7 +139,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_EndpointTypeDoesNotOverrideInheritedAccess()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse("""
                 {
@@ -173,7 +173,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_EndpointAccessOverridesRootForNativeHeaders()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse("""
                 {
@@ -219,7 +219,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_ExpiredAccessEnvelope_ReportsExpiredAndRefreshDue()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse("""
                 {
@@ -248,7 +248,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_WithEndpointArrayOnly_PopulatesUrlsAndInheritedAuth()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(ReadFixture("resolve-array-only-scene.json")));
         });
@@ -271,7 +271,7 @@ public sealed class HonuaSceneClientAdapterTests
     {
         string? apiKey = null;
         string? authorization = null;
-        var handler = new RecordingHandler((request, _) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             if (request.Headers.TryGetValues("X-API-Key", out var values))
             {
@@ -299,7 +299,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task GetSceneAsync_NotFound_ThrowsApiException()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
             {
@@ -317,7 +317,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_Unauthorized_ThrowsApiException()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
             {
@@ -336,7 +336,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ResolveSceneAsync_MissingRequiredCapability_ThrowsApiException()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(ReadFixture("unsupported-scene.json")));
         });
@@ -355,7 +355,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task GetSceneAsync_MalformedResponse_ThrowsApiException()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse(ReadFixture("malformed-scene.json")));
         });
@@ -369,7 +369,7 @@ public sealed class HonuaSceneClientAdapterTests
     [Fact]
     public async Task ListScenesAsync_InvalidJson_ThrowsApiException()
     {
-        var handler = new RecordingHandler((_, _) =>
+        var handler = new StubHttpMessageHandler((_, _) =>
         {
             return Task.FromResult(JsonResponse("not-json"));
         });
@@ -384,7 +384,7 @@ public sealed class HonuaSceneClientAdapterTests
     public async Task SceneClient_SupportsCatalogResolutionAndProtectedAssetSessionsWithMobileAuth()
     {
         var seenAuthHeaders = new List<string?>();
-        var controlHandler = new RecordingHandler((request, _) =>
+        var controlHandler = new StubHttpMessageHandler((request, _) =>
         {
             seenAuthHeaders.Add(request.Headers.Authorization?.ToString());
             var path = request.RequestUri!.AbsolutePath;
@@ -454,7 +454,7 @@ public sealed class HonuaSceneClientAdapterTests
         });
 
         string? capturedAssetToken = null;
-        var assetHandler = new RecordingHandler((request, _) =>
+        var assetHandler = new StubHttpMessageHandler((request, _) =>
         {
             if (request.Headers.TryGetValues("X-Honua-Token", out var values))
             {
@@ -525,17 +525,4 @@ public sealed class HonuaSceneClientAdapterTests
 
     private static string ReadFixture(string name)
         => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Scenes", name));
-
-    private sealed class RecordingHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
-
-        public RecordingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
-        {
-            _responder = responder;
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => _responder(request, cancellationToken);
-    }
 }

@@ -22,7 +22,7 @@ public sealed partial class GuideDocsAccuracyTests
         get
         {
             var data = new TheoryData<string>();
-            var root = FindRepositoryRoot();
+            var root = RepositoryRoot.Path;
             var pages = Directory.EnumerateFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories)
                 .Where(path => !Path.GetRelativePath(root, path).StartsWith(Path.Combine("docs", "spikes"), StringComparison.Ordinal))
                 .Append(Path.Combine(root, "README.md"))
@@ -37,7 +37,7 @@ public sealed partial class GuideDocsAccuracyTests
     }
 
     private static string ReadPage(string page)
-        => File.ReadAllText(Path.Combine(FindRepositoryRoot(), page));
+        => File.ReadAllText(Path.Combine(RepositoryRoot.Path, page));
 
     [Theory]
     [MemberData(nameof(Guides))]
@@ -165,30 +165,16 @@ public sealed partial class GuideDocsAccuracyTests
         => name is MobileSyncTelemetry.ActivitySourceName or MobileSyncTelemetry.MeterName;
 
     private static bool IsInRepository(string name)
-        => new[] { ".", "src", "tests", "apps", "tools" }.Any(directory => Path.Exists(Path.Combine(FindRepositoryRoot(), directory, name)));
+        => new[] { ".", "src", "tests", "apps", "tools" }.Any(directory => Path.Exists(Path.Combine(RepositoryRoot.Path, directory, name)));
 
     private static HashSet<string> ReadBuildProperties()
     {
-        var root = FindRepositoryRoot();
+        var root = RepositoryRoot.Path;
         return new[] { "*.props", "*.csproj" }
             .SelectMany(pattern => new[] { root, Path.Combine(root, "build"), Path.Combine(root, "apps", "Honua.Mobile.App") }
                 .SelectMany(directory => Directory.EnumerateFiles(directory, pattern)))
             .SelectMany(file => Names(BuildProperty(), File.ReadAllText(file)))
             .ToHashSet(StringComparer.Ordinal);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                Directory.Exists(Path.Combine(directory.FullName, "docs", "guides")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 
     private static IEnumerable<string> Names(Regex pattern, string code)

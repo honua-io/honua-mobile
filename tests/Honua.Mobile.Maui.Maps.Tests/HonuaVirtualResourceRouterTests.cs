@@ -1307,17 +1307,6 @@ public sealed class HonuaVirtualResourceRouterTests : IDisposable
         public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default) => _inner.GetFeaturesAsync(layerKey, ct);
     }
 
-    private sealed class StubHttpMessageHandler : HttpMessageHandler
-    {
-        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
-
-        public StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
-            => _handler = handler;
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => _handler(request, cancellationToken);
-    }
-
     private sealed class FakeSceneAssetProxy : IHonuaSceneAssetProxy
     {
         private readonly Func<string, HttpMethod, string?, string?, Task<HttpResponseMessage>> _handler;

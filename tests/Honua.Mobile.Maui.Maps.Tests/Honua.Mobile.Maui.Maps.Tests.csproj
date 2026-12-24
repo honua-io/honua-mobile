@@ -18,11 +18,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="Honua.Mobile.TestSupport" />
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Honua.Mobile.Maui.Maps\Honua.Mobile.Maui.Maps.csproj" />
+    <ProjectReference Include="..\Honua.Mobile.TestSupport\Honua.Mobile.TestSupport.csproj" />
   </ItemGroup>
 
 </Project>

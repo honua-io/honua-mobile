@@ -45,25 +45,17 @@ public sealed partial class HonuaMobileClient
     {
         await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
 
-        // 204 No Content (and other success-without-body responses) carry no JSON
-        // payload — surface them as an empty object so callers can pattern-match
-        // on JsonValueKind.Object without parsing failures.
-        if (response.StatusCode == HttpStatusCode.NoContent
-            || response.Content.Headers.ContentLength == 0)
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var body = new MemoryStream();
+        await stream.CopyToAsync(body, ct).ConfigureAwait(false);
+        if (body.Length == 0)
         {
+            // Callers can read a success without a body, such as 204 No Content, as an object without members.
             return JsonDocument.Parse("{}");
         }
 
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        try
-        {
-            return await JsonDocument.ParseAsync(stream, default, ct).ConfigureAwait(false);
-        }
-        catch (JsonException ex) when (ex is { LineNumber: 0, BytePositionInLine: 0 })
-        {
-            // Some servers omit Content-Length on an empty payload.
-            return JsonDocument.Parse("{}");
-        }
+        body.Position = 0;
+        return JsonDocument.Parse(body);
     }
 
     internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)

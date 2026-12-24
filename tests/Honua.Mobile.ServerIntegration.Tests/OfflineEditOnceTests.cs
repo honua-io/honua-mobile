@@ -15,7 +15,7 @@ public sealed class OfflineEditOnceTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task LostResponse_DoesNotDuplicate(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
@@ -47,7 +47,7 @@ public sealed class OfflineEditOnceTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task EveryQueuedEdit_CarriesItsOwnKey(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         server.Seed(8, "old");
@@ -71,7 +71,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcAdd_TriedWithoutAConnection_IsSentLater()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await device.QueueAddAsync("add", "added");
         for (var cycle = 0; cycle < 3; cycle++)
@@ -92,16 +92,16 @@ public sealed class OfflineEditOnceTests
     [InlineData(429)]
     public async Task OgcAdd_WhileTheServerIsUnavailable_IsSentLater(int queryStatus)
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = _ => EditReply.Unavailable,
-            ReplyToOgcQuery = () => Task.FromResult(queryStatus),
+            ReplyToQuery = () => Task.FromResult(queryStatus),
         };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
         await device.RunScheduledCycleAsync(CycleInterval);
-        server.ReplyToOgcQuery = () => Task.FromResult(200);
+        server.ReplyToQuery = () => Task.FromResult(200);
         server.ReplyTo = _ => EditReply.Accept;
 
         var result = await device.SyncAsync();
@@ -113,19 +113,19 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcAdd_WhenTheSessionEndsBeforeItIsSent_IsSentAfterTheNextSignIn()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         var session = new SessionTokenProvider();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc, tokenProvider: session);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
-        server.ReplyToOgcQuery = () =>
+        server.ReplyToQuery = () =>
         {
             session.HasEnded = true;
             return Task.FromResult(200);
         };
         await device.RunScheduledCycleAsync(CycleInterval);
         Assert.Empty(server.ReceivedWrites);
-        server.ReplyToOgcQuery = () => Task.FromResult(200);
+        server.ReplyToQuery = () => Task.FromResult(200);
         session.HasEnded = false;
 
         var result = await device.SyncAsync();
@@ -137,7 +137,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcAdd_SentByTheEngineAlone_IsSentOnce()
     {
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.Note == "lost" ? EditReply.ServerError : EditReply.Accept,
         };
@@ -162,11 +162,11 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcAdd_WhileAnotherPackageIsUploaded_IsSent()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
-        server.ReplyToOgcQuery = async () =>
+        server.ReplyToQuery = async () =>
         {
             await device.Journal.GetPendingAsync("other-package", 10);
             return 200;
@@ -183,7 +183,7 @@ public sealed class OfflineEditOnceTests
     [InlineData(EditReply.Forbidden)]
     public async Task OgcAdd_ThatTheServerRefused_CanBeSentAgain(object reply)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => (EditReply)reply };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => (EditReply)reply };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
@@ -205,7 +205,7 @@ public sealed class OfflineEditOnceTests
     [InlineData(EditReply.Unavailable)]
     public async Task OgcAdd_WithAnAnswerThatDoesNotSayIfItWasSaved_IsNotRepeated(object reply)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => (EditReply)reply };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => (EditReply)reply };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
@@ -221,7 +221,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcAdd_WithALostAnswer_IsSentAgainOnlyWhenTheUserAsks()
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropConnection };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.DropConnection };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");
@@ -241,7 +241,7 @@ public sealed class OfflineEditOnceTests
     [InlineData(false)]
     public async Task OgcDelete_WithALostAnswer_EndsAsApplied(bool isNamedByObjectId)
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         server.Seed(1, "first");
         await server.StartAsync();
@@ -263,7 +263,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcDelete_WithALostAnswer_EndsAsAppliedAfterAManualRetry()
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.DropReplyAfterSave };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         server.Seed(1, "first");
         await server.StartAsync();
@@ -281,7 +281,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task OgcDelete_OfAFeatureThatSomeoneElseDeleted_IsReported()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         await server.StartAsync();
         await device.QueueAsync(device.CreateEntry("theirs", OfflineEditOperationKind.Delete) with { DeleteObjectIds = [1] });
@@ -296,7 +296,7 @@ public sealed class OfflineEditOnceTests
     [Fact]
     public async Task RepeatBeforeTheFirstAttemptEnds_WaitsForItsAnswer()
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.FirstAttemptStillRunning };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.FirstAttemptStillRunning };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         await device.QueueAddAsync("add", "added");

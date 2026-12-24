@@ -88,7 +88,7 @@ public sealed class OfflineEditReviewTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task ListingEdits_DoesNotDelayTheNextSync(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         await device.QueueUpdateAsync("first", 1, "one");
@@ -135,7 +135,7 @@ public sealed class OfflineEditReviewTests
     [Fact]
     public async Task RetryAndDiscard_EachChangeOneEdit()
     {
-        await using var server = new EditScenarioServer { ReplyTo = _ => EditReply.BadRequest };
+        await using var server = new FeatureScenarioServer { ReplyTo = _ => EditReply.BadRequest };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         for (var objectId = 1; objectId <= 3; objectId++)
@@ -161,7 +161,7 @@ public sealed class OfflineEditReviewTests
     [InlineData(OfflineSetup.NativeReplica)]
     public async Task DiscardedAdd_LeavesTheMap_AfterItsLaterEdits(OfflineSetup setup)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await device.Store.InitializeAsync();
         await device.AddAsync("add", -1, "added");
@@ -231,7 +231,7 @@ public sealed class OfflineEditReviewTests
     [InlineData("9000", OfflineEditOperationKind.Delete)]
     public async Task RefusedEdit_ThatNamesItsFeatureByTheItemId_KeepsTheLocalVersion(string itemIdPrefix, OfflineEditOperationKind kind)
     {
-        await using var server = new EditScenarioServer { ItemIdPrefix = itemIdPrefix, ReplyTo = _ => EditReply.Conflict };
+        await using var server = new FeatureScenarioServer { ItemIdPrefix = itemIdPrefix, ReplyTo = _ => EditReply.Conflict };
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverOgc);
         server.Seed(1, "first");
         server.Seed(2, "first");
@@ -281,7 +281,7 @@ public sealed class OfflineEditReviewTests
     [InlineData(OfflineSetup.SdkOverRest, "created_at_utc", "yesterday")]
     public async Task CorruptQueueRow_IsIsolated(OfflineSetup setup, string column, string value)
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, setup);
         await server.StartAsync();
         for (var objectId = 1; objectId <= 5; objectId++)
@@ -306,7 +306,7 @@ public sealed class OfflineEditReviewTests
     [Fact]
     public async Task DamagedFeatureKeys_DoNotStopTheQueue()
     {
-        await using var server = new EditScenarioServer();
+        await using var server = new FeatureScenarioServer();
         await using var device = new OfflineEditDevice(server, OfflineSetup.SdkOverRest);
         await server.StartAsync();
         await device.QueueAddAsync("first", "one");
@@ -328,7 +328,7 @@ public sealed class OfflineEditReviewTests
             {"objectIdField":"objectid","addResults":[],"updateResults":[{"objectId":1,"success":false,
             "error":{"code":400,"description":"The note is in conflict with the naming rule."}}],"deleteResults":[]}
             """;
-        await using var server = new EditScenarioServer
+        await using var server = new FeatureScenarioServer
         {
             AnswerInstead = context =>
             {
@@ -347,9 +347,9 @@ public sealed class OfflineEditReviewTests
         Assert.DoesNotContain("naming rule", edit.Reason);
     }
 
-    private static EditScenarioServer CreateServerThatRefuses(long objectId, EditReply reply)
+    private static FeatureScenarioServer CreateServerThatRefuses(long objectId, EditReply reply)
     {
-        var server = new EditScenarioServer
+        var server = new FeatureScenarioServer
         {
             ReplyTo = edit => edit.ObjectId == objectId ? reply : EditReply.Accept,
         };
