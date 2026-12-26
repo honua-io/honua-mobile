@@ -351,6 +351,96 @@ public sealed class BackgroundSyncOrchestratorTests
         return new SdkOfflineSyncRunner(engine, manifest, adapter, options);
     }
 
+    [Fact]
+    public async Task StartAsync_WhenPausedForAuthentication_StopsScheduledAndConnectivityRetriesUntilManualRunSucceeds()
+    {
+        var runner = new AuthPauseSyncRunner();
+        var connectivity = new ToggleConnectivityProvider { IsOnline = true };
+        var completed = new List<SyncRunResult?>();
+        await using var orchestrator = new BackgroundSyncOrchestrator(
+            runner,
+            connectivity,
+            new BackgroundSyncOrchestratorOptions
+            {
+                SyncInterval = TimeSpan.FromMilliseconds(20),
+                RunImmediately = true,
+            });
+        orchestrator.SyncCompleted += (_, args) =>
+        {
+            lock (completed)
+            {
+                completed.Add(args.Result);
+            }
+        };
+
+        await orchestrator.StartAsync();
+        await runner.FirstRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(120);
+        connectivity.IsOnline = false;
+        connectivity.IsOnline = true;
+        await Task.Delay(120);
+
+        Assert.Equal(1, runner.CallCount);
+        lock (completed)
+        {
+            var first = Assert.Single(completed);
+            Assert.Equal(MobileSyncProblemCategory.Authentication, first?.PausedBy?.Category);
+            Assert.Contains("Sign-in", first?.PausedBy?.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        runner.SignedIn = true;
+        var manual = await orchestrator.RunOnceIfOnlineAsync();
+        Assert.Null(manual?.PausedBy);
+        await runner.ThirdRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await orchestrator.StopAsync();
+
+        Assert.True(runner.CallCount >= 3);
+    }
+
+    private sealed class AuthPauseSyncRunner : MobileOfflineSyncRunner
+    {
+        private int _callCount;
+        private readonly TaskCompletionSource _firstRun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _thirdRun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool SignedIn { get; set; }
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public Task FirstRun => _firstRun.Task;
+
+        public Task ThirdRun => _thirdRun.Task;
+
+        public Task<SyncRunResult> SyncAsync(CancellationToken ct = default)
+        {
+            var count = Interlocked.Increment(ref _callCount);
+            if (count == 1)
+            {
+                _firstRun.TrySetResult();
+            }
+            else if (count >= 3)
+            {
+                _thirdRun.TrySetResult();
+            }
+
+            if (!SignedIn)
+            {
+                return Task.FromResult(new SyncRunResult
+                {
+                    Loaded = 1,
+                    Failed = 1,
+                    Failures = [new SyncFailure("op-1", "Sign-in is required; queued edits are kept and sync resumes after sign-in.", Retryable: true)],
+                    PausedBy = new MobileSyncProblem(
+                        MobileSyncProblemCategory.Authentication,
+                        "Sign-in is required; queued edits are kept and sync resumes after sign-in.",
+                        Retryable: true),
+                });
+            }
+
+            return Task.FromResult(new SyncRunResult { Loaded = 0, Succeeded = 0, Failed = 0 });
+        }
+    }
+
     private sealed class FakeSyncRunner : MobileOfflineSyncRunner
     {
         private int _callCount;

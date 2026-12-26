@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
@@ -91,6 +92,11 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 
         if (lastPage is null or { HasMoreResults: true } || receivedCount < matchedCount)
         {
+            if (lastPage is not null)
+            {
+                yield return (lastPage, IsLast: false);
+            }
+
             throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
         }
 
@@ -105,15 +111,38 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
         FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken ct)
     {
         var offset = request.Offset ?? 0;
+        IReadOnlyList<FeatureRecord> previousFeatures = [];
         FeatureQueryResult page;
         do
         {
             page = await _inner.QueryAsync(request with { Offset = offset }, ct).ConfigureAwait(false);
+            if (IsRepeatedPage(previousFeatures, page.Features))
+            {
+                yield break;
+            }
+
+            previousFeatures = page.Features;
             offset += page.Features.Count;
             yield return page;
         }
         while (page is { HasMoreResults: true, Features.Count: > 0 });
     }
+
+    private static bool IsRepeatedPage(IReadOnlyList<FeatureRecord> previous, IReadOnlyList<FeatureRecord> current)
+        => current.Count > 0 && current.Count == previous.Count &&
+           current.Zip(previous).All(pair => IsSameFeature(pair.First, pair.Second));
+
+    private static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
+        => first.Id == second.Id &&
+           first.Attributes.Count == second.Attributes.Count &&
+           first.Attributes.All(attribute =>
+               second.Attributes.TryGetValue(attribute.Key, out var value) && JsonElement.DeepEquals(attribute.Value, value)) &&
+           (first.Geometry, second.Geometry) switch
+           {
+               ({ } firstGeometry, { } secondGeometry) => JsonElement.DeepEquals(firstGeometry, secondGeometry),
+               (null, null) => true,
+               _ => false,
+           };
 
     /// <summary>
     /// Asks for some features of a download again. A feature that left the area or the filter of the download does not

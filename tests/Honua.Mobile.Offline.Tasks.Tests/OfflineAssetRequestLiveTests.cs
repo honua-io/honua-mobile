@@ -45,7 +45,8 @@ public sealed class OfflineAssetRequestLiveTests
         {
             var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
             {
-                DatabasePath = path, EncryptionKey = encryptionKey
+                DatabasePath = path,
+                EncryptionKey = encryptionKey
             });
             await store.InitializeAsync();
             return new OfflineAssignedWork(store, new WorkTaskClient(http), owner);

@@ -45,17 +45,19 @@ public sealed partial class HonuaMobileClient
     {
         await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
 
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var body = new MemoryStream();
-        await stream.CopyToAsync(body, ct).ConfigureAwait(false);
-        if (body.Length == 0)
+        if (response.StatusCode == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0)
         {
             // Callers can read a success without a body, such as 204 No Content, as an object without members.
             return JsonDocument.Parse("{}");
         }
 
-        body.Position = 0;
-        return JsonDocument.Parse(body);
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        if (stream.CanSeek && stream.Length == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+
+        return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
     }
 
     internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)

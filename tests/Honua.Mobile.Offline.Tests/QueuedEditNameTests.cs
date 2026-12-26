@@ -91,6 +91,47 @@ public sealed class QueuedEditNameTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task RowFromAnEarlierVersionOfTheApp_IsBackfilledOnInitialize()
+    {
+        await _store.InitializeAsync();
+        await _store.UpsertFeatureAsync(LayerKey, CreateFeature(1, "site-1"));
+        await _store.DisposeAsync();
+        await using (var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DROP TRIGGER honua_features_forget_names;
+                DROP TABLE honua_feature_names;
+                DROP INDEX idx_honua_features_unread_names;
+                ALTER TABLE honua_features DROP COLUMN has_read_names;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        _store = OpenStore();
+        await _store.InitializeAsync();
+
+        await using var check = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        await check.OpenAsync();
+        await using var unreadCmd = check.CreateCommand();
+        unreadCmd.CommandText = "SELECT COUNT(*) FROM honua_features WHERE has_read_names IS NULL;";
+        Assert.Equal(0L, (long)(await unreadCmd.ExecuteScalarAsync() ?? -1L));
+
+        await using var namesCmd = check.CreateCommand();
+        namesCmd.CommandText = "SELECT name FROM honua_feature_names WHERE layer_key = $layer_key AND object_id = 1;";
+        namesCmd.Parameters.AddWithValue("$layer_key", LayerKey);
+        var names = new List<string>();
+        await using var reader = await namesCmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        Assert.Contains("SITE-1", names);
+    }
+
+    [Fact]
     public async Task ReadingOnePage_DoesNotReadTheWholeLayer()
     {
         const int layerSize = 5_000;

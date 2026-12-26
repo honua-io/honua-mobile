@@ -36,6 +36,19 @@ internal sealed class OfflineEditFeatureKeys
             .Select(id => id.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Reads the feature identifiers from an already-parsed payload or feature element.</summary>
+    public static IReadOnlyCollection<string> Read(JsonElement payload)
+    {
+        var ids = new List<(string Id, IdKind Kind)>();
+        var reader = new OfflineEditFeatureKeys((id, kind) =>
+        {
+            ids.Add((id, kind));
+            return null;
+        });
+        reader.CollectPayload(payload);
+        return ids.Select(id => id.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Reads the object identifier of the first feature in a queued payload, or else its first numeric identifier.</summary>
     public static long? ReadObjectId(string payloadJson)
         => ReadIds(payloadJson)
@@ -61,13 +74,154 @@ internal sealed class OfflineEditFeatureKeys
     private static List<(string Id, IdKind Kind)> ReadIds(string payloadJson)
     {
         var ids = new List<(string Id, IdKind Kind)>();
-        var reader = new OfflineEditFeatureKeys((id, kind) =>
+        try
         {
-            ids.Add((id, kind));
-            return null;
-        });
-        Rewrite(payloadJson, reader.WritePayload);
+            using var document = JsonDocument.Parse(payloadJson);
+            var reader = new OfflineEditFeatureKeys((id, kind) =>
+            {
+                ids.Add((id, kind));
+                return null;
+            });
+            reader.CollectPayload(document.RootElement);
+        }
+        catch (JsonException)
+        {
+            // A text that is not JSON names no feature; the sync engine reports it when sent.
+        }
+
         return ids;
+    }
+
+    private void CollectPayload(JsonElement payload)
+        => VisitObject(payload, (name, value) =>
+        {
+            switch (name)
+            {
+                case "featureid" or "patchobjectid":
+                    CollectId(value);
+                    break;
+                case "deleteobjectids":
+                    CollectIds(value);
+                    break;
+                case "deletescsv" when value.ValueKind == JsonValueKind.String:
+                    foreach (var part in value.GetString()!.Split(',', StringSplitOptions.TrimEntries))
+                    {
+                        GetReplacement(part);
+                    }
+
+                    break;
+                case "edit":
+                    VisitObject(value, (editName, editValue) =>
+                    {
+                        switch (editName)
+                        {
+                            case "feature" or "patch":
+                                CollectFeatures(editValue);
+                                break;
+                            case "deleteids" or "deleteobjectids":
+                                CollectIds(editValue);
+                                break;
+                        }
+                    });
+                    break;
+                case "feature":
+                    CollectFeatures(value);
+                    break;
+                case "addsjson" or "updatesjson" when value.ValueKind == JsonValueKind.String:
+                    try
+                    {
+                        using var nested = JsonDocument.Parse(value.GetString()!);
+                        CollectFeatures(nested.RootElement);
+                    }
+                    catch (JsonException)
+                    {
+                    }
+
+                    break;
+                default:
+                    CollectFeatureMember(payload, name, value);
+                    break;
+            }
+        });
+
+    private void CollectFeatures(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            VisitObject(element, (name, value) => CollectFeatureMember(element, name, value));
+            return;
+        }
+
+        foreach (var feature in element.EnumerateArray())
+        {
+            CollectFeatures(feature);
+        }
+    }
+
+    private void CollectFeatureMember(JsonElement feature, string name, JsonElement value)
+    {
+        if (name is "attributes" or "properties")
+        {
+            VisitObject(value, (attributeName, attribute) => CollectAttribute(value, attributeName, attribute));
+        }
+        else if (name == "id")
+        {
+            CollectId(value);
+        }
+        else
+        {
+            CollectAttribute(feature, name, value);
+        }
+    }
+
+    private void CollectAttribute(JsonElement attributes, string name, JsonElement value)
+    {
+        if (name == "objectid")
+        {
+            CollectId(value, IdKind.ObjectId);
+        }
+        else if (name == "fid" && !HasObjectId(attributes))
+        {
+            CollectId(value, IdKind.Fid);
+        }
+        else if (name == "globalid")
+        {
+            CollectId(value, IdKind.GlobalId);
+        }
+    }
+
+    private void CollectIds(JsonElement ids)
+    {
+        if (ids.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var id in ids.EnumerateArray())
+        {
+            CollectId(id);
+        }
+    }
+
+    private void CollectId(JsonElement id, IdKind kind = IdKind.FeatureId)
+    {
+        if (id.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+        {
+            GetReplacement(id.ToString(), kind);
+        }
+    }
+
+    private static void VisitObject(JsonElement element, Action<string, JsonElement> visitMember)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            visitMember(property.Name.ToLowerInvariant(), property.Value);
+        }
     }
 
     private static GetReplacementId CreateReplacement(long objectId, long replacement)

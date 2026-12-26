@@ -91,11 +91,12 @@ public sealed class OfflineRegistrationContractTests
             await RunNextCycleAsync(app);
         }
 
-        Assert.NotEmpty(server.ReceivedEdits);
+        Assert.Single(server.ReceivedEdits);
         Assert.Equal(2, await app.Store.CountPendingAsync());
         Assert.Empty(server.Notes);
 
         server.ReplyTo = _ => EditReply.Accept;
+        await app.BackgroundSync.RunOnceIfOnlineAsync();
         await RunCyclesUntilAsync(app, IsQueueEmptyAsync);
 
         Assert.Equal("first", server.Notes[1]);
