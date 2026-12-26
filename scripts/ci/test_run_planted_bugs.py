@@ -34,9 +34,59 @@ class PlantedBugTests(unittest.TestCase):
 
     def test_changed_source_or_test_selects_its_bugs(self) -> None:
         bug = make_bug()
-        for path in ("src/Queue.cs", "tests/Honua.Mobile.Offline.Tests/QueueTests.cs", "scripts/run-planted-bugs.py"):
+        for path in ("src/Queue.cs", "tests/Honua.Mobile.Offline.Tests/QueueTests.cs",
+                     "scripts/run-planted-bugs.py", "scripts/ci/changed_scopes.py"):
             self.assertEqual([bug], runner.select([bug], {path}, [bug]), path)
         self.assertEqual([], runner.select([bug], {"src/Other.cs"}, [bug]))
+
+    def test_changed_shared_test_helper_selects_bugs_in_affected_projects(self) -> None:
+        offline_bug = make_bug()
+        sdk_bug = make_bug(id="sdk-bug", file="src/Client.cs",
+                           tests=["Honua.Mobile.Sdk.Tests.ClientTests.Reads"])
+        both = [offline_bug, sdk_bug]
+        # A helper file in TestSupport (referenced by both projects) selects both bugs.
+        self.assertEqual(both, runner.select(both, {"tests/Honua.Mobile.TestSupport/FeatureScenarioServer.cs"}, both))
+        # A project-local helper file selects only bugs with tests in that project.
+        self.assertEqual([offline_bug], runner.select(both, {"tests/Honua.Mobile.Offline.Tests/TestCulture.cs"}, both))
+        # An unrelated helper in another project (not referenced by these) selects nothing.
+        self.assertEqual([], runner.select(both, {"tests/Honua.Mobile.Maui.Maps.Tests/FakeHonuaMapRenderer.cs"}, both))
+        # An unrelated *Tests.cs file in the same project does not select unrelated bugs.
+        self.assertEqual([], runner.select(both, {"tests/Honua.Mobile.Offline.Tests/OtherTests.cs"}, both))
+
+    def test_changed_referenced_helper_project_follows_csproj_references(self) -> None:
+        bug = make_bug()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            test_proj = root / "tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj"
+            helper_proj = root / "tests/Honua.Mobile.SharedHelpers/Honua.Mobile.SharedHelpers.csproj"
+            test_proj.parent.mkdir(parents=True)
+            helper_proj.parent.mkdir(parents=True)
+            test_proj.write_text(
+                '<Project><ItemGroup>'
+                '<ProjectReference Include="..\\Honua.Mobile.SharedHelpers\\Honua.Mobile.SharedHelpers.csproj" />'
+                '</ItemGroup></Project>',
+                encoding="utf-8")
+            helper_proj.write_text("<Project />", encoding="utf-8")
+            self.assertEqual(
+                [bug],
+                runner.select([bug], {"tests/Honua.Mobile.SharedHelpers/FakeClock.cs"}, [bug], root=root))
+            self.assertEqual(
+                [],
+                runner.select([bug], {"tests/Honua.Mobile.Unrelated/FakeClock.cs"}, [bug], root=root))
+
+    def test_changed_nested_helper_in_test_project_selects_project_bugs(self) -> None:
+        bug = make_bug()
+        self.assertEqual(
+            [bug],
+            runner.select([bug], {"tests/Honua.Mobile.Offline.Tests/Fixtures/SeedHelper.cs"}, [bug]))
+
+    def test_changed_shared_helper_selects_live_bugs_and_sets_needs_server(self) -> None:
+        live_bug = make_bug(id="live", file="src/Sync.cs",
+                            tests=["Honua.Mobile.ServerIntegration.Tests.LiveOfflineSyncTests.Syncs"])
+        self.assertEqual(
+            [live_bug],
+            runner.select([live_bug], {"tests/Honua.Mobile.ServerIntegration.Tests/LiveConformanceServer.cs"}, [live_bug]))
+        self.assertTrue(live_bug.tests[0].is_live)
 
     def test_new_or_changed_entry_selects_only_itself(self) -> None:
         kept, changed = make_bug(), make_bug(id="changed")
