@@ -23,6 +23,9 @@ public sealed class ScenePackageDownloadRequest
 
     /// <summary>
     /// Directory where the ready package directory and staging directory are created.
+    /// Package files (assets, <c>manifest.json</c>, and temporary <c>.partial</c> staging files) are stored
+    /// unencrypted in this directory; SQLCipher encryption covers only catalog metadata in
+    /// <see cref="IGeoPackageSyncStore"/>.
     /// </summary>
     public required string OutputDirectory { get; init; }
 
@@ -108,6 +111,10 @@ public sealed class ScenePackageDownloadResult
 /// <summary>
 /// Downloads immutable offline 3D scene package assets and registers the local package catalog entry.
 /// </summary>
+/// <remarks>
+/// Package files are written unencrypted to <see cref="ScenePackageDownloadRequest.OutputDirectory"/>.
+/// SQLCipher store encryption covers only the catalog metadata recorded in <see cref="IGeoPackageSyncStore"/>.
+/// </remarks>
 public interface IHonuaScenePackageDownloader
 {
     /// <summary>
