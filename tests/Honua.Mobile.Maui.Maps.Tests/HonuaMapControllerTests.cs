@@ -465,18 +465,18 @@ public sealed class HonuaMapControllerTests
         string id,
         int zIndex,
         IReadOnlyDictionary<string, object?>? hints = null) => new()
-    {
-        Id = id,
-        Kind = HonuaNativeMapLayerKind.Feature,
-        Source = new SourceDescriptor
         {
             Id = id,
-            Protocol = "ogc-features",
-            Locator = new SourceLocator { CollectionId = id },
-        },
-        ZIndex = zIndex,
-        RendererHints = hints ?? new Dictionary<string, object?>(),
-    };
+            Kind = HonuaNativeMapLayerKind.Feature,
+            Source = new SourceDescriptor
+            {
+                Id = id,
+                Protocol = "ogc-features",
+                Locator = new SourceLocator { CollectionId = id },
+            },
+            ZIndex = zIndex,
+            RendererHints = hints ?? new Dictionary<string, object?>(),
+        };
 
     private static void UpdateMax(ref int target, int candidate)
     {

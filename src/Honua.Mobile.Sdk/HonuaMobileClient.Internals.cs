@@ -45,17 +45,82 @@ public sealed partial class HonuaMobileClient
     {
         await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
 
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var body = new MemoryStream();
-        await stream.CopyToAsync(body, ct).ConfigureAwait(false);
-        if (body.Length == 0)
+        if (response.StatusCode == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0)
         {
             // Callers can read a success without a body, such as 204 No Content, as an object without members.
             return JsonDocument.Parse("{}");
         }
 
-        body.Position = 0;
-        return JsonDocument.Parse(body);
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        if (stream.CanSeek && stream.Length == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+
+        var first = new byte[1];
+        if (await stream.ReadAsync(first, ct).ConfigureAwait(false) == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+
+        await using var combined = new PrefixedReadStream(first[0], stream);
+        return await JsonDocument.ParseAsync(combined, cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    private sealed class PrefixedReadStream(byte firstByte, Stream inner) : Stream
+    {
+        private bool _hasFirstByte = true;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (!_hasFirstByte || buffer.IsEmpty)
+            {
+                return inner.Read(buffer);
+            }
+
+            _hasFirstByte = false;
+            buffer[0] = firstByte;
+            return 1 + (buffer.Length > 1 ? inner.Read(buffer[1..]) : 0);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_hasFirstByte || buffer.IsEmpty)
+            {
+                return inner.ReadAsync(buffer, cancellationToken);
+            }
+
+            _hasFirstByte = false;
+            buffer.Span[0] = firstByte;
+            return ValueTask.FromResult(1);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     internal readonly record struct ResolvedMobileCredential(HonuaAuthScheme? Scheme, string? Value)

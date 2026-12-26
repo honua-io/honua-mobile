@@ -198,6 +198,20 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
         await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
     }
 
+    private static readonly (string Table, string Column, string Type)[] MigrationColumns =
+    [
+        ("honua_feature_layers", "feature_table_name", "TEXT"),
+        ("honua_features", "geom", "BLOB"),
+        ("honua_features", "expires_at_utc", "TEXT"),
+        ("honua_features", "download_id", "TEXT"),
+        ("honua_features", "server_id", "TEXT"),
+        ("honua_features", "has_read_names", "INTEGER"),
+        ("honua_features", "min_x", "DOUBLE"),
+        ("honua_features", "min_y", "DOUBLE"),
+        ("honua_features", "max_x", "DOUBLE"),
+        ("honua_features", "max_y", "DOUBLE"),
+    ];
+
     internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
     {
         await using (var pragmaCmd = connection.CreateCommand())
@@ -220,24 +234,19 @@ CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
             await createAttrMapCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_feature_layers", "feature_table_name", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "download_id", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "server_id", "TEXT", ct).ConfigureAwait(false);
+        foreach (var (table, column, type) in MigrationColumns)
+        {
+            await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, table, column, type, ct).ConfigureAwait(false);
+        }
+
         await ExecuteReplicaCommandAsync(
             connection,
-            "CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;",
+            """
+            CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_honua_features_unread_names ON honua_features(layer_key) WHERE has_read_names IS NULL;
+            """,
             ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "has_read_names", "INTEGER", ct).ConfigureAwait(false);
-        await ExecuteReplicaCommandAsync(
-            connection,
-            "CREATE INDEX IF NOT EXISTS idx_honua_features_unread_names ON honua_features(layer_key) WHERE has_read_names IS NULL;",
-            ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_y", "DOUBLE", ct).ConfigureAwait(false);
+        await BackfillMissingFeatureNamesAsync(connection, ct).ConfigureAwait(false);
         await BackfillMissingOgcFeatureTablesAsync(connection, ct).ConfigureAwait(false);
     }
 
@@ -413,45 +422,10 @@ LIMIT 1;
     }
 
     /// <summary>Returns all non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID.</summary>
-    public async Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default)
+    public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
-
-        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.query", ActivityKind.Internal);
-        activity?.SetTag("layer_key", layerKey);
-
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT feature_json
-FROM honua_features
-WHERE layer_key = $layer_key
-  AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
-ORDER BY object_id ASC;
-";
-        command.Parameters.AddWithValue("$layer_key", layerKey);
-        await AddExpiryParametersAsync(connection, command, layerKey, ct).ConfigureAwait(false);
-
-        var items = new List<string>();
-        try
-        {
-            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                items.Add(reader.GetString(0));
-            }
-
-            MobileStorageTelemetry.RecordQuery("success");
-            return items;
-        }
-        catch (SqliteException ex)
-        {
-            MobileStorageTelemetry.RecordQuery("failure");
-            activity?.SetStatus(ActivityStatusCode.Error);
-            throw GeoPackageStorageProblems.QueryFailed(ex);
-        }
+        return ReadFeaturesAsync(layerKey, limit: null, offset: 0, "honua.mobile.storage.feature.query", ct);
     }
 
     /// <summary>Streams non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID without materializing the full layer in memory.</summary>
@@ -519,7 +493,7 @@ ORDER BY object_id ASC;
     }
 
     /// <summary>Returns a bounded page of non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID.</summary>
-    public async Task<IReadOnlyList<string>> GetFeaturesPageAsync(
+    public Task<IReadOnlyList<string>> GetFeaturesPageAsync(
         string layerKey,
         int limit,
         int offset = 0,
@@ -528,30 +502,46 @@ ORDER BY object_id ASC;
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        return ReadFeaturesAsync(layerKey, limit, offset, "honua.mobile.storage.feature.query.page", ct);
+    }
 
-        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.query.page", ActivityKind.Internal);
+    private async Task<IReadOnlyList<string>> ReadFeaturesAsync(
+        string layerKey, int? limit, int offset, string activityName, CancellationToken ct)
+    {
+        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity(activityName, ActivityKind.Internal);
         activity?.SetTag("layer_key", layerKey);
-        activity?.SetTag("limit", limit);
-        activity?.SetTag("offset", offset);
+        if (limit.HasValue)
+        {
+            activity?.SetTag("limit", limit.Value);
+            activity?.SetTag("offset", offset);
+        }
 
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT feature_json
-FROM honua_features
-WHERE layer_key = $layer_key
-  AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
-ORDER BY object_id ASC
-LIMIT $limit OFFSET $offset;
-";
+        command.CommandText = limit.HasValue
+            ? """
+              SELECT feature_json FROM honua_features
+              WHERE layer_key = $layer_key
+                AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
+              ORDER BY object_id ASC LIMIT $limit OFFSET $offset;
+              """
+            : """
+              SELECT feature_json FROM honua_features
+              WHERE layer_key = $layer_key
+                AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
+              ORDER BY object_id ASC;
+              """;
         command.Parameters.AddWithValue("$layer_key", layerKey);
         await AddExpiryParametersAsync(connection, command, layerKey, ct).ConfigureAwait(false);
-        command.Parameters.AddWithValue("$limit", limit);
-        command.Parameters.AddWithValue("$offset", offset);
+        if (limit.HasValue)
+        {
+            command.Parameters.AddWithValue("$limit", limit.Value);
+            command.Parameters.AddWithValue("$offset", offset);
+        }
 
-        var items = new List<string>(Math.Min(limit, 1024));
+        var items = new List<string>(limit.HasValue ? Math.Min(limit.Value, 1024) : 0);
         try
         {
             await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -1060,7 +1050,8 @@ ORDER BY f.object_id ASC;
             ExtractFeatureSpatialReference(root, geometryElement),
             ntsGeometry,
             attributes,
-            ReadServerId(root));
+            ReadServerId(root),
+            OfflineEditFeatureKeys.Read(root));
     }
 
     private static FeatureSpatialReference? ExtractFeatureSpatialReference(JsonElement root, JsonElement geometry)
@@ -1080,14 +1071,17 @@ ORDER BY f.object_id ASC;
 
     private static FeatureExtent? ExtractFeatureExtent(JsonElement root, JsonElement geometry)
     {
-        if (TryReadPointExtent(geometry, out var pointExtent))
+        if (geometry.ValueKind == JsonValueKind.Object)
         {
-            return pointExtent;
-        }
+            if (TryReadPointExtent(geometry, out var pointExtent))
+            {
+                return pointExtent;
+            }
 
-        if (TryReadEnvelopeExtent(geometry, out var envelopeExtent))
-        {
-            return envelopeExtent;
+            if (TryReadEnvelopeExtent(geometry, out var envelopeExtent))
+            {
+                return envelopeExtent;
+            }
         }
 
         if (TryReadGeoJsonBboxExtent(root, out var bboxExtent))
@@ -1095,14 +1089,17 @@ ORDER BY f.object_id ASC;
             return bboxExtent;
         }
 
-        if (TryReadGeoJsonPointExtent(geometry, out var geoJsonPointExtent))
+        if (geometry.ValueKind == JsonValueKind.Object)
         {
-            return geoJsonPointExtent;
-        }
+            if (TryReadGeoJsonPointExtent(geometry, out var geoJsonPointExtent))
+            {
+                return geoJsonPointExtent;
+            }
 
-        if (TryReadGeoJsonCoordinatesExtent(geometry, out var geoJsonCoordinatesExtent))
-        {
-            return geoJsonCoordinatesExtent;
+            if (TryReadGeoJsonCoordinatesExtent(geometry, out var geoJsonCoordinatesExtent))
+            {
+                return geoJsonCoordinatesExtent;
+            }
         }
 
         return null;
@@ -1309,6 +1306,12 @@ ORDER BY f.object_id ASC;
 
     private static bool TryReadSpatialReference(JsonElement element, out FeatureSpatialReference spatialReference)
     {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            spatialReference = default;
+            return false;
+        }
+
         if (element.TryGetProperty("spatialReference", out var spatialReferenceElement) &&
             spatialReferenceElement.ValueKind == JsonValueKind.Object &&
             TryReadFeatureServerSpatialReference(spatialReferenceElement, out spatialReference))
@@ -1698,6 +1701,55 @@ ORDER BY object_id ASC;
         }
 
         return trimmed.ToUpperInvariant();
+    }
+
+    private static async Task BackfillMissingFeatureNamesAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        await using var readCmd = connection.CreateCommand();
+        readCmd.CommandText = "SELECT layer_key, object_id, feature_json FROM honua_features WHERE has_read_names IS NULL;";
+        var rows = new List<(string LayerKey, long ObjectId, string Json)>();
+        await using (var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.GetString(2)));
+            }
+        }
+
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                DELETE FROM honua_feature_names WHERE layer_key = $layer_key AND object_id = $object_id;
+                INSERT OR IGNORE INTO honua_feature_names (layer_key, object_id, name)
+                SELECT $layer_key, $object_id, value FROM json_each($names);
+                UPDATE honua_features SET has_read_names = TRUE WHERE layer_key = $layer_key AND object_id = $object_id;
+                """;
+            var layerParam = cmd.Parameters.Add("$layer_key", SqliteType.Text);
+            var oidParam = cmd.Parameters.Add("$object_id", SqliteType.Integer);
+            var namesParam = cmd.Parameters.Add("$names", SqliteType.Text);
+            cmd.Prepare();
+            foreach (var (layerKey, objectId, json) in rows)
+            {
+                layerParam.Value = layerKey;
+                oidParam.Value = objectId;
+                namesParam.Value = QueuedFeatureEdits.ToTextNamesJson(OfflineEditFeatureKeys.Read(json));
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await OfflineSqliteConnectionFactory.RollbackQuietlyAsync(connection).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static async Task BackfillMissingOgcFeatureTablesAsync(SqliteConnection connection, CancellationToken ct)
@@ -2602,7 +2654,7 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
             await _upsertFeatureCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
             _namesObjectIdParam.Value = objectId;
-            _namesParam.Value = QueuedFeatureEdits.ToTextNamesJson(OfflineEditFeatureKeys.Read(featureJson));
+            _namesParam.Value = QueuedFeatureEdits.ToTextNamesJson(feature.Names);
             await _replaceNamesCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
             await _ogcWriter.UpsertAsync(objectId, gpkgGeometryBlob, feature.Attributes, ct).ConfigureAwait(false);
@@ -2667,7 +2719,8 @@ VALUES ($index_id, $min_x, $max_x, $min_y, $max_y);
         FeatureSpatialReference? SpatialReference,
         Geometry? Geometry,
         IReadOnlyList<ParsedFeatureAttribute> Attributes,
-        string? ServerId);
+        string? ServerId,
+        IReadOnlyCollection<string> Names);
 
     private readonly record struct FeatureExtent(double MinX, double MinY, double MaxX, double MaxY);
 

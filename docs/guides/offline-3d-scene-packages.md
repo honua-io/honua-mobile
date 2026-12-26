@@ -167,6 +167,11 @@ register it with `AddHonuaScenePackageDownload()` after
 `ScenePackageRecord` rows, including package footprint bytes and
 `MissingOptionalAssetKeys` for renderer fallback decisions.
 
+Downloaded 3D scene package files (assets, `manifest.json`, and temporary `.partial`
+staging files) are stored unencrypted on disk. SQLCipher encryption covers only the
+catalog metadata in `IGeoPackageSyncStore`. See
+[encrypted offline storage](encrypted-offline-storage.md#what-is-not-encrypted).
+
 ## Invalidation And Expiry
 
 Package state is derived from manifest fields and local validation:
@@ -225,6 +230,11 @@ deleted.
   download failures.
 - Use platform secure storage for refresh credentials, not the package catalog.
 - Treat 3D scene packages as protected data when the source scene is private.
+- `ScenePackageDownloader` does not encrypt downloaded 3D scene package files at rest
+  (only the catalog metadata in `IGeoPackageSyncStore` is encrypted by SQLCipher); see
+  [encrypted offline storage](encrypted-offline-storage.md#what-is-not-encrypted).
+  Anyone who can read the app's files on disk can read downloaded scene assets, so
+  rely on platform/OS storage protection or avoid caching sensitive scenes offline.
 - Remove protected packages on sign-out, tenant switch, or managed-device wipe.
 - Preserve attribution and license files offline so exported screenshots or
   field reports can still show required source credits.

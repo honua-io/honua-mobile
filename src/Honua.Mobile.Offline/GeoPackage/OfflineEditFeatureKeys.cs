@@ -36,6 +36,19 @@ internal sealed class OfflineEditFeatureKeys
             .Select(id => id.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Reads the feature identifiers from an already-parsed payload or feature element.</summary>
+    public static IReadOnlyCollection<string> Read(JsonElement payload)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reader = new OfflineEditFeatureKeys((id, _) =>
+        {
+            ids.Add(id);
+            return null;
+        });
+        reader.VisitPayload(writer: null, payload);
+        return ids;
+    }
+
     /// <summary>Reads the object identifier of the first feature in a queued payload, or else its first numeric identifier.</summary>
     public static long? ReadObjectId(string payloadJson)
         => ReadIds(payloadJson)
@@ -48,25 +61,34 @@ internal sealed class OfflineEditFeatureKeys
     public static string ReplaceObjectId(string payloadJson, long objectId, long replacement)
     {
         var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement));
-        return Rewrite(payloadJson, writer.WritePayload);
+        return Rewrite(payloadJson, writer.VisitPayload);
     }
 
     /// <summary>Returns the cached feature with every use of one object identifier replaced by another.</summary>
     public static string ReplaceObjectIdInCachedFeature(string featureJson, long objectId, long replacement)
     {
         var writer = new OfflineEditFeatureKeys(CreateReplacement(objectId, replacement));
-        return Rewrite(featureJson, writer.WriteFeatures);
+        return Rewrite(featureJson, writer.VisitFeatures);
     }
 
     private static List<(string Id, IdKind Kind)> ReadIds(string payloadJson)
     {
         var ids = new List<(string Id, IdKind Kind)>();
-        var reader = new OfflineEditFeatureKeys((id, kind) =>
+        try
         {
-            ids.Add((id, kind));
-            return null;
-        });
-        Rewrite(payloadJson, reader.WritePayload);
+            using var document = JsonDocument.Parse(payloadJson);
+            var reader = new OfflineEditFeatureKeys((id, kind) =>
+            {
+                ids.Add((id, kind));
+                return null;
+            });
+            reader.VisitPayload(writer: null, document.RootElement);
+        }
+        catch (JsonException)
+        {
+            // A text that is not JSON names no feature; the sync engine reports it when sent.
+        }
+
         return ids;
     }
 
@@ -76,102 +98,136 @@ internal sealed class OfflineEditFeatureKeys
             ? replacement.ToString(CultureInfo.InvariantCulture)
             : null;
 
-    private void WritePayload(Utf8JsonWriter writer, JsonElement payload)
-        => WriteObject(writer, payload, (name, value) =>
+    private void VisitPayload(Utf8JsonWriter? writer, JsonElement payload)
+        => VisitObject(writer, payload, (name, value) =>
         {
             switch (name)
             {
                 case "featureid" or "patchobjectid":
-                    WriteId(writer, value);
+                    VisitId(writer, value);
                     break;
                 case "deleteobjectids":
-                    WriteIds(writer, value);
+                    VisitIds(writer, value);
                     break;
                 case "deletescsv" when value.ValueKind == JsonValueKind.String:
-                    writer.WriteStringValue(string.Join(',', value.GetString()!
-                        .Split(',', StringSplitOptions.TrimEntries)
-                        .Select(id => GetReplacement(id) ?? id)));
+                    var parts = value.GetString()!.Split(',', StringSplitOptions.TrimEntries);
+                    if (writer is not null)
+                    {
+                        writer.WriteStringValue(string.Join(',', parts.Select(id => GetReplacement(id) ?? id)));
+                    }
+                    else
+                    {
+                        foreach (var part in parts)
+                        {
+                            GetReplacement(part);
+                        }
+                    }
+
                     break;
                 case "edit":
-                    WriteEdit(writer, value);
+                    VisitEdit(writer, value);
                     break;
                 case "feature":
-                    WriteFeatures(writer, value);
+                    VisitFeatures(writer, value);
                     break;
                 case "addsjson" or "updatesjson" when value.ValueKind == JsonValueKind.String:
-                    writer.WriteStringValue(Rewrite(value.GetString()!, WriteFeatures));
+                    if (writer is not null)
+                    {
+                        writer.WriteStringValue(Rewrite(value.GetString()!, VisitFeatures));
+                    }
+                    else
+                    {
+                        VisitNested(value.GetString()!);
+                    }
+
                     break;
                 default:
-                    WriteFeatureMember(writer, payload, name, value);
+                    VisitFeatureMember(writer, payload, name, value);
                     break;
             }
         });
 
-    private void WriteEdit(Utf8JsonWriter writer, JsonElement edit)
-        => WriteObject(writer, edit, (name, value) =>
+    private void VisitNested(string json)
+    {
+        try
+        {
+            using var nested = JsonDocument.Parse(json);
+            VisitFeatures(writer: null, nested.RootElement);
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    private void VisitEdit(Utf8JsonWriter? writer, JsonElement edit)
+        => VisitObject(writer, edit, (name, value) =>
         {
             switch (name)
             {
                 case "feature" or "patch":
-                    WriteFeatures(writer, value);
+                    VisitFeatures(writer, value);
                     break;
                 case "deleteids" or "deleteobjectids":
-                    WriteIds(writer, value);
+                    VisitIds(writer, value);
                     break;
                 default:
-                    value.WriteTo(writer);
+                    if (writer is not null)
+                    {
+                        value.WriteTo(writer);
+                    }
+
                     break;
             }
         });
 
-    private void WriteFeatures(Utf8JsonWriter writer, JsonElement element)
+    private void VisitFeatures(Utf8JsonWriter? writer, JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
-            WriteObject(writer, element, (name, value) => WriteFeatureMember(writer, element, name, value));
+            VisitObject(writer, element, (name, value) => VisitFeatureMember(writer, element, name, value));
             return;
         }
 
-        writer.WriteStartArray();
+        writer?.WriteStartArray();
         foreach (var feature in element.EnumerateArray())
         {
-            WriteFeatures(writer, feature);
+            VisitFeatures(writer, feature);
         }
 
-        writer.WriteEndArray();
+        writer?.WriteEndArray();
     }
 
-    private void WriteFeatureMember(Utf8JsonWriter writer, JsonElement feature, string name, JsonElement value)
+    private void VisitFeatureMember(Utf8JsonWriter? writer, JsonElement feature, string name, JsonElement value)
     {
         if (name is "attributes" or "properties")
         {
-            WriteObject(writer, value, (attributeName, attribute) => WriteAttribute(writer, value, attributeName, attribute));
+            VisitObject(writer, value, (attributeName, attribute) => VisitAttribute(writer, value, attributeName, attribute));
         }
         else if (name == "id")
         {
-            WriteId(writer, value);
+            VisitId(writer, value);
         }
         else
         {
-            WriteAttribute(writer, feature, name, value);
+            VisitAttribute(writer, feature, name, value);
         }
     }
 
-    private void WriteAttribute(Utf8JsonWriter writer, JsonElement attributes, string name, JsonElement value)
+    private void VisitAttribute(Utf8JsonWriter? writer, JsonElement attributes, string name, JsonElement value)
     {
         if (name == "objectid")
         {
-            WriteId(writer, value, IdKind.ObjectId);
+            VisitId(writer, value, IdKind.ObjectId);
         }
         else if (name == "fid" && !HasObjectId(attributes))
         {
-            WriteId(writer, value, IdKind.Fid);
+            VisitId(writer, value, IdKind.Fid);
         }
         else if (name == "globalid")
         {
-            WriteId(writer, value, IdKind.GlobalId);
+            VisitId(writer, value, IdKind.GlobalId);
         }
-        else
+        else if (writer is not null)
         {
             value.WriteTo(writer);
         }
@@ -181,26 +237,35 @@ internal sealed class OfflineEditFeatureKeys
     private static bool HasObjectId(JsonElement attributes)
         => attributes.EnumerateObject().Any(attribute => attribute.Name.Equals("objectid", StringComparison.OrdinalIgnoreCase));
 
-    private void WriteIds(Utf8JsonWriter writer, JsonElement ids)
+    private void VisitIds(Utf8JsonWriter? writer, JsonElement ids)
     {
         if (ids.ValueKind != JsonValueKind.Array)
         {
-            ids.WriteTo(writer);
+            if (writer is not null)
+            {
+                ids.WriteTo(writer);
+            }
+
             return;
         }
 
-        writer.WriteStartArray();
+        writer?.WriteStartArray();
         foreach (var id in ids.EnumerateArray())
         {
-            WriteId(writer, id);
+            VisitId(writer, id);
         }
 
-        writer.WriteEndArray();
+        writer?.WriteEndArray();
     }
 
-    private void WriteId(Utf8JsonWriter writer, JsonElement id, IdKind kind = IdKind.FeatureId)
+    private void VisitId(Utf8JsonWriter? writer, JsonElement id, IdKind kind = IdKind.FeatureId)
     {
         var replacement = id.ValueKind is JsonValueKind.String or JsonValueKind.Number ? GetReplacement(id.ToString(), kind) : null;
+        if (writer is null)
+        {
+            return;
+        }
+
         if (replacement is null)
         {
             id.WriteTo(writer);
@@ -222,22 +287,26 @@ internal sealed class OfflineEditFeatureKeys
         return key.Length == 0 || isUnassignedId ? null : _getReplacement(key, kind);
     }
 
-    private static void WriteObject(Utf8JsonWriter writer, JsonElement element, Action<string, JsonElement> writeMember)
+    private static void VisitObject(Utf8JsonWriter? writer, JsonElement element, Action<string, JsonElement> visitMember)
     {
         if (element.ValueKind != JsonValueKind.Object)
         {
-            element.WriteTo(writer);
+            if (writer is not null)
+            {
+                element.WriteTo(writer);
+            }
+
             return;
         }
 
-        writer.WriteStartObject();
+        writer?.WriteStartObject();
         foreach (var property in element.EnumerateObject())
         {
-            writer.WritePropertyName(property.Name);
-            writeMember(property.Name.ToLowerInvariant(), property.Value);
+            writer?.WritePropertyName(property.Name);
+            visitMember(property.Name.ToLowerInvariant(), property.Value);
         }
 
-        writer.WriteEndObject();
+        writer?.WriteEndObject();
     }
 
     /// <summary>A text that is not JSON names no feature and stays as it is. The sync engine reports it when it is sent.</summary>

@@ -216,6 +216,23 @@ jobs:
       - name: Create Test Results Directory
         run: mkdir -p ./TestResults
 
+      - name: Format Check (Tests)
+        run: |
+          dotnet format tests/Honua.Mobile.TestSupport/Honua.Mobile.TestSupport.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.Sdk.Tests/Honua.Mobile.Sdk.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.Offline.Tests/Honua.Mobile.Offline.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.Offline.Tasks.Tests/Honua.Mobile.Offline.Tasks.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.ServerIntegration.Tests/Honua.Mobile.ServerIntegration.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.Maui.Tests/Honua.Mobile.Maui.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+          dotnet format tests/Honua.Mobile.Maui.Maps.Tests/Honua.Mobile.Maui.Maps.Tests.csproj \
+            --no-restore --verify-no-changes --verbosity diagnostic
+
       - name: Build Test Projects
         run: |
           dotnet build tests/Honua.Mobile.Sdk.Tests/Honua.Mobile.Sdk.Tests.csproj \

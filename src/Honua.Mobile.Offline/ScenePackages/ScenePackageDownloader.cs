@@ -19,6 +19,11 @@ namespace Honua.Mobile.Offline.ScenePackages;
 /// <summary>
 /// HTTP downloader for immutable offline 3D scene packages.
 /// </summary>
+/// <remarks>
+/// Downloaded asset files, <c>manifest.json</c>, and temporary <c>.partial</c> staging files are written
+/// unencrypted to disk. SQLCipher encryption on the backing <see cref="IGeoPackageSyncStore"/> covers only
+/// catalog metadata, not the package files in <see cref="ScenePackageDownloadRequest.OutputDirectory"/>.
+/// </remarks>
 public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
 {
     private static readonly TimeSpan ProgressReportInterval = TimeSpan.FromMilliseconds(100);

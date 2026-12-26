@@ -32,8 +32,13 @@ public sealed class OfflineAssignedWorkTests : IDisposable
                 Outcome = "duplicate",
                 Task = MakeTask(request.TaskId) with
                 {
-                    Assignee = null, Status = "unassigned", Type = "request", Version = 1,
-                    ProfileId = request.ProfileId, AssetId = request.AssetId, Title = request.Title
+                    Assignee = null,
+                    Status = "unassigned",
+                    Type = "request",
+                    Version = 1,
+                    ProfileId = request.ProfileId,
+                    AssetId = request.AssetId,
+                    Title = request.Title
                 }
             });
         });
@@ -85,10 +90,13 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         using var http = CreateClient(_ => Task.FromResult(++replayCount == 1
             ? Ok(new WorkTaskReceipt
             {
-                CommandId = request.CommandId, Outcome = "accepted",
+                CommandId = request.CommandId,
+                Outcome = "accepted",
                 Task = MakeTask(Guid.NewGuid()) with
                 {
-                    ProfileId = request.ProfileId, AssetId = request.AssetId, Type = "request"
+                    ProfileId = request.ProfileId,
+                    AssetId = request.AssetId,
+                    Type = "request"
                 }
             })
             : new HttpResponseMessage(HttpStatusCode.Forbidden)));
@@ -112,8 +120,12 @@ public sealed class OfflineAssignedWorkTests : IDisposable
 
     private static WorkTaskAssetRequest MakeAssetRequest() => new()
     {
-        CommandId = Guid.NewGuid(), TaskId = Guid.NewGuid(), ServiceId = Scope.ServiceId,
-        ProfileId = Guid.NewGuid(), AssetId = "hydrant-123", Title = "Request service"
+        CommandId = Guid.NewGuid(),
+        TaskId = Guid.NewGuid(),
+        ServiceId = Scope.ServiceId,
+        ProfileId = Guid.NewGuid(),
+        AssetId = "hydrant-123",
+        Title = "Request service"
     };
 
     [Fact]
@@ -134,7 +146,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
                 throw new HttpRequestException("Connection closed after commit.");
             return Ok(new WorkTaskReceipt
             {
-                Outcome = "duplicate", CommandId = commandId, InspectionId = inspection,
+                Outcome = "duplicate",
+                CommandId = commandId,
+                InspectionId = inspection,
                 Task = task with { Status = "completed", Version = 4 }
             });
         });
@@ -199,7 +213,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
                 throw new HttpRequestException("Lost acknowledgement after inspection commit.");
             return Task.FromResult(new WorkTaskReceipt
             {
-                CommandId = completion.CommandId, InspectionId = inspectionId, Outcome = "duplicate",
+                CommandId = completion.CommandId,
+                InspectionId = inspectionId,
+                Outcome = "duplicate",
                 Task = task with { Status = "completed", Version = 4 }
             });
         });
@@ -262,7 +278,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
 
             return Task.FromResult(Ok(new WorkTaskReceipt
             {
-                Outcome = "duplicate", CommandId = commandId, Task = task with { Version = 4 }
+                Outcome = "duplicate",
+                CommandId = commandId,
+                Task = task with { Version = 4 }
             }));
         });
 
@@ -270,7 +288,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         await adapter.RefreshAsync();
         await adapter.QueueTransitionAsync(task.TaskId, new WorkTaskTransitionRequest
         {
-            CommandId = commandId, ExpectedVersion = 3, Action = "start"
+            CommandId = commandId,
+            ExpectedVersion = 3,
+            Action = "start"
         });
         var error = await Assert.ThrowsAsync<WorkTaskApiException>(() => adapter.ReplayAsync());
         Assert.Equal(409, error.HttpStatus);
@@ -318,7 +338,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         await adapter.RefreshAsync();
         await adapter.QueueTransitionAsync(task.TaskId, new WorkTaskTransitionRequest
         {
-            CommandId = commandId, ExpectedVersion = 3, Action = "start"
+            CommandId = commandId,
+            ExpectedVersion = 3,
+            Action = "start"
         });
         pendingRefresh = true;
         failPage = true;
@@ -358,7 +380,9 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         await adapter.RefreshAsync();
         await adapter.QueueTransitionAsync(task.TaskId, new WorkTaskTransitionRequest
         {
-            CommandId = commandId, ExpectedVersion = 3, Action = "start"
+            CommandId = commandId,
+            ExpectedVersion = 3,
+            Action = "start"
         });
 
         stillAssigned = false;
@@ -434,8 +458,10 @@ public sealed class OfflineAssignedWorkTests : IDisposable
         await adapter.RefreshWithAssetsAsync(ReadAsset);
         var completion = new WorkTaskCompletionRequest
         {
-            CommandId = Guid.NewGuid(), ExpectedVersion = 3,
-            Form = form, SummaryRevision = summary.Revision,
+            CommandId = Guid.NewGuid(),
+            ExpectedVersion = 3,
+            Form = form,
+            SummaryRevision = summary.Revision,
             Answers = JsonSerializer.SerializeToElement(new { condition = "observation" })
         };
         var attachment = new AssignedAttachmentReference("local-photo-1");
@@ -550,7 +576,8 @@ public sealed class OfflineAssignedWorkTests : IDisposable
             {
                 response.Content = JsonContent.Create(new WorkTaskReceipt
                 {
-                    CommandId = firstCommandId, Outcome = "accepted",
+                    CommandId = firstCommandId,
+                    Outcome = "accepted",
                     Task = first with { Status = "in_progress", Version = 4 }
                 });
             }
@@ -565,11 +592,15 @@ public sealed class OfflineAssignedWorkTests : IDisposable
                 : null));
         await adapter.QueueTransitionAsync(first.TaskId, new WorkTaskTransitionRequest
         {
-            CommandId = firstCommandId, ExpectedVersion = first.Version, Action = "start"
+            CommandId = firstCommandId,
+            ExpectedVersion = first.Version,
+            Action = "start"
         });
         await adapter.QueueTransitionAsync(second.TaskId, new WorkTaskTransitionRequest
         {
-            CommandId = secondCommandId, ExpectedVersion = second.Version, Action = "start"
+            CommandId = secondCommandId,
+            ExpectedVersion = second.Version,
+            Action = "start"
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adapter.ReplayAsync(cancellation.Token));
@@ -633,7 +664,8 @@ public sealed class OfflineAssignedWorkTests : IDisposable
     {
         var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
         {
-            DatabasePath = _path, EncryptionKey = "test-assignments"
+            DatabasePath = _path,
+            EncryptionKey = "test-assignments"
         });
         await store.InitializeAsync();
         return new OfflineAssignedWork(store, new WorkTaskClient(http), scope);
@@ -642,8 +674,13 @@ public sealed class OfflineAssignedWorkTests : IDisposable
     private static WorkTask MakeTask(Guid id)
         => new()
         {
-            TaskId = id, ServiceId = Scope.ServiceId, Assignee = Scope.Assignee,
-            Type = "inspection", Status = "assigned", Version = 3, Title = "Inspect"
+            TaskId = id,
+            ServiceId = Scope.ServiceId,
+            Assignee = Scope.Assignee,
+            Type = "inspection",
+            Status = "assigned",
+            Version = 3,
+            Title = "Inspect"
         };
 
     private static HttpResponseMessage Ok<T>(T payload)

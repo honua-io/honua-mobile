@@ -24,6 +24,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private int _wasOnline;
+    private int _pausedForAuthentication;
     private int _disposed;
 
     /// <summary>
@@ -81,6 +82,7 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
             _connectivity.ConnectivityChanged -= OnConnectivityChanged;
             _connectivity.ConnectivityChanged += OnConnectivityChanged;
             Volatile.Write(ref _wasOnline, _connectivity.IsOnline ? 1 : 0);
+            Volatile.Write(ref _pausedForAuthentication, 0);
             Volatile.Write(ref _loopTask, Task.Run(() => RunLoopAsync(loopToken), CancellationToken.None));
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -140,6 +142,18 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
 
         if (result is not null)
         {
+            if (result.PausedBy?.Category == MobileSyncProblemCategory.Authentication)
+            {
+                if (Interlocked.Exchange(ref _pausedForAuthentication, 1) == 0)
+                {
+                    _logger.LogWarning("Background sync paused until sign-in succeeds: {Message}", result.PausedBy.Message);
+                }
+            }
+            else
+            {
+                Volatile.Write(ref _pausedForAuthentication, 0);
+            }
+
             RaiseSyncCompleted(new SyncCompletedEventArgs(result, error: null));
         }
 
@@ -277,6 +291,11 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
             return;
         }
 
+        if (Volatile.Read(ref _pausedForAuthentication) != 0)
+        {
+            return;
+        }
+
         try
         {
             _backOnline.Release();
@@ -289,6 +308,11 @@ public sealed class BackgroundSyncOrchestrator : IAsyncDisposable, IDisposable
 
     private async Task ExecuteCycleAsync(CancellationToken ct)
     {
+        if (Volatile.Read(ref _pausedForAuthentication) != 0)
+        {
+            return;
+        }
+
         try
         {
             await RunOnceIfOnlineAsync(ct).ConfigureAwait(false);

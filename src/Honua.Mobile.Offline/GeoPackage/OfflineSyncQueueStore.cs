@@ -109,24 +109,26 @@ VALUES ('honua_upload_acknowledgements', 'attributes', 'honua_upload_acknowledge
         await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
     }
 
+    private static readonly (string Column, string Type)[] MigrationColumns =
+    [
+        ("claimed_at_utc", "TEXT"),
+        ("first_geogrpc_attempt_at_utc", "TEXT"),
+        ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("next_attempt_at_utc", "TEXT"),
+        ("feature_keys_json", "TEXT"),
+        ("unconfirmed_send_at_utc", "TEXT"),
+        ("last_error_code", "INTEGER"),
+        ("refused_at_utc", "TEXT"),
+    ];
+
     internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
     {
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "claimed_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "first_geogrpc_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "retry_count", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "next_attempt_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "feature_keys_json", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "unconfirmed_send_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "last_error_code", "INTEGER", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
-            connection, "honua_sync_queue", "refused_at_utc", "TEXT", ct).ConfigureAwait(false);
+        foreach (var (column, type) in MigrationColumns)
+        {
+            await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(
+                connection, "honua_sync_queue", column, type, ct).ConfigureAwait(false);
+        }
+
         if (!await HasAddedObjectIdsAsync(connection, ct).ConfigureAwait(false))
         {
             await AddAddedObjectIdsAsync(connection, ct).ConfigureAwait(false);

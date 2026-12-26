@@ -1845,6 +1845,34 @@ WHERE operation_id = $operation_id;
         Assert.Equal(5L, (long)(await cmd.ExecuteScalarAsync() ?? 0L));
     }
 
+    [Fact]
+    public async Task UpsertFeatureAsync_WithNullGeometry_AcceptsFeature()
+    {
+        var store = CreateStore();
+        await store.InitializeAsync();
+
+        await store.UpsertFeaturesAsync(
+            "null_geom_layer",
+            [
+                """{"attributes":{"OBJECTID":1,"name":"geo-services-null"},"geometry":null}""",
+                """{"type":"Feature","id":"null-2","properties":{"OBJECTID":2,"name":"geojson-null"},"geometry":null}""",
+                """{"attributes":{"OBJECTID":3,"name":"with-sr"},"geometry":null,"spatialReference":{"wkid":4326}}""",
+                """{"attributes":{"OBJECTID":4,"name":"with-point"},"geometry":{"x":-157.8,"y":21.3}}""",
+            ]);
+
+        var stored = await store.GetFeaturesAsync("null_geom_layer");
+
+        Assert.Equal(4, stored.Count);
+        Assert.Contains(stored, row => row.Contains("geo-services-null", StringComparison.Ordinal));
+        Assert.Contains(stored, row => row.Contains("geojson-null", StringComparison.Ordinal));
+        Assert.Contains(stored, row => row.Contains("with-sr", StringComparison.Ordinal));
+        Assert.Contains(stored, row => row.Contains("with-point", StringComparison.Ordinal));
+
+        var bboxHits = await store.GetFeaturesAsync("null_geom_layer", new BoundingBox(-158.0, 21.0, -157.0, 22.0));
+        Assert.Single(bboxHits);
+        Assert.Contains("with-point", bboxHits[0], StringComparison.Ordinal);
+    }
+
     private sealed class MutableTimeProvider : TimeProvider
     {
         private DateTimeOffset _now;

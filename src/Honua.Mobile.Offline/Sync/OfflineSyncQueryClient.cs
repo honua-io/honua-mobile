@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Honua.Mobile.Offline.GeoPackage;
 using Honua.Sdk.Abstractions;
 using Honua.Sdk.Abstractions.Features;
@@ -91,6 +92,11 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
 
         if (lastPage is null or { HasMoreResults: true } || receivedCount < matchedCount)
         {
+            if (lastPage is not null)
+            {
+                yield return (lastPage, IsLast: false);
+            }
+
             throw new HttpRequestException("The download ended before every feature arrived. The next sync starts it again.");
         }
 
@@ -105,14 +111,59 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
         FeatureQueryRequest request, [EnumeratorCancellation] CancellationToken ct)
     {
         var offset = request.Offset ?? 0;
+        IReadOnlyList<FeatureRecord> previousFeatures = [];
         FeatureQueryResult page;
         do
         {
             page = await _inner.QueryAsync(request with { Offset = offset }, ct).ConfigureAwait(false);
+            if (IsRepeatedPage(previousFeatures, page.Features))
+            {
+                yield break;
+            }
+
+            previousFeatures = page.Features;
             offset += page.Features.Count;
             yield return page;
         }
         while (page is { HasMoreResults: true, Features.Count: > 0 });
+    }
+
+    private static bool IsRepeatedPage(IReadOnlyList<FeatureRecord> previous, IReadOnlyList<FeatureRecord> current)
+    {
+        if (current.Count == 0 || current.Count != previous.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < current.Count; i++)
+        {
+            if (!IsSameFeature(current[i], previous[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
+    {
+        if (first.Id != second.Id || first.Attributes.Count != second.Attributes.Count)
+        {
+            return false;
+        }
+
+        foreach (var (key, value) in first.Attributes)
+        {
+            if (!second.Attributes.TryGetValue(key, out var other) || !JsonElement.DeepEquals(value, other))
+            {
+                return false;
+            }
+        }
+
+        return first.Geometry is { } a && second.Geometry is { } b
+            ? JsonElement.DeepEquals(a, b)
+            : first.Geometry is null && second.Geometry is null;
     }
 
     /// <summary>

@@ -465,6 +465,12 @@ public static class HonuaMobileServiceCollectionExtensions
     /// Registers <see cref="IHonuaScenePackageDownloader"/> for downloading immutable offline 3D scene packages.
     /// Requires <see cref="AddHonuaSdkGeoPackageOfflineSync"/> to be called first.
     /// </summary>
+    /// <remarks>
+    /// Downloaded 3D scene package files (assets, <c>manifest.json</c>, and temporary <c>.partial</c> staging files)
+    /// are stored unencrypted on disk. SQLCipher store encryption covers only the catalog metadata recorded in
+    /// <see cref="IGeoPackageSyncStore"/>. See <c>docs/guides/encrypted-offline-storage.md</c> for what store
+    /// encryption does and does not cover.
+    /// </remarks>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddHonuaScenePackageDownload(this IServiceCollection services)

@@ -26,7 +26,11 @@ sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 from changed_scopes import changed_paths  # noqa: E402
 
 CATALOG = Path("tests/planted-bugs/catalog.json")
-RUNNER_FILES = {"scripts/run-planted-bugs.py", ".github/workflows/planted-bugs.yml"}
+RUNNER_FILES = {
+    "scripts/run-planted-bugs.py",
+    ".github/workflows/planted-bugs.yml",
+    "scripts/ci/changed_scopes.py",
+}
 NAMESPACE = {"trx": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 LIVE_TEST_CLASS = "Live"
 BUILD_TIMEOUT_SECONDS = 600
@@ -49,6 +53,10 @@ class Test:
         return f"tests/{project}/{project}.csproj"
 
     @property
+    def project_dir(self) -> str:
+        return Path(self.project).parent.as_posix()
+
+    @property
     def is_live(self) -> bool:
         return self.test_class.startswith(LIVE_TEST_CLASS)
 
@@ -64,6 +72,47 @@ class PlantedBug:
     def is_touched_by(self, paths: set[str]) -> bool:
         test_files = {f"{test.test_class}.cs" for test in self.tests}
         return self.file in paths or any(Path(path).name in test_files for path in paths)
+
+
+def referenced_test_project_dirs(project: str, root: Path) -> set[str]:
+    """Transitively collects repo-relative directories of test helper projects referenced by a test project."""
+    resolved: set[str] = set()
+    pending = [root / project]
+    seen: set[Path] = set()
+    root_resolved = root.resolve()
+    while pending:
+        current = pending.pop().resolve()
+        if current in seen or not current.is_file():
+            continue
+        seen.add(current)
+        tree = ElementTree.parse(current).getroot()
+        for element in tree.iter():
+            if not element.tag.endswith("ProjectReference"):
+                continue
+            include = element.get("Include", "").replace("\\", "/")
+            if not include:
+                continue
+            target = (current.parent / include).resolve()
+            try:
+                relative = target.relative_to(root_resolved)
+            except ValueError:
+                continue
+            if relative.parts and relative.parts[0] == "tests":
+                resolved.add(relative.parent.as_posix())
+                pending.append(target)
+    return resolved
+
+
+def is_helper_change_for_test(test: Test, paths: set[str], referenced_dirs: set[str]) -> bool:
+    """True when a shared helper project file or a non-*Tests.cs helper inside the test project changed."""
+    project_prefix = f"{test.project_dir}/"
+    referenced_prefixes = tuple(f"{directory}/" for directory in referenced_dirs)
+    for path in paths:
+        if any(path.startswith(prefix) for prefix in referenced_prefixes) and path.endswith((".cs", ".csproj")):
+            return True
+        if path.startswith(project_prefix) and path.endswith(".cs") and not Path(path).name.endswith("Tests.cs"):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -86,9 +135,23 @@ def read_catalog(document: list[dict[str, Any]]) -> list[PlantedBug]:
     return bugs
 
 
-def select(bugs: list[PlantedBug], paths: set[str], earlier: list[PlantedBug]) -> list[PlantedBug]:
-    """The bugs whose file, tests or entry changed, or all of them when the runner changed."""
-    return bugs if paths & RUNNER_FILES else [bug for bug in bugs if bug not in earlier or bug.is_touched_by(paths)]
+def select(bugs: list[PlantedBug], paths: set[str], earlier: list[PlantedBug], root: Path = ROOT) -> list[PlantedBug]:
+    """The bugs whose file, tests, shared test helpers or entry changed, or all of them when the runner changed."""
+    if paths & RUNNER_FILES:
+        return bugs
+    referenced_by_project: dict[str, set[str]] = {}
+    selected: list[PlantedBug] = []
+    for bug in bugs:
+        if bug not in earlier or bug.is_touched_by(paths):
+            selected.append(bug)
+            continue
+        for test in bug.tests:
+            referenced = referenced_by_project.setdefault(
+                test.project, referenced_test_project_dirs(test.project, root))
+            if is_helper_change_for_test(test, paths, referenced):
+                selected.append(bug)
+                break
+    return selected
 
 
 def catalog_before(revisions: str, repository: Path) -> list[PlantedBug]:

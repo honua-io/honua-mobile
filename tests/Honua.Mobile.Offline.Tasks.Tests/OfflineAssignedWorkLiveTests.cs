@@ -59,7 +59,8 @@ public sealed class OfflineAssignedWorkLiveTests
             {
                 var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
                 {
-                    DatabasePath = path, EncryptionKey = encryptionKey,
+                    DatabasePath = path,
+                    EncryptionKey = encryptionKey,
                 });
                 await store.InitializeAsync();
                 return new OfflineAssignedWork(store, client, storeScope);
