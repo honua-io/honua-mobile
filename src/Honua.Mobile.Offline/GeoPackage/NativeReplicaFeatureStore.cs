@@ -1716,56 +1716,42 @@ ORDER BY object_id ASC;
 
     private static async Task BackfillMissingFeatureNamesAsync(SqliteConnection connection, CancellationToken ct)
     {
-        await using (var existsCmd = connection.CreateCommand())
+        await using var readCmd = connection.CreateCommand();
+        readCmd.CommandText = "SELECT layer_key, object_id, feature_json FROM honua_features WHERE has_read_names IS NULL;";
+        var rows = new List<(string LayerKey, long ObjectId, string Json)>();
+        await using (var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
         {
-            existsCmd.CommandText = "SELECT EXISTS (SELECT 1 FROM honua_features WHERE has_read_names IS NULL LIMIT 1);";
-            if ((long)(await existsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L) == 0L)
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                return;
+                rows.Add((reader.GetString(0), reader.GetInt64(1), reader.GetString(2)));
             }
+        }
+
+        if (rows.Count == 0)
+        {
+            return;
         }
 
         await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "BEGIN IMMEDIATE;", ct).ConfigureAwait(false);
         try
         {
-            var rows = new List<(string LayerKey, long ObjectId, string Json)>();
-            await using (var readCmd = connection.CreateCommand())
-            {
-                readCmd.CommandText = "SELECT layer_key, object_id, feature_json FROM honua_features WHERE has_read_names IS NULL;";
-                await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    rows.Add((reader.GetString(0), reader.GetInt64(1), reader.GetString(2)));
-                }
-            }
-
-            await using var replaceNamesCmd = connection.CreateCommand();
-            replaceNamesCmd.CommandText = """
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
                 DELETE FROM honua_feature_names WHERE layer_key = $layer_key AND object_id = $object_id;
                 INSERT OR IGNORE INTO honua_feature_names (layer_key, object_id, name)
                 SELECT $layer_key, $object_id, value FROM json_each($names);
+                UPDATE honua_features SET has_read_names = TRUE WHERE layer_key = $layer_key AND object_id = $object_id;
                 """;
-            var layerParam = replaceNamesCmd.Parameters.Add("$layer_key", SqliteType.Text);
-            var oidParam = replaceNamesCmd.Parameters.Add("$object_id", SqliteType.Integer);
-            var namesParam = replaceNamesCmd.Parameters.Add("$names", SqliteType.Text);
-            replaceNamesCmd.Prepare();
-
-            await using var markCmd = connection.CreateCommand();
-            markCmd.CommandText = "UPDATE honua_features SET has_read_names = TRUE WHERE layer_key = $layer_key AND object_id = $object_id;";
-            var markLayerParam = markCmd.Parameters.Add("$layer_key", SqliteType.Text);
-            var markOidParam = markCmd.Parameters.Add("$object_id", SqliteType.Integer);
-            markCmd.Prepare();
-
+            var layerParam = cmd.Parameters.Add("$layer_key", SqliteType.Text);
+            var oidParam = cmd.Parameters.Add("$object_id", SqliteType.Integer);
+            var namesParam = cmd.Parameters.Add("$names", SqliteType.Text);
+            cmd.Prepare();
             foreach (var (layerKey, objectId, json) in rows)
             {
                 layerParam.Value = layerKey;
                 oidParam.Value = objectId;
                 namesParam.Value = QueuedFeatureEdits.ToTextNamesJson(OfflineEditFeatureKeys.Read(json));
-                await replaceNamesCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                markLayerParam.Value = layerKey;
-                markOidParam.Value = objectId;
-                await markCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
             await OfflineSqliteConnectionFactory.ExecuteTransactionCommandAsync(connection, "COMMIT;", ct).ConfigureAwait(false);
