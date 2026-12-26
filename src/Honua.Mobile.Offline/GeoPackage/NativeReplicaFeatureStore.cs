@@ -198,6 +198,20 @@ VALUES ('honua_features', 'attributes', 'honua_features', 'Replicated feature ca
         await EnsureMigrationsAsync(connection, ct).ConfigureAwait(false);
     }
 
+    private static readonly (string Table, string Column, string Type)[] MigrationColumns =
+    [
+        ("honua_feature_layers", "feature_table_name", "TEXT"),
+        ("honua_features", "geom", "BLOB"),
+        ("honua_features", "expires_at_utc", "TEXT"),
+        ("honua_features", "download_id", "TEXT"),
+        ("honua_features", "server_id", "TEXT"),
+        ("honua_features", "has_read_names", "INTEGER"),
+        ("honua_features", "min_x", "DOUBLE"),
+        ("honua_features", "min_y", "DOUBLE"),
+        ("honua_features", "max_x", "DOUBLE"),
+        ("honua_features", "max_y", "DOUBLE"),
+    ];
+
     internal static async Task EnsureMigrationsAsync(SqliteConnection connection, CancellationToken ct)
     {
         await using (var pragmaCmd = connection.CreateCommand())
@@ -220,24 +234,18 @@ CREATE TABLE IF NOT EXISTS honua_feature_attribute_columns (
             await createAttrMapCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_feature_layers", "feature_table_name", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "geom", "BLOB", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "expires_at_utc", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "download_id", "TEXT", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "server_id", "TEXT", ct).ConfigureAwait(false);
+        foreach (var (table, column, type) in MigrationColumns)
+        {
+            await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, table, column, type, ct).ConfigureAwait(false);
+        }
+
         await ExecuteReplicaCommandAsync(
             connection,
-            "CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;",
+            """
+            CREATE INDEX IF NOT EXISTS idx_honua_features_server_id ON honua_features(layer_key, server_id) WHERE server_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_honua_features_unread_names ON honua_features(layer_key) WHERE has_read_names IS NULL;
+            """,
             ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "has_read_names", "INTEGER", ct).ConfigureAwait(false);
-        await ExecuteReplicaCommandAsync(
-            connection,
-            "CREATE INDEX IF NOT EXISTS idx_honua_features_unread_names ON honua_features(layer_key) WHERE has_read_names IS NULL;",
-            ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "min_y", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_x", "DOUBLE", ct).ConfigureAwait(false);
-        await OfflineSqliteConnectionFactory.EnsureColumnExistsAsync(connection, "honua_features", "max_y", "DOUBLE", ct).ConfigureAwait(false);
         await BackfillMissingFeatureNamesAsync(connection, ct).ConfigureAwait(false);
         await BackfillMissingOgcFeatureTablesAsync(connection, ct).ConfigureAwait(false);
     }
@@ -414,45 +422,10 @@ LIMIT 1;
     }
 
     /// <summary>Returns all non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID.</summary>
-    public async Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default)
+    public Task<IReadOnlyList<string>> GetFeaturesAsync(string layerKey, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
-
-        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.query", ActivityKind.Internal);
-        activity?.SetTag("layer_key", layerKey);
-
-        await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
-        var connection = lease.Connection;
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT feature_json
-FROM honua_features
-WHERE layer_key = $layer_key
-  AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
-ORDER BY object_id ASC;
-";
-        command.Parameters.AddWithValue("$layer_key", layerKey);
-        await AddExpiryParametersAsync(connection, command, layerKey, ct).ConfigureAwait(false);
-
-        var items = new List<string>();
-        try
-        {
-            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                items.Add(reader.GetString(0));
-            }
-
-            MobileStorageTelemetry.RecordQuery("success");
-            return items;
-        }
-        catch (SqliteException ex)
-        {
-            MobileStorageTelemetry.RecordQuery("failure");
-            activity?.SetStatus(ActivityStatusCode.Error);
-            throw GeoPackageStorageProblems.QueryFailed(ex);
-        }
+        return ReadFeaturesAsync(layerKey, limit: null, offset: 0, "honua.mobile.storage.feature.query", ct);
     }
 
     /// <summary>Streams non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID without materializing the full layer in memory.</summary>
@@ -520,7 +493,7 @@ ORDER BY object_id ASC;
     }
 
     /// <summary>Returns a bounded page of non-expired cached JSON features for <paramref name="layerKey"/> ordered by object ID.</summary>
-    public async Task<IReadOnlyList<string>> GetFeaturesPageAsync(
+    public Task<IReadOnlyList<string>> GetFeaturesPageAsync(
         string layerKey,
         int limit,
         int offset = 0,
@@ -529,30 +502,46 @@ ORDER BY object_id ASC;
         ArgumentException.ThrowIfNullOrWhiteSpace(layerKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        return ReadFeaturesAsync(layerKey, limit, offset, "honua.mobile.storage.feature.query.page", ct);
+    }
 
-        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity("honua.mobile.storage.feature.query.page", ActivityKind.Internal);
+    private async Task<IReadOnlyList<string>> ReadFeaturesAsync(
+        string layerKey, int? limit, int offset, string activityName, CancellationToken ct)
+    {
+        using var activity = MobileStorageTelemetry.ActivitySource.StartActivity(activityName, ActivityKind.Internal);
         activity?.SetTag("layer_key", layerKey);
-        activity?.SetTag("limit", limit);
-        activity?.SetTag("offset", offset);
+        if (limit.HasValue)
+        {
+            activity?.SetTag("limit", limit.Value);
+            activity?.SetTag("offset", offset);
+        }
 
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
 
         await using var command = connection.CreateCommand();
-        command.CommandText = @"
-SELECT feature_json
-FROM honua_features
-WHERE layer_key = $layer_key
-  AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
-ORDER BY object_id ASC
-LIMIT $limit OFFSET $offset;
-";
+        command.CommandText = limit.HasValue
+            ? """
+              SELECT feature_json FROM honua_features
+              WHERE layer_key = $layer_key
+                AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
+              ORDER BY object_id ASC LIMIT $limit OFFSET $offset;
+              """
+            : """
+              SELECT feature_json FROM honua_features
+              WHERE layer_key = $layer_key
+                AND (expires_at_utc IS NULL OR expires_at_utc > $now_utc OR object_id IN (SELECT value FROM json_each($edited_object_ids)))
+              ORDER BY object_id ASC;
+              """;
         command.Parameters.AddWithValue("$layer_key", layerKey);
         await AddExpiryParametersAsync(connection, command, layerKey, ct).ConfigureAwait(false);
-        command.Parameters.AddWithValue("$limit", limit);
-        command.Parameters.AddWithValue("$offset", offset);
+        if (limit.HasValue)
+        {
+            command.Parameters.AddWithValue("$limit", limit.Value);
+            command.Parameters.AddWithValue("$offset", offset);
+        }
 
-        var items = new List<string>(Math.Min(limit, 1024));
+        var items = new List<string>(limit.HasValue ? Math.Min(limit.Value, 1024) : 0);
         try
         {
             await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);

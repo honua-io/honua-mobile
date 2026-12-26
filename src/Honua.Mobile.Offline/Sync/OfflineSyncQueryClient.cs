@@ -129,20 +129,42 @@ public sealed class OfflineSyncQueryClient : IHonuaFeatureQueryClient
     }
 
     private static bool IsRepeatedPage(IReadOnlyList<FeatureRecord> previous, IReadOnlyList<FeatureRecord> current)
-        => current.Count > 0 && current.Count == previous.Count &&
-           current.Zip(previous).All(pair => IsSameFeature(pair.First, pair.Second));
+    {
+        if (current.Count == 0 || current.Count != previous.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < current.Count; i++)
+        {
+            if (!IsSameFeature(current[i], previous[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
-        => first.Id == second.Id &&
-           first.Attributes.Count == second.Attributes.Count &&
-           first.Attributes.All(attribute =>
-               second.Attributes.TryGetValue(attribute.Key, out var value) && JsonElement.DeepEquals(attribute.Value, value)) &&
-           (first.Geometry, second.Geometry) switch
-           {
-               ({ } firstGeometry, { } secondGeometry) => JsonElement.DeepEquals(firstGeometry, secondGeometry),
-               (null, null) => true,
-               _ => false,
-           };
+    {
+        if (first.Id != second.Id || first.Attributes.Count != second.Attributes.Count)
+        {
+            return false;
+        }
+
+        foreach (var (key, value) in first.Attributes)
+        {
+            if (!second.Attributes.TryGetValue(key, out var other) || !JsonElement.DeepEquals(value, other))
+            {
+                return false;
+            }
+        }
+
+        return first.Geometry is { } a && second.Geometry is { } b
+            ? JsonElement.DeepEquals(a, b)
+            : first.Geometry is null && second.Geometry is null;
+    }
 
     /// <summary>
     /// Asks for some features of a download again. A feature that left the area or the filter of the download does not
