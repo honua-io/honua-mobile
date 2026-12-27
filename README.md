@@ -20,7 +20,7 @@ field workflow UX on top of this runtime.
 
 ## Status
 
-Pre-1.0, alpha. Package contracts can still change between releases — see the
+Pre-1.0. All five `Honua.Mobile.*` packages are published at `0.1.0` on nuget.org; package contracts can still change before `1.0` — see the
 [SDK Contract Stability Roadmap](docs/guides/sdk-contract-stability.md) for the
 alpha → beta → stable exit criteria and
 [docs/guides/mobile-sdk-backlog-roadmap.md](docs/guides/mobile-sdk-backlog-roadmap.md)
@@ -31,11 +31,11 @@ implemented vs. planned) is in [docs/features/README.md](docs/features/README.md
 
 | Package | Purpose | Published |
 |---------|---------|-----------|
-| **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
-| **Honua.Mobile.Offline** | Composable SQLite offline stores that need a key unless the app opts out (`OfflineDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline) |
-| **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Maui) |
-| **Honua.Mobile.Maui.Maps** | MAUI map control with a bundled MapLibre host for Android, iOS, Mac Catalyst and Windows | Planned for the next public Mobile release |
-| **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | Public release target: [nuget.org](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
+| **Honua.Mobile.Sdk** | Mobile transport, endpoint security, SPKI certificate pinning, reusable `HonuaAuthHttpMessageHandler`, gRPC feature client, opt-in GeoServices compatibility, and SDK scene metadata adapter | [nuget.org (`0.1.0`)](https://www.nuget.org/packages/Honua.Mobile.Sdk), from signed `mobile-dotnet-v*` tags |
+| **Honua.Mobile.Offline** | Composable SQLite offline stores that need a key unless the app opts out (`OfflineDocumentOutboxStore`, `NativeReplicaFeatureStore`, `OfflineCatalogStore`, `OfflineSyncQueueStore`, `SqliteXyzTileStore`), `GeoPackageSyncStore` facade, SDK sync adapters, and map/scene package downloads | [nuget.org (`0.1.0`)](https://www.nuget.org/packages/Honua.Mobile.Offline) |
+| **Honua.Mobile.Maui** | MAUI service registration, DI extensions, native display boundaries, device location/geofencing, and mobile exception reporting | [nuget.org (`0.1.0`)](https://www.nuget.org/packages/Honua.Mobile.Maui) |
+| **Honua.Mobile.Maui.Maps** | MAUI map control with a bundled MapLibre host for Android, iOS, Mac Catalyst and Windows | [nuget.org (`0.1.0`)](https://www.nuget.org/packages/Honua.Mobile.Maui.Maps) |
+| **Honua.Mobile.Offline.Tasks** | Offline assigned work, durable commands and asset-linked request replay | [nuget.org (`0.1.0`)](https://www.nuget.org/packages/Honua.Mobile.Offline.Tasks). Requires the .NET 11 Field SDK with asset-request support. |
 
 Registry links are release evidence, not promises: use a version only when it
 appears at the linked public registry. The release workflow fails closed until

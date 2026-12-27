@@ -4,7 +4,7 @@
 **reusable cross-platform mobile GIS runtime** for Honua Server — designed for
 field collection, inspection, routing, offline viewers, 3D/AR, and third-party
 MAUI apps, composable directly with `Honua.Sdk.*` packages and proved in
-production by vertical apps such as `honua-field-app`.
+production by vertical apps such as `honua-field`.
 
 The mobile packages own mobile-specific runtime concerns:
 
@@ -22,7 +22,7 @@ The mobile packages own mobile-specific runtime concerns:
   device location/geofencing, native display boundaries, and exception reporting.
 
 Vertical workflow UX (capture screens, draft/outbox presentation, conflict
-dialogs, phone/tablet layouts) belongs in vertical apps like `honua-field-app`.
+dialogs, phone/tablet layouts) belongs in vertical apps like `honua-field`.
 Platform-neutral server API clients (routing, geocoding, catalog, admin, field
 form schemas/validation, geometry/CRS) belong in `Honua.Sdk.*` and compose with
 mobile auth via `AddHonuaMobileAuthHandler()` or

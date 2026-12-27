@@ -12,12 +12,13 @@ the same ownership map without referencing mobile assemblies.
 
 | Mobile baseline | Shared SDK baseline | Status |
 |-----------------|---------------------|--------|
-| `honua-mobile` source packages from `main` after #68 plus scene, field, and feature adapter work | `Honua.Sdk.*` `0.1.15-alpha.1` | Fixture-level compatibility for shared feature, attachment, source, edit, routing, scene, field, and offline contracts |
+| `Honua.Mobile.*` `0.1.0` (see `<PackageVersion>` in `Directory.Build.props`) | `Honua.Sdk.*` `7.0.0` (pinned via `HonuaSdkDotNetTrainVersion` in `Directory.Build.props`) | Published package baseline; fixture resolves `$(HonuaSdkDotNetTrainVersion)` automatically |
 
-`honua-mobile` does not currently publish versioned NuGet packages. Until it
-does, compatibility is stated as source-baseline compatibility against the
-published shared SDK package versions above. When mobile packages gain
-`PackageVersion`, add rows here before changing public DTO ownership.
+All five `Honua.Mobile.*` packages are published at `0.1.0` on nuget.org and
+consume the `Honua.Sdk.*` train pinned in `Directory.Build.props`. Add a row
+here whenever the pinned SDK train advances or public DTO ownership changes.
+The original `#48` baseline targeted `Honua.Sdk.*` `0.1.15-alpha.1` prior to
+published mobile packages.
 
 ## Ownership Map
 
@@ -26,7 +27,7 @@ published shared SDK package versions above. When mobile packages gain
 | Feature query requests/results | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions` | `HonuaMobileSdkFeatureClient` uses SDK-native query paths; legacy mobile DTOs remain compatibility shims. |
 | Feature edit envelopes/results | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions` | `HonuaMobileSdkFeatureClient` and offline uploads use SDK-native edit paths where supported; OGC merge-patch remains a compatibility shim. |
 | Feature attachment operations | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions` | Mobile exposes `IHonuaFeatureAttachmentClient` through adapters only; no mobile-local attachment DTOs. |
-| Geometry and spatial references | Split pending SDK geometry package | Keep mobile coordinates at platform edges until SDK geometry contracts graduate. |
+| Geometry and spatial references | `honua-sdk-dotnet` / `Honua.Sdk.Geometry` | Consumed by `Honua.Mobile.Offline`, `Honua.Mobile.Maui`, and `Honua.Mobile.Maui.Maps` at the pinned SDK train; mobile keeps platform coordinate types only at MAUI edges. |
 | Offline sync state, journals, conflicts | `Honua.Sdk.Abstractions` (`Honua.Sdk.Offline.Abstractions` namespace) plus mobile runtime adapters | Mobile owns native queue persistence, scheduling, and GeoPackage behavior; SDK owns portable manifests, journals, checkpoints, retry checkpoints, and conflict envelopes. |
 | Form-related feature schemas and field workflows | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions` plus `Honua.Sdk.Field` | SDK owns provider-neutral source fields, form schema, validation, calculated fields, duplicate detection, and record workflow. Mobile owns rendering, capture UX, local media paths, GPS acquisition, DI, and offline adapter integration. |
 | Scene metadata and offline scene packages | `honua-sdk-dotnet` / `Honua.Sdk.Abstractions.Scenes` plus `Honua.Sdk.Scenes` | Mobile owns renderers, downloads, local storage, and display lifecycle. |
@@ -91,11 +92,12 @@ published shared SDK package versions above. When mobile packages gain
   compatibility wrapper until the SDK owns that operation.
 - Routing is SDK-only: the mobile routing facade and its location-provider
   helpers were removed (see [field runtime scope](field-runtime-scope.md)).
-- #55 consumes SDK scene metadata and package manifest contracts from
-  `Honua.Sdk.*` `0.1.15-alpha.1`; mobile keeps downloader, GeoPackage catalog,
+- #55 originally consumed SDK scene metadata and package manifest contracts from
+  `Honua.Sdk.*` `0.1.15-alpha.1` (now tracking `HonuaSdkDotNetTrainVersion`); mobile keeps downloader, GeoPackage catalog,
   display, and renderer lifecycle code.
-- #56 consumes SDK field contracts from `Honua.Sdk.Field` `0.1.15-alpha.1`;
+- #56 originally consumed SDK field contracts from `Honua.Sdk.Field` `0.1.15-alpha.1`
+  (now tracking `HonuaSdkDotNetTrainVersion`);
   mobile keeps field rendering/capture UX, local media paths, GPS acquisition,
   DI, and offline adapter integration.
-- Once a mobile package version exists, add it to the compatibility table and
-  fixture before changing public model ownership.
+- Update the compatibility table above and the fixture before changing public
+  model ownership.
