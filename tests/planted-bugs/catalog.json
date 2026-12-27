@@ -439,8 +439,8 @@
   {
     "id": "fence-is-a-circle",
     "file": "src/Honua.Mobile.Maui/Location/GeofenceRegionEvaluator.cs",
-    "text": "LocalPlane.CreateGeometry(_toLocalMeters.Transform(binding.Definition.Geometry)),",
-    "replacement": "LocalPlane.CreateGeometry(_toLocalMeters.Transform(binding.Definition.Geometry.Envelope)),",
+    "text": "var unwrapped = UnwrapGeometryAroundLongitude(binding.Definition.Geometry, _centerLongitude);",
+    "replacement": "var unwrapped = UnwrapGeometryAroundLongitude(binding.Definition.Geometry.Envelope, _centerLongitude);",
     "tests": [
       "Honua.Mobile.Maui.Tests.HonuaDeviceLocationTests.LShapedFence_FiresOnRealBoundary"
     ]
