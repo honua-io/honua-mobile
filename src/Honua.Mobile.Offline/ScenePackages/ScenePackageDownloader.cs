@@ -27,6 +27,12 @@ namespace Honua.Mobile.Offline.ScenePackages;
 public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
 {
     private static readonly TimeSpan ProgressReportInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly HonuaMobileOfflineJsonContext IndentedManifestJsonContext = new(new JsonSerializerOptions
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+    });
     private readonly HttpClient _httpClient;
     private readonly IGeoPackageSyncStore _syncStore;
 
@@ -505,7 +511,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         await JsonSerializer.SerializeAsync(
             stream,
             manifest,
-            HonuaMobileScenePackageJsonContext.Default.HonuaScenePackageManifest,
+            IndentedManifestJsonContext.HonuaScenePackageManifest,
             ct).ConfigureAwait(false);
     }
 
