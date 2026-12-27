@@ -533,7 +533,12 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
     /// and is not claimed again until <paramref name="delay"/> has passed. One that already has an outcome keeps it.
     /// </summary>
     public Task ReleaseClaimAsync(string operationId, TimeSpan delay, CancellationToken ct = default)
-        => UpdateOperationAsync(
+    {
+        var now = Now;
+        var nextAttempt = delay <= TimeSpan.Zero
+            ? (object)DBNull.Value
+            : ToDbTimestamp(now + AddJitter(delay, DateTimeOffset.MaxValue - now));
+        return UpdateOperationAsync(
             operationId,
             """
             status = CASE WHEN retry_count > 0 THEN 'retry' ELSE 'pending' END,
@@ -542,7 +547,8 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             """,
             ct,
             condition: "status = 'in_progress'",
-            ("$next_attempt_at_utc", delay <= TimeSpan.Zero ? DBNull.Value : ToDbTimestamp(Now + AddJitter(delay))));
+            ("$next_attempt_at_utc", nextAttempt));
+    }
 
     /// <summary>
     /// Records a failure for an operation. A permanent failure counts as an attempt; a retryable one is queued
@@ -610,9 +616,11 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
             """;
         update.Parameters.AddWithValue("$operation_id", operationId);
         update.Parameters.AddWithValue("$last_error", failureReason);
+        var now = Now;
+        var retryDelay = BackOff(retryAfterUtc - now, previousRetries, DateTimeOffset.MaxValue - now);
         update.Parameters.AddWithValue(
             "$next_attempt_at_utc",
-            ToDbTimestamp(Now + BackOff(retryAfterUtc - Now, previousRetries)));
+            ToDbTimestamp(now + retryDelay));
         await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
@@ -625,20 +633,45 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
 
     internal DateTimeOffset Now => _connectionFactory.Options.TimeProvider.GetUtcNow();
 
-    private static TimeSpan BackOff(TimeSpan requestedDelay, int previousRetries)
+    private static TimeSpan BackOff(TimeSpan requestedDelay, int previousRetries, TimeSpan maxDelay)
     {
-        if (requestedDelay <= TimeSpan.Zero)
+        if (requestedDelay <= TimeSpan.Zero || maxDelay <= TimeSpan.Zero)
         {
             return TimeSpan.Zero;
         }
 
         var ceiling = requestedDelay > MaximumRetryDelay ? requestedDelay : MaximumRetryDelay;
-        var grown = requestedDelay.TotalMilliseconds * Math.Pow(2, previousRetries);
-        return AddJitter(TimeSpan.FromMilliseconds(Math.Min(grown, ceiling.TotalMilliseconds)));
+        if (ceiling > maxDelay)
+        {
+            ceiling = maxDelay;
+        }
+
+        var clampedRetries = Math.Clamp(previousRetries, 0, 62);
+        var grownMs = requestedDelay.TotalMilliseconds * Math.Pow(2, clampedRetries);
+        var baseMs = double.IsFinite(grownMs)
+            ? Math.Min(grownMs, ceiling.TotalMilliseconds)
+            : ceiling.TotalMilliseconds;
+        var baseDelay = baseMs >= maxDelay.TotalMilliseconds
+            ? maxDelay
+            : TimeSpan.FromMilliseconds(baseMs);
+        return AddJitter(baseDelay, maxDelay);
     }
 
-    private static TimeSpan AddJitter(TimeSpan delay)
-        => delay * (1 + (Random.Shared.NextDouble() * MaximumJitterFraction));
+    private static TimeSpan AddJitter(TimeSpan delay, TimeSpan maxDelay)
+    {
+        if (delay <= TimeSpan.Zero || maxDelay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var jitteredMs = delay.TotalMilliseconds * (1 + (Random.Shared.NextDouble() * MaximumJitterFraction));
+        if (!double.IsFinite(jitteredMs) || jitteredMs >= maxDelay.TotalMilliseconds)
+        {
+            return maxDelay;
+        }
+
+        return TimeSpan.FromMilliseconds(jitteredMs);
+    }
 
     internal static string ToDbTimestamp(DateTimeOffset value)
         => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);

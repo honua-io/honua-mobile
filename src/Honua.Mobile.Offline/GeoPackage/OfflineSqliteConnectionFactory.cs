@@ -373,7 +373,8 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
                 command.CommandText =
                     "ATTACH DATABASE $path AS honua_encrypted KEY '" + encryptionKey.Replace("'", "''", StringComparison.Ordinal) + "';"
                     + "SELECT sqlcipher_export('honua_encrypted');"
-                    + "DETACH DATABASE honua_encrypted;";
+                    + "DETACH DATABASE honua_encrypted;"
+                    + "PRAGMA wal_checkpoint(TRUNCATE);";
                 command.Parameters.AddWithValue("$path", tempPath);
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }

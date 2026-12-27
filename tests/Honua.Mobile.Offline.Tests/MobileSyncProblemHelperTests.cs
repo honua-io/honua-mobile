@@ -11,11 +11,10 @@ namespace Honua.Mobile.Offline.Tests;
 
 public sealed class MobileSyncProblemHelperTests
 {
-    // The stable per-feature applyEdits classification codes published by Honua Server (#2251).
+    // Per-feature applyEdits classification codes published by Honua Server (honua-server #12522).
     [Theory]
-    [InlineData(1002)] // not found (update target gone)
-    [InlineData(1003)] // delete-delete conflict
-    [InlineData(1004)] // update-update (optimistic concurrency) conflict
+    [InlineData(1011)] // not found (update or delete target missing)
+    [InlineData(3002)] // update-update (optimistic concurrency) conflict
     [InlineData(409)]  // transport-level conflict
     [InlineData(412)]  // precondition failed
     public void FromErrorCode_ConflictClasses_AreClassifiedAsConflict(int code)
@@ -27,8 +26,8 @@ public sealed class MobileSyncProblemHelperTests
     }
 
     [Theory]
-    [InlineData(1005)] // locked
-    [InlineData(1008)] // rolled back because a sibling failed under rollbackOnFailure
+    [InlineData(3003)] // locked
+    [InlineData(1003)] // rolled back because a sibling failed under rollbackOnFailure
     public void FromErrorCode_TransientClasses_AreRetryable(int code)
     {
         var problem = MobileSyncProblemHelper.FromErrorCode(code, message: null);
@@ -39,9 +38,14 @@ public sealed class MobileSyncProblemHelperTests
 
     [Theory]
     [InlineData(1000)] // generic / unexpected
-    [InlineData(1001)] // invalid object id
-    [InlineData(1006)] // validation failed
     [InlineData(1007)] // not permitted
+    [InlineData(3001)] // invalid object id
+    [InlineData(3004)] // validation failed
+    [InlineData(3005)] // commit outcome unknown (do not blindly retry)
+    [InlineData(1002)] // old not-found code (now published table: geometry missing m-values)
+    [InlineData(1004)] // old update-conflict code (now published table: geometry update not allowed)
+    [InlineData(1005)] // old locked code (now published table: true curve update not allowed)
+    [InlineData(1008)] // old rollback code (now published table: adding attachment failed)
     public void FromErrorCode_RequestShapeClasses_AreFatal(int code)
     {
         var problem = MobileSyncProblemHelper.FromErrorCode(code, message: null);
@@ -67,8 +71,11 @@ public sealed class MobileSyncProblemHelperTests
 
     [Theory]
     [InlineData(HttpStatusCode.OK, 1019, MobileSyncProblemCategory.InvalidOperation)]
-    [InlineData(HttpStatusCode.OK, 1004, MobileSyncProblemCategory.Conflict)]
-    [InlineData(HttpStatusCode.OK, 1005, MobileSyncProblemCategory.Transport)]
+    [InlineData(HttpStatusCode.OK, 1011, MobileSyncProblemCategory.Conflict)]
+    [InlineData(HttpStatusCode.OK, 3002, MobileSyncProblemCategory.Conflict)]
+    [InlineData(HttpStatusCode.OK, 3003, MobileSyncProblemCategory.Transport)]
+    [InlineData(HttpStatusCode.OK, 1003, MobileSyncProblemCategory.Transport)]
+    [InlineData(HttpStatusCode.OK, 3005, MobileSyncProblemCategory.InvalidOperation)]
     [InlineData(HttpStatusCode.OK, null, MobileSyncProblemCategory.InvalidOperation)]
     [InlineData(HttpStatusCode.Conflict, 409, MobileSyncProblemCategory.Conflict)]
     [InlineData(HttpStatusCode.Unauthorized, 401, MobileSyncProblemCategory.Authentication)]

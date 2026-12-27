@@ -130,7 +130,7 @@ public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(documents);
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -305,7 +305,7 @@ public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
         };
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         if (!await DocumentMatchesAsync(connection, transaction, collection, document.Id, expectedDocumentJson, ct)
             .ConfigureAwait(false))
         {
@@ -342,7 +342,7 @@ public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
     {
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         if (compare && !await DocumentMatchesAsync(connection, transaction, collection, documentId, expectedJson, ct).ConfigureAwait(false))
         {
             return false;
@@ -384,7 +384,7 @@ public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
         var payloadDigest = SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         await using (var existing = connection.CreateCommand())
         {
             existing.Transaction = transaction;
@@ -446,7 +446,7 @@ public sealed class OfflineDocumentOutboxStore : IDisposable, IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
         await using var lease = await _connectionFactory.LeaseConnectionAsync(ct).ConfigureAwait(false);
         var connection = lease.Connection;
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         var now = _connectionFactory.Options.TimeProvider.GetUtcNow();
         var token = Guid.NewGuid().ToString("N");
         await using var command = connection.CreateCommand();

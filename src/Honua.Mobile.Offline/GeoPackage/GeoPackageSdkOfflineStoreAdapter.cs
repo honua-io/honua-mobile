@@ -698,11 +698,15 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             geometry = geometryElement.Clone();
         }
 
-        if (attributes.TryGetValue("objectid", out var objectIdElement) && objectIdElement.TryGetInt64(out var parsedObjectId))
+        if (attributes.TryGetValue("objectid", out var objectIdElement) &&
+            objectIdElement.ValueKind == JsonValueKind.Number &&
+            objectIdElement.TryGetInt64(out var parsedObjectId))
         {
             objectId = parsedObjectId;
         }
-        else if (attributes.TryGetValue("OBJECTID", out objectIdElement) && objectIdElement.TryGetInt64(out parsedObjectId))
+        else if (attributes.TryGetValue("OBJECTID", out objectIdElement) &&
+                 objectIdElement.ValueKind == JsonValueKind.Number &&
+                 objectIdElement.TryGetInt64(out parsedObjectId))
         {
             objectId = parsedObjectId;
         }
@@ -723,7 +727,13 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
             return new Dictionary<string, JsonElement>();
         }
 
-        return element.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            result[property.Name] = property.Value.Clone();
+        }
+
+        return result;
     }
 
     private static IReadOnlyList<long> ParseDeleteCsv(string? deletesCsv)
@@ -808,32 +818,7 @@ public sealed class GeoPackageSdkOfflineStoreAdapter :
         => page.Source.Schema?.SpatialReference ?? page.Result.Extent?.Crs;
 
     private static bool TryReadEpsgCode(string? crs, out int epsgCode)
-    {
-        if (string.IsNullOrWhiteSpace(crs))
-        {
-            epsgCode = 0;
-            return false;
-        }
-
-        var trimmed = crs.Trim();
-        const string epsgPrefix = "EPSG:";
-        var epsgIndex = trimmed.LastIndexOf(epsgPrefix, StringComparison.OrdinalIgnoreCase);
-        if (epsgIndex >= 0 &&
-            int.TryParse(trimmed.AsSpan(epsgIndex + epsgPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out epsgCode))
-        {
-            return true;
-        }
-
-        const string ogcCrsPrefix = "http://www.opengis.net/def/crs/EPSG/0/";
-        if (trimmed.StartsWith(ogcCrsPrefix, StringComparison.OrdinalIgnoreCase) &&
-            int.TryParse(trimmed.AsSpan(ogcCrsPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out epsgCode))
-        {
-            return true;
-        }
-
-        epsgCode = 0;
-        return false;
-    }
+        => NativeReplicaFeatureStore.TryExtractEpsgCode(crs, out epsgCode);
 
     private static string SerializeJson(Action<Utf8JsonWriter> writeJson)
     {

@@ -13,39 +13,39 @@ using Honua.Sdk.Grpc;
 namespace Honua.Mobile.Offline.Sync;
 
 /// <summary>
-/// Stable per-feature <c>applyEdits</c> error-classification codes published by Honua Server in
-/// the HTTP-200 edit result envelope (honua-server <c>GeoServicesEditErrorCodes</c>, #2251). These
-/// are a documented contract: a code never changes meaning once published, so clients branch on the
-/// code rather than parsing the (sanitized, free-form) error description.
+/// Per-feature <c>applyEdits</c> error-classification codes published by Honua Server in the
+/// HTTP-200 edit result envelope (honua-server <c>GeoServicesEditErrorCodes</c>, renumbered in
+/// honua-server #12522 to align with the published feature service error table and Honua-specific
+/// 3001-3005 codes). Clients branch on these codes rather than parsing sanitized error text.
 /// </summary>
 internal static class GeoServicesEditErrorCodes
 {
     /// <summary>Unclassified / fallback failure (unexpected provider error).</summary>
     public const int Generic = 1000;
 
-    /// <summary>Update/delete object id missing, non-numeric, or unresolvable (request-shape error).</summary>
-    public const int InvalidObjectId = 1001;
-
-    /// <summary>The update target feature does not exist (or is hidden by row-level security).</summary>
-    public const int NotFound = 1002;
-
-    /// <summary>Delete conflict: the delete target was already removed, typically by another writer.</summary>
-    public const int DeleteConflict = 1003;
-
-    /// <summary>Update conflict: optimistic-concurrency/version mismatch — the row changed since read.</summary>
-    public const int UpdateConflict = 1004;
-
-    /// <summary>The feature is locked by another editor/session (HTTP 423 semantics).</summary>
-    public const int Locked = 1005;
-
-    /// <summary>Invalid attributes/geometry, attribute-rule, or contingent-value violation (request-shape error).</summary>
-    public const int ValidationFailed = 1006;
+    /// <summary>Rolled back because a sibling operation failed under <c>rollbackOnFailure=true</c>.</summary>
+    public const int RolledBack = 1003;
 
     /// <summary>Denied by an owner-based edit policy.</summary>
     public const int NotPermitted = 1007;
 
-    /// <summary>Rolled back because a sibling operation failed under <c>rollbackOnFailure=true</c>.</summary>
-    public const int RolledBack = 1008;
+    /// <summary>The target feature for an update or delete does not exist (or is hidden by row-level security).</summary>
+    public const int NotFound = 1011;
+
+    /// <summary>Update/delete object id missing, non-numeric, or unresolvable (request-shape error).</summary>
+    public const int InvalidObjectId = 3001;
+
+    /// <summary>Update conflict: optimistic-concurrency/version mismatch — the row changed since read.</summary>
+    public const int UpdateConflict = 3002;
+
+    /// <summary>The feature is locked by another editor/session (HTTP 423 semantics).</summary>
+    public const int Locked = 3003;
+
+    /// <summary>Invalid attributes/geometry, attribute-rule, or contingent-value violation (request-shape error).</summary>
+    public const int ValidationFailed = 3004;
+
+    /// <summary>The outcome of the commit is unknown and must not be blindly retried.</summary>
+    public const int CommitOutcomeUnknown = 3005;
 }
 
 /// <summary>
@@ -177,10 +177,10 @@ public static class MobileSyncProblemHelper
     /// Maps a server edit error code to a sync problem.
     /// </summary>
     /// <remarks>
-    /// Handles both transport-level HTTP status codes (409/412/429/5xx) and the stable
+    /// Handles both transport-level HTTP status codes (409/412/429/5xx) and the
     /// per-feature <c>applyEdits</c> classification codes Honua Server emits inside an HTTP-200
-    /// result envelope (<see cref="GeoServicesEditErrorCodes"/>, honua-server #2251). The
-    /// conflict classes (delete-delete, update-update, not-found) are routed to
+    /// result envelope (<see cref="GeoServicesEditErrorCodes"/>, honua-server #12522). The
+    /// conflict classes (not-found on update/delete, update-update) are routed to
     /// <see cref="MobileSyncProblemCategory.Conflict"/> so they flow through conflict
     /// resolution instead of being dropped as fatal; transient classes (locked, rolled-back)
     /// are marked retryable.
@@ -193,7 +193,6 @@ public static class MobileSyncProblemHelper
         // Per-feature applyEdits conflict classes: surface as Conflict so the offline engine
         // reconciles them rather than discarding the edit as a fatal failure.
         if (code is GeoServicesEditErrorCodes.NotFound
-                 or GeoServicesEditErrorCodes.DeleteConflict
                  or GeoServicesEditErrorCodes.UpdateConflict
                  or 409 or 412)
         {
@@ -225,9 +224,8 @@ public static class MobileSyncProblemHelper
                 Retryable: true);
         }
 
-        // Remaining per-feature classes (generic, invalid-object-id, validation, not-permitted)
-        // and any other non-success code are request-shape/authorization failures that will not
-        // succeed on a blind retry.
+        // Remaining per-feature classes (generic, invalid-object-id, validation, not-permitted,
+        // commit-outcome-unknown) and any other non-success code will not safely succeed on a blind retry.
         return new MobileSyncProblem(
             MobileSyncProblemCategory.InvalidOperation,
             message ?? "Fatal error",
