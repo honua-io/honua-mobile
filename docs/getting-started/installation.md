@@ -348,7 +348,7 @@ dotnet build -t:Run -f net11.0-windows10.0.19041.0 # Windows
   must be one of them. A version that you built yourself also needs its folder.
 - **Restore reports NU1605 for `Microsoft.Maui.Controls`**: the installed workload is older
   than the MAUI version that Honua needs. Add the version that the message names, for
-  example `dotnet add package Microsoft.Maui.Controls --version 11.0.10`.
+  example `dotnet add package Microsoft.Maui.Controls --version 11.0.20`.
 - **The Android build fails**: install the platform and build tools for the API level that
   the error names.
 - **The connection test fails**: see

@@ -59,7 +59,7 @@ dotnet new maui -n FieldTutorial
 cd FieldTutorial
 dotnet new nugetconfig
 dotnet nuget add source ../packages --name honua-local --configfile nuget.config
-dotnet add package Microsoft.Maui.Controls --version 11.0.10
+dotnet add package Microsoft.Maui.Controls --version 11.0.20
 dotnet add package Honua.Mobile.Maui.Maps --version 0.1.0-local
 dotnet add package SQLitePCLRaw.bundle_e_sqlcipher --version 2.1.11
 ```
