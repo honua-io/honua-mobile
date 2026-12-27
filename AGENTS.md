@@ -7,7 +7,7 @@ mobile GIS runtime** for .NET MAUI and [Honua Server](https://github.com/honua-i
 built to power field collection, inspection, routing, offline viewers, 3D/AR,
 and third-party MAUI applications. It is designed to compose directly with
 `Honua.Sdk.*` packages and is proved in production by vertical apps such as
-`honua-field-app`. Its MAUI map control renders MapLibre in a platform WebView
+`honua-field`. Its MAUI map control renders MapLibre in a platform WebView
 from the host page in `src/Honua.Mobile.MapHost`.
 
 This repo owns **reusable mobile runtime behavior** and display/app integration:
@@ -133,7 +133,7 @@ NuGet.config                   Package sources (SDK and public Mobile IDs from n
 .github/workflows/             CI (ci.yml, pr-validation.yml), live-server-integration, publish, store dist
 ```
 
-Vertical workflow UX belongs in vertical apps such as `honua-field-app`; routing,
+Vertical workflow UX belongs in vertical apps such as `honua-field`; routing,
 geocoding, and other server APIs compose directly from `Honua.Sdk.*` using
 `HonuaAuthHttpMessageHandler`. See `docs/guides/field-runtime-scope.md`.
 

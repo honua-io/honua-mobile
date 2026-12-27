@@ -91,10 +91,10 @@ dotnet test tests/Honua.Mobile.Smoke.Tests/Honua.Mobile.Smoke.Tests.csproj --fil
 
 ## Package Publish Dry Run
 
-Manual validation can build and pack the four NuGet packages without publish:
+Manual validation can build and pack the five NuGet packages without publish:
 
 ```bash
-gh workflow run publish-dotnet-mobile.yml -f version=0.1.0-alpha.1 -f dry_run=true
+gh workflow run publish-dotnet-mobile.yml -f version=0.1.0 -f dry_run=true
 ```
 
 Publishing remains blocked for manual runs. Actual package publish happens only
