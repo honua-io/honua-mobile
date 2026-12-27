@@ -53,6 +53,7 @@ public sealed class MauiAuditRegressionTests : IDisposable
 
     [Theory]
     [InlineData("postgres://admin:supersecret@db.internal:5432/gis", "admin:supersecret")]
+    [InlineData("postgres://admin:p@ssword123@db.internal:5432/gis", "ssword123")]
     [InlineData("wss://alice:pw123@stream.honua.test/live", "alice:pw123")]
     [InlineData("ftp://field:pass@files.honua.test/pkg", "field:pass")]
     [InlineData("redis://:cachesecret@redis.internal:6379/0", ":cachesecret")]
@@ -63,6 +64,35 @@ public sealed class MauiAuditRegressionTests : IDisposable
         Assert.NotNull(redacted);
         Assert.DoesNotContain(secret, redacted);
         Assert.Contains("[redacted]@", redacted);
+    }
+
+    [Fact]
+    public void MobileExceptionRedactor_RedactsEscapedJsonCredentialsAndPreciseCoordinates()
+    {
+        const string escapedPayload =
+            """{\"password\":\"hunter2\",\"access_token\":\"tok_secret_99\",\"authorization\":\"Bearer bearer_tok_42\",\"cookie\":\"sid=cookie_secret\",\"latitude\":21.3069,\"longitude\":-157.8583,\"lat\":\"+21.3070\"}""";
+
+        var redacted = MobileExceptionRedactor.RedactText(escapedPayload, new MobileExceptionReportingOptions());
+
+        Assert.NotNull(redacted);
+        Assert.DoesNotContain("hunter2", redacted);
+        Assert.DoesNotContain("tok_secret_99", redacted);
+        Assert.DoesNotContain("bearer_tok_42", redacted);
+        Assert.DoesNotContain("cookie_secret", redacted);
+        Assert.DoesNotContain("21.3069", redacted);
+        Assert.DoesNotContain("-157.8583", redacted);
+        Assert.DoesNotContain("21.3070", redacted);
+        Assert.Contains("[redacted]", redacted);
+
+        // Basic user:pass with colon must not leak password after colon.
+        var basicRedacted = MobileExceptionRedactor.RedactText("Basic user:secretpass123", new MobileExceptionReportingOptions());
+        Assert.NotNull(basicRedacted);
+        Assert.DoesNotContain("secretpass123", basicRedacted);
+
+        // Quoted URL without userinfo followed by email field must not falsely redact across quotes.
+        const string jsonWithEmail = """{"url":"https://api.honua.test","email":"alice@example.com"}""";
+        var safeJson = MobileExceptionRedactor.RedactText(jsonWithEmail, new MobileExceptionReportingOptions());
+        Assert.Contains("https://api.honua.test", safeJson);
     }
 
     [Fact]
@@ -244,6 +274,84 @@ public sealed class MauiAuditRegressionTests : IDisposable
                 RegionId = "zone-a",
                 Kind = HonuaGeofenceTransitionKind.Enter,
             }).AsTask());
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+            controller.HandleLifecycleEventAsync(HonuaLocationLifecycleEvent.BatterySaverDisabled).AsTask());
+    }
+
+    [Fact]
+    public async Task GeofenceRegionEvaluator_HandlesWrappedWgs84AntimeridianAndPolarPolygons()
+    {
+        var permissions = new AlwaysBackgroundPermissions();
+        var locationProvider = new FixedLocationProvider(new HonuaDeviceLocation
+        {
+            Coordinate = new HonuaMapCoordinate(0.0, -179.99),
+            AccuracyMeters = 5,
+        });
+        var monitor = new StubGeofenceMonitor();
+        var coordinator = new HonuaDeviceLocationCoordinator(permissions, locationProvider, geofenceMonitor: monitor);
+        var lifecycle = new HonuaBackgroundLocationLifecycleController(coordinator);
+        await using var controller = new HonuaSdkGeofenceWorkflowController(coordinator, lifecycle, []);
+
+        var emitted = new List<HonuaGeofenceWorkflowEvent>();
+        controller.WorkflowEventEmitted += (_, e) => emitted.Add(e);
+
+        var factory = new GeometryFactory();
+        // Standard WGS84 wrapped antimeridian polygon with longitudes in [-180, 180].
+        var wrappedAntimeridian = factory.CreatePolygon(
+        [
+            new Coordinate(179.96, -0.01),
+            new Coordinate(-179.98, -0.01),
+            new Coordinate(-179.98, 0.01),
+            new Coordinate(179.96, 0.01),
+            new Coordinate(179.96, -0.01),
+        ]);
+        // Unwrapped antimeridian polygon whose raw average (180.01) exceeds +180.
+        var unwrappedOver180 = factory.CreatePolygon(
+        [
+            new Coordinate(179.98, -0.01),
+            new Coordinate(180.04, -0.01),
+            new Coordinate(180.04, 0.01),
+            new Coordinate(179.98, 0.01),
+            new Coordinate(179.98, -0.01),
+        ]);
+        // Polar polygon touching +90° latitude.
+        var polar = factory.CreatePolygon(
+        [
+            new Coordinate(-1.0, 89.99),
+            new Coordinate(1.0, 89.99),
+            new Coordinate(1.0, 90.0),
+            new Coordinate(-1.0, 90.0),
+            new Coordinate(-1.0, 89.99),
+        ]);
+
+        var plan = HonuaSdkGeofenceWorkflowController.CreateMonitoringPlan(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions =
+            [
+                new HonuaGeofenceDefinition { GeofenceId = "wrapped-anti", Geometry = wrappedAntimeridian },
+                new HonuaGeofenceDefinition { GeofenceId = "unwrapped-over-180", Geometry = unwrappedOver180 },
+                new HonuaGeofenceDefinition { GeofenceId = "north-pole", Geometry = polar },
+            ],
+        });
+
+        Assert.Equal(3, plan.NativeRequest.Regions.Count);
+        Assert.InRange(Math.Abs(plan.NativeRequest.Regions[0].Center.Longitude), 179.9, 180.0);
+        Assert.InRange(plan.NativeRequest.Regions[1].Center.Longitude, -180.0, -179.9);
+
+        await controller.StartAsync(new HonuaSdkGeofenceWorkflowRequest
+        {
+            Definitions = [new HonuaGeofenceDefinition { GeofenceId = "wrapped-anti", Geometry = wrappedAntimeridian }],
+        });
+        await controller.PublishTransitionAsync(new MauiGeofenceTransition
+        {
+            RegionId = "wrapped-anti",
+            Kind = HonuaGeofenceTransitionKind.Enter,
+            Location = new HonuaDeviceLocation { Coordinate = new HonuaMapCoordinate(0.0, -179.99) },
+        });
+
+        var workflowEvent = Assert.Single(emitted);
+        Assert.Equal(HonuaGeofenceStatus.Inside, workflowEvent.SdkStatus);
     }
 
     [Fact]

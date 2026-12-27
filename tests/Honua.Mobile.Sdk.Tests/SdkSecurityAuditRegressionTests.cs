@@ -51,6 +51,22 @@ public sealed class SdkSecurityAuditRegressionTests
             CertificatePins = [pin],
         });
         Assert.NotNull(handler.SslOptions.RemoteCertificateValidationCallback);
+
+        // Non-null empty or whitespace-only pinnedHosts must throw instead of failing open.
+        Assert.Throws<ArgumentException>(() =>
+            HonuaCertificatePinning.CreateRemoteCertificateValidationCallback([pin], pinnedHosts: []));
+        Assert.Throws<ArgumentException>(() =>
+            HonuaCertificatePinning.CreateRemoteCertificateValidationCallback([pin], pinnedHosts: ["", "   "]));
+        Assert.Throws<ArgumentException>(() =>
+            HonuaCertificatePinning.CreatePinnedSocketsHttpHandler([pin], pinnedHosts: []));
+
+        // Defense-in-depth: even if an empty host set reaches IsTrustedForHost, pinning fails closed.
+        Assert.False(HonuaCertificatePinning.IsTrustedForHost(
+            "api.honua.test",
+            unpinnedCert,
+            SslPolicyErrors.None,
+            [pin],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
     }
 
     [Fact]

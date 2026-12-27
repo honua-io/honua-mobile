@@ -220,19 +220,19 @@ public static partial class MobileExceptionRedactor
         return new string(key.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
     }
 
-    [GeneratedRegex(@"(?<scheme>[a-z][a-z0-9+.-]*://)(?<userinfo>[^/?#\s@]+@)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<scheme>[a-z][a-z0-9+.-]*://)(?<userinfo>[^/?#\s""'<>]+@)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex UrlUserInfoRegex();
 
-    [GeneratedRegex(@"(?<prefix>(?<keyQuote>[""']?)\bauthorization\b\k<keyQuote>\s*[:=]\s*)(?:(?<valQuote>[""'])(?:(?<scheme>bearer|basic)\s+)?[^""']*\k<valQuote>|(?:(?<scheme>bearer|basic)\s+)?[A-Za-z0-9._~+/=-]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<prefix>(?<keyQuote>\\?[""']?)\bauthorization\b\k<keyQuote>\s*[:=]\s*)(?:(?<valQuote>\\[""'])(?:(?<scheme>bearer|basic)\s+)?[^""'\\]*(?:\\(?![""'])[^""'\\]*)*\k<valQuote>|(?<valQuote>[""'])(?:(?<scheme>bearer|basic)\s+)?(?:\\.|[^""'\\])*\k<valQuote>|(?:(?<scheme>bearer|basic)\s+)?[A-Za-z0-9._~+/=:-]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex AuthorizationHeaderRegex();
 
-    [GeneratedRegex(@"\b(?<scheme>bearer|basic)\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b(?<scheme>bearer|basic)\s+[A-Za-z0-9._~+/=:-]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex BearerOrBasicRegex();
 
-    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>(?:set[_-])?cookie)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>[""'])[^""']*\k<quote>|[^\r\n]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<keyQuote>\\?[""']?)\b(?<key>(?:set[_-])?cookie)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>\\[""'])[^""'\\]*(?:\\(?![""'])[^""'\\]*)*\k<quote>|(?<quote>[""'])(?:\\.|[^""'\\])*\k<quote>|[^\r\n]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex CookieHeaderRegex();
 
-    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>access[_-]?token|refresh[_-]?token|id[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|passwd|secret|client[_-]?secret|credential)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>[""'])[^""']*\k<quote>|[^\s,;&""'}\]]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<keyQuote>\\?[""']?)\b(?<key>access[_-]?token|refresh[_-]?token|id[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|passwd|secret|client[_-]?secret|credential)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?:(?<quote>\\[""'])[^""'\\]*(?:\\(?![""'])[^""'\\]*)*\k<quote>|(?<quote>[""'])(?:\\.|[^""'\\])*\k<quote>|[^\s,;&""'}\]]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex SensitiveKeyValueRegex();
 
     [GeneratedRegex(@"(?<prefix>[?&;](?:access[_-]?token|refresh[_-]?token|token|x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?key|accesskey|password|secret|client[_-]?secret|sig|signature|code|key)=)[^&#\s]+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
@@ -241,6 +241,6 @@ public static partial class MobileExceptionRedactor
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*", RegexOptions.None, matchTimeoutMilliseconds: 250)]
     private static partial Regex BareJwtRegex();
 
-    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>lat(?:itude)?|lon(?:gitude)?|lng)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?<valQuote>[""']?)[+-]?\d{1,3}(?:\.\d+)?\k<valQuote>(?!\d)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<keyQuote>\\?[""']?)\b(?<key>lat(?:itude)?|lon(?:gitude)?|lng)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?<valQuote>\\?[""']?)[+-]?\d{1,3}(?:\.\d+)?\k<valQuote>(?!\d)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex PreciseLocationTextRegex();
 }

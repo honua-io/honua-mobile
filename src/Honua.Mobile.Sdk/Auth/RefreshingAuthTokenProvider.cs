@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -367,7 +368,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
     private static DateTimeOffset? ReadExpiresAt(JsonElement payload, DateTimeOffset nowUtc)
     {
         var expiresAt = ReadString(payload, "expiresAtUtc", "expires_at_utc", "expiresAt", "expires_at");
-        if (DateTimeOffset.TryParse(expiresAt, out var parsed))
+        if (DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
         {
             return parsed.ToUniversalTime();
         }

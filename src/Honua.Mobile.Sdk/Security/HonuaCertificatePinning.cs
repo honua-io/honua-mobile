@@ -131,7 +131,10 @@ public static class HonuaCertificatePinning
     /// be determined is always pinned (fail closed).
     /// </param>
     /// <returns>A validation callback, or <see langword="null"/> when pinning is disabled.</returns>
-    /// <exception cref="ArgumentException">Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when any configured pin is empty or not a valid SHA-256 SPKI Base64 digest, or when
+    /// <paramref name="pinnedHosts"/> is non-null and contains no valid host names.
+    /// </exception>
     public static RemoteCertificateValidationCallback? CreateRemoteCertificateValidationCallback(
         IReadOnlyCollection<string> pins,
         IReadOnlyCollection<string>? pinnedHosts = null)
@@ -143,7 +146,7 @@ public static class HonuaCertificatePinning
         }
 
         var normalizedPins = NormalizeAndValidatePins(pins);
-        var normalizedHosts = NormalizeHosts(pinnedHosts);
+        var normalizedHosts = NormalizeHosts(pinnedHosts, nameof(pinnedHosts));
         return (sender, certificate, chain, errors) =>
         {
             var targetHost = (sender as SslStream)?.TargetHostName;
@@ -261,7 +264,7 @@ public static class HonuaCertificatePinning
         }
 
         var host = NormalizeHost(targetHost);
-        if (normalizedPinnedHosts is not null &&
+        if (normalizedPinnedHosts is { Count: > 0 } &&
             host is not null &&
             !normalizedPinnedHosts.Contains(host))
         {
@@ -272,7 +275,9 @@ public static class HonuaCertificatePinning
         return IsTrustedNormalized(leaf, chain, errors, normalizedPins);
     }
 
-    internal static HashSet<string>? NormalizeHosts(IReadOnlyCollection<string>? hosts)
+    internal static HashSet<string>? NormalizeHosts(
+        IReadOnlyCollection<string>? hosts,
+        string paramName = "hosts")
     {
         if (hosts is null)
         {
@@ -287,6 +292,13 @@ public static class HonuaCertificatePinning
             {
                 set.Add(normalized);
             }
+        }
+
+        if (set.Count == 0)
+        {
+            throw new ArgumentException(
+                "pinnedHosts must be null or contain at least one valid host name.",
+                paramName);
         }
 
         return set;

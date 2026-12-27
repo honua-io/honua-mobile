@@ -31,12 +31,13 @@ internal sealed class GeofenceRegionEvaluator
         _centerLongitude = wakeRegion.Center.Longitude;
         _toLocalMeters = CreateLocalMetersTransformation(wakeRegion.Center);
         _beyondWakeRegion = new Coordinate(0, 2 * wakeRegion.RadiusMeters);
+        var unwrapped = UnwrapGeometryAroundLongitude(binding.Definition.Geometry, _centerLongitude);
         _evaluator = new HonuaGeofenceEvaluator(
         [
             new HonuaGeofenceDefinition
             {
                 GeofenceId = binding.GeofenceId,
-                Geometry = LocalPlane.CreateGeometry(_toLocalMeters.Transform(binding.Definition.Geometry)),
+                Geometry = LocalPlane.CreateGeometry(_toLocalMeters.Transform(unwrapped)),
                 BufferDistance = binding.Definition.BufferDistance,
                 ProximityDistance = binding.Definition.ProximityDistance,
             },
@@ -47,8 +48,9 @@ internal sealed class GeofenceRegionEvaluator
 
     public static double GetRadiusMeters(Geometry shape, HonuaMapCoordinate center)
     {
+        var unwrapped = UnwrapGeometryAroundLongitude(shape, center.Longitude);
         var envelope = CreateLocalMetersTransformation(center)
-            .Transform(shape.Factory.ToGeometry(shape.EnvelopeInternal))
+            .Transform(unwrapped.Factory.ToGeometry(unwrapped.EnvelopeInternal))
             .EnvelopeInternal;
         return double.Hypot(
             Math.Max(Math.Abs(envelope.MinX), Math.Abs(envelope.MaxX)),
@@ -65,20 +67,42 @@ internal sealed class GeofenceRegionEvaluator
         => ToLocalMeters(position).Distance(LocalCenter) >= _beyondWakeRegion.Distance(LocalCenter);
 
     private Coordinate ToLocalMeters(HonuaMapCoordinate position)
-    {
-        var deltaLon = position.Longitude - _centerLongitude;
-        if (deltaLon > 180d || deltaLon < -180d)
-        {
-            deltaLon -= 360d * Math.Round(deltaLon / 360d);
-        }
-
-        return _toLocalMeters.Transform(new Coordinate(_centerLongitude + deltaLon, position.Latitude), new Coordinate());
-    }
+        => _toLocalMeters.Transform(
+            new Coordinate(UnwrapLongitude(position.Longitude, _centerLongitude), position.Latitude),
+            new Coordinate());
 
     private HonuaGeofenceEvaluation EvaluateLocal(Coordinate position)
         => _evaluator.Evaluate(new HonuaGeofencePosition { Location = LocalPlane.CreatePoint(position) }, _state)[0];
 
     private static AffineTransformation CreateLocalMetersTransformation(HonuaMapCoordinate center)
-        => AffineTransformation.TranslationInstance(-center.Longitude, -center.Latitude)
-            .Scale(MetersPerDegreeLatitude * Math.Cos(double.DegreesToRadians(center.Latitude)), MetersPerDegreeLatitude);
+    {
+        var clampedLatitude = Math.Clamp(center.Latitude, -90d, 90d);
+        var cosLat = Math.Max(Math.Cos(double.DegreesToRadians(clampedLatitude)), 1e-12);
+        return AffineTransformation.TranslationInstance(-center.Longitude, -clampedLatitude)
+            .Scale(MetersPerDegreeLatitude * cosLat, MetersPerDegreeLatitude);
+    }
+
+    private static Geometry UnwrapGeometryAroundLongitude(Geometry geometry, double centerLongitude)
+    {
+        var copy = geometry.Copy();
+        copy.Apply(new LongitudeUnwrapFilter(centerLongitude));
+        copy.GeometryChanged();
+        return copy;
+    }
+
+    private static double UnwrapLongitude(double longitude, double centerLongitude)
+    {
+        var deltaLon = longitude - centerLongitude;
+        if (deltaLon > 180d || deltaLon < -180d)
+        {
+            deltaLon -= 360d * Math.Round(deltaLon / 360d);
+        }
+
+        return centerLongitude + deltaLon;
+    }
+
+    private sealed class LongitudeUnwrapFilter(double centerLongitude) : ICoordinateFilter
+    {
+        public void Filter(Coordinate coord) => coord.X = UnwrapLongitude(coord.X, centerLongitude);
+    }
 }
