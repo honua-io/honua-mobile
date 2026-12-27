@@ -1122,7 +1122,9 @@ ORDER BY f.object_id ASC;
         if (TryGetDouble(geometry, "xmin", out var minX) &&
             TryGetDouble(geometry, "ymin", out var minY) &&
             TryGetDouble(geometry, "xmax", out var maxX) &&
-            TryGetDouble(geometry, "ymax", out var maxY))
+            TryGetDouble(geometry, "ymax", out var maxY) &&
+            minX <= maxX &&
+            minY <= maxY)
         {
             extent = new FeatureExtent(minX, minY, maxX, maxY);
             return true;
@@ -1139,10 +1141,12 @@ ORDER BY f.object_id ASC;
             var axisCount = bbox.GetArrayLength() / 2;
             if (axisCount >= 2 &&
                 bbox.GetArrayLength() % 2 == 0 &&
-                bbox[0].TryGetDouble(out var minX) &&
-                bbox[1].TryGetDouble(out var minY) &&
-                bbox[axisCount].TryGetDouble(out var maxX) &&
-                bbox[axisCount + 1].TryGetDouble(out var maxY))
+                TryReadFiniteDouble(bbox[0], out var minX) &&
+                TryReadFiniteDouble(bbox[1], out var minY) &&
+                TryReadFiniteDouble(bbox[axisCount], out var maxX) &&
+                TryReadFiniteDouble(bbox[axisCount + 1], out var maxY) &&
+                minX <= maxX &&
+                minY <= maxY)
             {
                 extent = new FeatureExtent(minX, minY, maxX, maxY);
                 return true;
@@ -1161,8 +1165,8 @@ ORDER BY f.object_id ASC;
             geometry.TryGetProperty("coordinates", out var coordinates) &&
             coordinates.ValueKind == JsonValueKind.Array &&
             coordinates.GetArrayLength() >= 2 &&
-            coordinates[0].TryGetDouble(out var x) &&
-            coordinates[1].TryGetDouble(out var y))
+            TryReadFiniteDouble(coordinates[0], out var x) &&
+            TryReadFiniteDouble(coordinates[1], out var y))
         {
             extent = new FeatureExtent(x, y, x, y);
             return true;
@@ -1203,10 +1207,8 @@ ORDER BY f.object_id ASC;
         }
 
         if (coordinates.GetArrayLength() >= 2 &&
-            coordinates[0].ValueKind == JsonValueKind.Number &&
-            coordinates[1].ValueKind == JsonValueKind.Number &&
-            coordinates[0].TryGetDouble(out var x) &&
-            coordinates[1].TryGetDouble(out var y))
+            TryReadFiniteDouble(coordinates[0], out var x) &&
+            TryReadFiniteDouble(coordinates[1], out var y))
         {
             builder.Include(x, y);
             return;
@@ -1218,9 +1220,22 @@ ORDER BY f.object_id ASC;
         }
     }
 
+    private static bool TryReadFiniteDouble(JsonElement element, out double value)
+    {
+        if (element.ValueKind == JsonValueKind.Number &&
+            element.TryGetDouble(out value) &&
+            double.IsFinite(value))
+        {
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
     private static bool TryGetDouble(JsonElement element, string propertyName, out double value)
     {
-        if (element.TryGetProperty(propertyName, out var property) && property.TryGetDouble(out value))
+        if (element.TryGetProperty(propertyName, out var property) && TryReadFiniteDouble(property, out value))
         {
             return true;
         }
@@ -1231,8 +1246,7 @@ ORDER BY f.object_id ASC;
 
     private static long ExtractObjectId(JsonElement root)
     {
-        if (root.TryGetProperty("objectId", out var cacheId) && cacheId.ValueKind == JsonValueKind.Number &&
-            cacheId.TryGetInt64(out var id))
+        if (TryGetInt64(root, "objectId", out var id))
         {
             return id;
         }
@@ -1249,22 +1263,22 @@ ORDER BY f.object_id ASC;
             return id;
         }
 
-        if (root.TryGetProperty("OBJECTID", out var topOid) && topOid.TryGetInt64(out var topId))
+        if (TryGetInt64(root, "OBJECTID", out var topId))
         {
             return topId;
         }
 
-        if (root.TryGetProperty("objectid", out topOid) && topOid.TryGetInt64(out topId))
+        if (TryGetInt64(root, "objectid", out topId))
         {
             return topId;
         }
 
-        if (root.TryGetProperty("ObjectID", out topOid) && topOid.TryGetInt64(out topId))
+        if (TryGetInt64(root, "ObjectID", out topId))
         {
             return topId;
         }
 
-        if (root.TryGetProperty("FID", out topOid) && topOid.TryGetInt64(out topId))
+        if (TryGetInt64(root, "FID", out topId))
         {
             return topId;
         }
@@ -1280,27 +1294,40 @@ ORDER BY f.object_id ASC;
             return false;
         }
 
-        if (attributes.TryGetProperty("OBJECTID", out var oid) && oid.TryGetInt64(out objectId))
+        if (TryGetInt64(attributes, "OBJECTID", out objectId))
         {
             return true;
         }
 
-        if (attributes.TryGetProperty("objectid", out oid) && oid.TryGetInt64(out objectId))
+        if (TryGetInt64(attributes, "objectid", out objectId))
         {
             return true;
         }
 
-        if (attributes.TryGetProperty("ObjectID", out oid) && oid.TryGetInt64(out objectId))
+        if (TryGetInt64(attributes, "ObjectID", out objectId))
         {
             return true;
         }
 
-        if (attributes.TryGetProperty("FID", out oid) && oid.TryGetInt64(out objectId))
+        if (TryGetInt64(attributes, "FID", out objectId))
         {
             return true;
         }
 
         objectId = 0;
+        return false;
+    }
+
+    private static bool TryGetInt64(JsonElement element, string propertyName, out long value)
+    {
+        if (element.TryGetProperty(propertyName, out var property) &&
+            property.ValueKind == JsonValueKind.Number &&
+            property.TryGetInt64(out value))
+        {
+            return true;
+        }
+
+        value = 0;
         return false;
     }
 
@@ -1319,11 +1346,20 @@ ORDER BY f.object_id ASC;
             return true;
         }
 
-        if (element.TryGetProperty("crs", out var crsElement) &&
-            crsElement.ValueKind == JsonValueKind.Object &&
-            TryReadGeoJsonCrs(crsElement, out spatialReference))
+        if (element.TryGetProperty("crs", out var crsElement))
         {
-            return true;
+            if (crsElement.ValueKind == JsonValueKind.Object &&
+                TryReadGeoJsonCrs(crsElement, out spatialReference))
+            {
+                return true;
+            }
+
+            if (crsElement.ValueKind == JsonValueKind.String &&
+                crsElement.GetString() is { } crsString &&
+                TryParseCrsIdentifier(crsString, out spatialReference))
+            {
+                return true;
+            }
         }
 
         spatialReference = default;
@@ -1391,7 +1427,9 @@ ORDER BY f.object_id ASC;
 
     private static bool TryGetInt32(JsonElement element, string propertyName, out int value)
     {
-        if (element.TryGetProperty(propertyName, out var property) && property.TryGetInt32(out value))
+        if (element.TryGetProperty(propertyName, out var property) &&
+            property.ValueKind == JsonValueKind.Number &&
+            property.TryGetInt32(out value))
         {
             return true;
         }
@@ -1685,22 +1723,64 @@ ORDER BY object_id ASC;
         }
 
         var trimmed = crs.Trim();
-        const string epsgPrefix = "EPSG:";
-        var epsgIndex = trimmed.LastIndexOf(epsgPrefix, StringComparison.OrdinalIgnoreCase);
-        if (epsgIndex >= 0 &&
-            int.TryParse(trimmed.AsSpan(epsgIndex + epsgPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var epsgCode))
-        {
-            return $"EPSG:{epsgCode}";
-        }
-
-        const string ogcCrsPrefix = "http://www.opengis.net/def/crs/EPSG/0/";
-        if (trimmed.StartsWith(ogcCrsPrefix, StringComparison.OrdinalIgnoreCase) &&
-            int.TryParse(trimmed.AsSpan(ogcCrsPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out epsgCode))
+        if (TryExtractEpsgCode(trimmed, out var epsgCode))
         {
             return $"EPSG:{epsgCode}";
         }
 
         return trimmed.ToUpperInvariant();
+    }
+
+    internal static bool TryExtractEpsgCode(string? crs, out int epsgCode)
+    {
+        epsgCode = 0;
+        if (string.IsNullOrWhiteSpace(crs))
+        {
+            return false;
+        }
+
+        var trimmed = crs.Trim();
+        const string epsgPrefix = "EPSG:";
+        var epsgIndex = trimmed.LastIndexOf(epsgPrefix, StringComparison.OrdinalIgnoreCase);
+        if (epsgIndex >= 0)
+        {
+            var suffix = trimmed.AsSpan(epsgIndex + epsgPrefix.Length);
+            var lastColon = suffix.LastIndexOf(':');
+            if (lastColon >= 0)
+            {
+                suffix = suffix[(lastColon + 1)..];
+            }
+
+            if (int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            {
+                epsgCode = parsed;
+                return true;
+            }
+        }
+
+        foreach (var prefix in new[]
+                 {
+                     "http://www.opengis.net/def/crs/EPSG/",
+                     "https://www.opengis.net/def/crs/EPSG/",
+                 })
+        {
+            if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var rest = trimmed.AsSpan(prefix.Length);
+            var slashIndex = rest.IndexOf('/');
+            if (slashIndex >= 0 &&
+                int.TryParse(rest[(slashIndex + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+                parsed > 0)
+            {
+                epsgCode = parsed;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task BackfillMissingFeatureNamesAsync(SqliteConnection connection, CancellationToken ct)

@@ -15,6 +15,7 @@ namespace Honua.Mobile.Offline;
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(BoundingBox))]
 [JsonSerializable(typeof(HonuaSceneBounds))]
+[JsonSerializable(typeof(HonuaScenePackageManifest))]
 [JsonSerializable(typeof(OfflineOperationPayload))]
 [JsonSerializable(typeof(OfflineSyncCheckpoint))]
 [JsonSerializable(typeof(OfflineSyncState))]
@@ -41,13 +42,6 @@ internal sealed partial class HonuaMobileOfflineJsonContext : JsonSerializerCont
 [JsonSerializable(typeof(Dictionary<string, object?>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, object?>))]
 internal sealed partial class HonuaMobileNativeReplicaJsonContext : JsonSerializerContext;
-
-[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
-[JsonSerializable(typeof(HonuaScenePackageAsset))]
-[JsonSerializable(typeof(HonuaScenePackageByteBudget))]
-[JsonSerializable(typeof(HonuaScenePackageLod))]
-[JsonSerializable(typeof(HonuaScenePackageManifest))]
-internal sealed partial class HonuaMobileScenePackageJsonContext : JsonSerializerContext;
 
 internal static class HonuaMobileOfflineJson
 {

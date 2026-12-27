@@ -120,12 +120,25 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
             _isDisposed = isFinal;
             _logger.LogInformation("Cancelling mobile prefetch work because of lifecycle event {LifecycleEvent}.", reason);
             cancelledCts = _lifetimeCts;
-            cancelledCts.Cancel();
+            if (!isFinal)
+            {
+                _lifetimeCts = new CancellationTokenSource();
+            }
+
             tasks = _runningTasks.ToArray();
         }
 
         try
         {
+            try
+            {
+                cancelledCts.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // A throwing CancellationToken callback must not prevent waiting for active work items to finish.
+            }
+
             await Task.WhenAll(tasks).WaitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -138,14 +151,9 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
         }
         finally
         {
+            cancelledCts.Dispose();
             lock (_sync)
             {
-                cancelledCts.Dispose();
-                if (!_isDisposed && _lifetimeCts == cancelledCts)
-                {
-                    _lifetimeCts = new CancellationTokenSource();
-                }
-
                 PruneCompletedTasks();
             }
         }

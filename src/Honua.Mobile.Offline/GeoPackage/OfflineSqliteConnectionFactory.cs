@@ -348,7 +348,8 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
 
     /// <summary>
     /// Re-encrypts an existing plaintext SQLite package in place with SQLCipher via <c>sqlcipher_export</c>,
-    /// preserving its contents. The plaintext file and its WAL/SHM side files are replaced or removed.
+    /// preserving its contents and GeoPackage header pragmas (<c>application_id</c>, <c>user_version</c>).
+    /// The plaintext file is replaced only after an exclusive WAL checkpoint succeeds.
     /// </summary>
     internal static async Task MigratePlaintextPackageToEncryptedAsync(
         string databasePath,
@@ -368,21 +369,59 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
             }.ToString()))
             {
                 await plaintext.OpenAsync(ct).ConfigureAwait(false);
+
+                // Capture GeoPackage header metadata before export because sqlcipher_export does not copy it.
+                int applicationId;
+                int userVersion;
+                await using (var metaCommand = plaintext.CreateCommand())
+                {
+                    metaCommand.CommandText = "PRAGMA application_id;";
+                    var rawAppId = await metaCommand.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                    applicationId = rawAppId is null or DBNull ? 0 : Convert.ToInt32(rawAppId, CultureInfo.InvariantCulture);
+
+                    metaCommand.CommandText = "PRAGMA user_version;";
+                    var rawUserVersion = await metaCommand.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                    userVersion = rawUserVersion is null or DBNull ? 0 : Convert.ToInt32(rawUserVersion, CultureInfo.InvariantCulture);
+
+                    // Require an exclusive WAL checkpoint and exit WAL mode before touching any files so an active
+                    // reader cannot cause uncheckpointed WAL frames to be lost on a failed replacement.
+                    metaCommand.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                    await using (var reader = await metaCommand.ExecuteReaderAsync(ct).ConfigureAwait(false))
+                    {
+                        if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            var busy = reader.GetInt32(0);
+                            var logFrames = reader.GetInt32(1);
+                            var checkpointedFrames = reader.GetInt32(2);
+                            if (busy != 0 || (logFrames >= 0 && checkpointedFrames < logFrames))
+                            {
+                                throw new IOException(
+                                    $"Unable to encrypt '{fullPath}' while active readers block WAL checkpoint (busy={busy}, log={logFrames}, checkpointed={checkpointedFrames}). "
+                                    + "Ensure no read handles remain open (for example, call HonuaVirtualResourceRouter.InvalidateCatalogCache()).");
+                            }
+                        }
+                    }
+
+                    metaCommand.CommandText = "PRAGMA journal_mode=DELETE;";
+                    var mode = Convert.ToString(await metaCommand.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                    if (string.Equals(mode, "wal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new IOException(
+                            $"Unable to exit WAL mode on '{fullPath}' before encrypting the map area package. "
+                            + "Ensure no read handles remain open (for example, call HonuaVirtualResourceRouter.InvalidateCatalogCache()).");
+                    }
+                }
+
                 await using var command = plaintext.CreateCommand();
                 // KEY must be a literal; quote it the same way Microsoft.Data.Sqlite quotes PRAGMA key.
                 command.CommandText =
                     "ATTACH DATABASE $path AS honua_encrypted KEY '" + encryptionKey.Replace("'", "''", StringComparison.Ordinal) + "';"
                     + "SELECT sqlcipher_export('honua_encrypted');"
+                    + $"PRAGMA honua_encrypted.application_id = {applicationId.ToString(CultureInfo.InvariantCulture)};"
+                    + $"PRAGMA honua_encrypted.user_version = {userVersion.ToString(CultureInfo.InvariantCulture)};"
                     + "DETACH DATABASE honua_encrypted;";
                 command.Parameters.AddWithValue("$path", tempPath);
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            // Delete any plaintext WAL/SHM/journal side files after closing the plaintext handle
-            // and before replacing the main file so a crash cannot pair a plaintext WAL with the encrypted DB.
-            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
-            {
-                File.Delete(fullPath + suffix);
             }
 
             try
@@ -395,6 +434,12 @@ CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (
                     $"Unable to replace '{fullPath}' while encrypting the map area package. "
                     + "Ensure no read handles remain open on the package (for example, call HonuaVirtualResourceRouter.InvalidateCatalogCache() before re-downloading).",
                     ex);
+            }
+
+            // Clean up any residual side files only after the replacement has succeeded.
+            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            {
+                File.Delete(fullPath + suffix);
             }
         }
         finally

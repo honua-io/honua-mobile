@@ -6,8 +6,13 @@ namespace Honua.Mobile.Offline.Tests;
 public sealed class OfflineSyncEditClientTests
 {
     [Theory]
-    [InlineData(1004, 409)]
-    [InlineData(1005, 503)]
+    [InlineData(1011, 409)]
+    [InlineData(3002, 409)]
+    [InlineData(3003, 503)]
+    [InlineData(1003, 503)]
+    [InlineData(3001, 400)]
+    [InlineData(3004, 400)]
+    [InlineData(3005, 400)]
     [InlineData(425, 503)]
     [InlineData(403, 400)]
     public async Task ApplyEditsAsync_ErrorOfOneFeature_GetsACodeTheEngineUnderstands(int serverCode, int engineCode)
@@ -43,6 +48,18 @@ public sealed class OfflineSyncEditClientTests
         var error = Assert.Single(response.UpdateResults).Error!;
         Assert.Equal(400, error.Code);
         Assert.DoesNotContain("conflict", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ApplyEditsAsync_NullErrorMessage_DoesNotThrowNullReferenceException()
+    {
+        var client = CreateClient(new FeatureEditError { Code = 409, Message = null! });
+
+        var response = await client.ApplyEditsAsync(new FeatureEditRequest());
+
+        var error = Assert.Single(response.UpdateResults).Error!;
+        Assert.Equal(409, error.Code);
+        Assert.Equal(string.Empty, error.Message);
     }
 
     private static OfflineSyncEditClient CreateClient(FeatureEditError featureError)

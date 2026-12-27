@@ -259,29 +259,31 @@ public sealed class OfflineSyncEditClient : IHonuaIdempotentFeatureEditClient
     /// The server answers 409 when a repeat arrives before it has finished the first attempt. That is not an edit
     /// conflict: a later repeat gets the answer of the first attempt.
     /// </summary>
-    private static bool IsFirstAttemptStillRunning(int? code, string message)
+    private static bool IsFirstAttemptStillRunning(int? code, string? message)
         => code == (int)HttpStatusCode.Conflict &&
+           message is not null &&
            message.Contains("same Idempotency-Key is already being processed", StringComparison.OrdinalIgnoreCase);
 
-    private static MobileSyncProblem CreateStillRunningProblem(string message)
-        => new(MobileSyncProblemCategory.Transport, message, Retryable: true);
+    private static MobileSyncProblem CreateStillRunningProblem(string? message)
+        => new(MobileSyncProblemCategory.Transport, message ?? string.Empty, Retryable: true);
 
     /// <summary>
     /// The engine decides from HTTP codes and knows only some of the retryable ones. It also takes any message that
     /// contains "conflict" for an edit conflict, which could overwrite or drop a rejected edit.
     /// </summary>
-    private static FeatureEditError CreateEngineError(MobileSyncProblem problem, string message)
+    private static FeatureEditError CreateEngineError(MobileSyncProblem problem, string? message)
     {
+        var safeMessage = message ?? string.Empty;
         if (problem.Category == MobileSyncProblemCategory.Conflict)
         {
-            return new FeatureEditError { Code = 409, Message = message };
+            return new FeatureEditError { Code = 409, Message = safeMessage };
         }
 
         var genericMessage = problem.Retryable ? "The server could not apply the edit yet." : "The server rejected the edit.";
         return new FeatureEditError
         {
             Code = problem.Retryable ? 503 : 400,
-            Message = message.Contains("conflict", StringComparison.OrdinalIgnoreCase) ? genericMessage : message,
+            Message = safeMessage.Contains("conflict", StringComparison.OrdinalIgnoreCase) ? genericMessage : safeMessage,
         };
     }
 }

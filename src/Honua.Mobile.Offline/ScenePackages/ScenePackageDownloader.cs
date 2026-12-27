@@ -27,6 +27,12 @@ namespace Honua.Mobile.Offline.ScenePackages;
 public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
 {
     private static readonly TimeSpan ProgressReportInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly HonuaMobileOfflineJsonContext IndentedManifestJsonContext = new(new JsonSerializerOptions
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+    });
     private readonly HttpClient _httpClient;
     private readonly IGeoPackageSyncStore _syncStore;
 
@@ -59,8 +65,10 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         var readyDirectory = Path.Combine(outputDirectory, safePackageId);
         var baseUri = EnsureDirectoryUri(request.AssetBaseUri);
         var downloadedAssetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenAssetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var downloadedAssetCount = 0;
         var downloadedBytes = 0L;
+        var storedPackageBytes = 0L;
 
         try
         {
@@ -74,6 +82,14 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                     throw new InvalidOperationException("Scene package manifest contains a null asset entry.");
                 }
 
+                var assetKey = asset.Key ?? throw new InvalidOperationException("Scene package asset is missing key.");
+                var normalizedPath = RequireSafeRelativePath(asset.Path, assetKey);
+                if (!seenAssetPaths.Add(normalizedPath))
+                {
+                    throw new InvalidOperationException(
+                        $"Scene package manifest contains duplicate or case-colliding asset path '{normalizedPath}'.");
+                }
+
                 try
                 {
                     var assetBytes = await DownloadAssetAsync(
@@ -82,6 +98,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                         stagingDirectory,
                         request.Manifest.ByteBudget!.MaxPackageBytes!.Value,
                         downloadedBytes,
+                        storedPackageBytes,
                         request.Progress,
                         downloadedAssetCount,
                         request.Manifest.Assets.Count,
@@ -89,6 +106,11 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                         ct).ConfigureAwait(false);
 
                     downloadedBytes += assetBytes;
+                    checked
+                    {
+                        storedPackageBytes += asset.Bytes!.Value;
+                    }
+
                     downloadedAssetCount++;
                     downloadedAssetKeys.Add(asset.Key!);
                 }
@@ -175,6 +197,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         string stagingDirectory,
         long maxPackageBytes,
         long downloadedPackageBytes,
+        long storedPackageBytes,
         IProgress<ScenePackageDownloadProgress>? progress,
         int completedAssetCount,
         int totalAssetCount,
@@ -189,11 +212,38 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
 
         var expectedBytes = asset.Bytes ?? throw new InvalidOperationException($"Scene package asset '{assetKey}' is missing bytes.");
-        var resumeBytes = File.Exists(partialPath) ? new FileInfo(partialPath).Length : 0L;
+        if (expectedBytes < 0 || storedPackageBytes > maxPackageBytes || expectedBytes > maxPackageBytes - storedPackageBytes)
+        {
+            throw new InvalidOperationException(
+                $"Scene package download exceeds package byte budget ({maxPackageBytes}).");
+        }
+
+        var partialExists = File.Exists(partialPath);
+        var resumeBytes = partialExists ? new FileInfo(partialPath).Length : 0L;
         if (resumeBytes < 0 || resumeBytes > expectedBytes)
         {
             File.Delete(partialPath);
+            partialExists = false;
             resumeBytes = 0;
+        }
+        else if (partialExists && resumeBytes == expectedBytes)
+        {
+            try
+            {
+                await ValidateSha256Async(partialPath, asset, ct).ConfigureAwait(false);
+                if (File.Exists(finalPath))
+                {
+                    File.Delete(finalPath);
+                }
+
+                File.Move(partialPath, finalPath);
+                return 0L;
+            }
+            catch (InvalidOperationException)
+            {
+                File.Delete(partialPath);
+                resumeBytes = 0;
+            }
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Get, assetUri);
@@ -215,6 +265,11 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         }
         else if (resumeBytes > 0 && response.StatusCode != HttpStatusCode.PartialContent)
         {
+            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                File.Delete(partialPath);
+            }
+
             await ServerFailure.ThrowIfRefusedAsync(response, ct).ConfigureAwait(false);
             throw new InvalidOperationException(
                 $"Scene package asset '{assetKey}' did not return a resumable HTTP 206 response.");
@@ -228,7 +283,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         ValidateEtag(asset, response);
 
         if (response.Content.Headers.ContentLength is long contentLength &&
-            resumeBytes + contentLength > expectedBytes)
+            (contentLength < 0 || contentLength > expectedBytes - resumeBytes))
         {
             throw new InvalidOperationException(
                 $"Scene package asset '{assetKey}' exceeds declared bytes ({expectedBytes}).");
@@ -242,17 +297,24 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             expectedBytes,
             maxPackageBytes,
             downloadedPackageBytes,
+            storedPackageBytes,
             progress,
             completedAssetCount,
             totalAssetCount,
             declaredBytes,
             ct).ConfigureAwait(false);
 
-        var finalBytes = resumeBytes + bytesRead;
+        var finalBytes = checked(resumeBytes + bytesRead);
         if (finalBytes != expectedBytes)
         {
             throw new InvalidOperationException(
                 $"Scene package asset '{assetKey}' downloaded {finalBytes} bytes but manifest declares {expectedBytes} bytes.");
+        }
+
+        if (storedPackageBytes > maxPackageBytes || finalBytes > maxPackageBytes - storedPackageBytes)
+        {
+            throw new InvalidOperationException(
+                $"Scene package download exceeds package byte budget ({maxPackageBytes}).");
         }
 
         await ValidateSha256Async(partialPath, asset, ct).ConfigureAwait(false);
@@ -265,7 +327,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         return bytesRead;
     }
 
-    private static async Task<long> CopyAssetAsync(
+    internal static async Task<long> CopyAssetAsync(
         HttpContent content,
         string partialPath,
         string assetKey,
@@ -273,6 +335,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         long expectedBytes,
         long maxPackageBytes,
         long downloadedPackageBytes,
+        long storedPackageBytes,
         IProgress<ScenePackageDownloadProgress>? progress,
         int completedAssetCount,
         int totalAssetCount,
@@ -298,17 +361,17 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
                     break;
                 }
 
-                bytesRead += read;
-                var assetTotalBytes = resumeBytes + bytesRead;
-                var packageTotalBytes = downloadedPackageBytes + bytesRead;
-
-                if (assetTotalBytes > expectedBytes)
+                bytesRead = checked(bytesRead + read);
+                if (bytesRead > expectedBytes - resumeBytes)
                 {
                     throw new InvalidOperationException(
                         $"Scene package asset '{assetKey}' exceeds declared bytes ({expectedBytes}).");
                 }
 
-                if (packageTotalBytes > maxPackageBytes)
+                var assetTotalBytes = resumeBytes + bytesRead;
+                var packageTotalBytes = checked(downloadedPackageBytes + bytesRead);
+
+                if (storedPackageBytes > maxPackageBytes || assetTotalBytes > maxPackageBytes - storedPackageBytes)
                 {
                     throw new InvalidOperationException(
                         $"Scene package download exceeds package byte budget ({maxPackageBytes}).");
@@ -448,7 +511,7 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         await JsonSerializer.SerializeAsync(
             stream,
             manifest,
-            HonuaMobileScenePackageJsonContext.Default.HonuaScenePackageManifest,
+            IndentedManifestJsonContext.HonuaScenePackageManifest,
             ct).ConfigureAwait(false);
     }
 
@@ -539,7 +602,6 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             Directory.Move(stagingDirectory, readyDirectory);
             readyDirectoryPromoted = true;
             await _syncStore.UpsertScenePackageAsync(catalogRecord, ct).ConfigureAwait(false);
-            DeleteDirectoryIfExists(backupDirectory);
         }
         catch
         {
@@ -551,6 +613,8 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
             RestoreReadyDirectoryBackup(backupDirectory, readyDirectory);
             throw;
         }
+
+        TryDeleteDirectoryIfExists(backupDirectory);
     }
 
     private static string EncodePackageIdForPath(string packageId)
@@ -595,6 +659,9 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
     {
         if (string.IsNullOrWhiteSpace(path) ||
             path.Contains('\\', StringComparison.Ordinal) ||
+            path.Contains('\0', StringComparison.Ordinal) ||
+            path.Contains('?', StringComparison.Ordinal) ||
+            path.Contains('#', StringComparison.Ordinal) ||
             path.StartsWith("/", StringComparison.Ordinal) ||
             Uri.TryCreate(path, UriKind.Absolute, out _))
         {
@@ -602,9 +669,20 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         }
 
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(segment => segment is "." or ".."))
+        if (segments.Length == 0 ||
+            segments.Any(segment =>
+                segment is "." or ".." ||
+                segment.Contains(':', StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(segment) ||
+                segment.EndsWith('.') ||
+                char.IsWhiteSpace(segment[^1])))
         {
             throw new InvalidOperationException($"Scene package asset '{assetKey}' path must stay under the package root.");
+        }
+
+        if (segments.Length == 1 && string.Equals(segments[0], "manifest.json", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Scene package asset '{assetKey}' path cannot overwrite the package manifest.");
         }
 
         return string.Join('/', segments);
@@ -683,6 +761,18 @@ public sealed class ScenePackageDownloader : IHonuaScenePackageDownloader
         if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
         {
             Directory.Delete(path, recursive: true);
+        }
+    }
+
+    private static void TryDeleteDirectoryIfExists(string? path)
+    {
+        try
+        {
+            DeleteDirectoryIfExists(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Backup directory cleanup runs after catalog commit; never fail or roll back a committed package.
         }
     }
 

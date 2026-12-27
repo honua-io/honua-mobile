@@ -76,29 +76,30 @@ public sealed class FileSystemOfflineArchiveStore : IHonuaOfflineArchiveStore
             FileShare.Read,
             FileOptions.RandomAccess | FileOptions.Asynchronous);
 
-        var length = RandomAccess.GetLength(handle);
-        var lastModifiedUtc = new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero);
-        var resolvedContentType = !string.IsNullOrWhiteSpace(contentType)
-            ? contentType.Trim()
-            : GetDefaultContentType(kind);
-        var etag = BuildETag(length, lastModifiedUtc);
-
-        var descriptor = new HonuaOfflineArchiveDescriptor
-        {
-            ArchiveId = archiveId,
-            Kind = kind,
-            FilePath = fullPath,
-            Length = length,
-            ContentType = resolvedContentType,
-            ETag = etag,
-            LastModifiedUtc = lastModifiedUtc,
-        };
-
-        var newEntry = new ArchiveEntry(descriptor, handle);
+        ArchiveEntry? newEntry = null;
         ArchiveEntry? previousEntry = null;
 
         try
         {
+            var length = RandomAccess.GetLength(handle);
+            var lastModifiedUtc = new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero);
+            var resolvedContentType = !string.IsNullOrWhiteSpace(contentType)
+                ? contentType.Trim()
+                : GetDefaultContentType(kind);
+            var etag = BuildETag(length, lastModifiedUtc);
+
+            var descriptor = new HonuaOfflineArchiveDescriptor
+            {
+                ArchiveId = archiveId,
+                Kind = kind,
+                FilePath = fullPath,
+                Length = length,
+                ContentType = resolvedContentType,
+                ETag = etag,
+                LastModifiedUtc = lastModifiedUtc,
+            };
+
+            newEntry = new ArchiveEntry(descriptor, handle);
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -108,7 +109,15 @@ public sealed class FileSystemOfflineArchiveStore : IHonuaOfflineArchiveStore
         }
         catch
         {
-            newEntry.Dispose();
+            if (newEntry is not null)
+            {
+                newEntry.Dispose();
+            }
+            else
+            {
+                handle.Dispose();
+            }
+
             throw;
         }
 

@@ -180,6 +180,11 @@ internal static class GeoPackageBinaryGeometry
 
         var version = blob[2];
         var flags = blob[3];
+        if (version != HeaderVersion || (flags & 0xE0) != 0)
+        {
+            return false;
+        }
+
         var isLittleEndian = (flags & 0x01) == 1;
         var envelopeIndicator = (flags >> 1) & 0x07;
 
@@ -215,7 +220,7 @@ internal static class GeoPackageBinaryGeometry
                 : BinaryPrimitives.ReadDoubleBigEndian(slice);
         }
 
-        header = new GeoPackageBinaryHeader(
+        var parsedHeader = new GeoPackageBinaryHeader(
             blob[0],
             blob[1],
             version,
@@ -227,10 +232,19 @@ internal static class GeoPackageBinaryGeometry
         var wkbBytes = blob[headerLength..].ToArray();
         if (wkbBytes.Length > 0)
         {
-            var reader = new WKBReader();
-            geometry = reader.Read(wkbBytes);
+            try
+            {
+                var reader = new WKBReader();
+                geometry = reader.Read(wkbBytes);
+            }
+            catch (Exception ex) when (ex is ParseException or IOException or ArgumentException or IndexOutOfRangeException or EndOfStreamException or NotSupportedException or InvalidOperationException)
+            {
+                geometry = null;
+                return false;
+            }
         }
 
+        header = parsedHeader;
         return true;
     }
 
