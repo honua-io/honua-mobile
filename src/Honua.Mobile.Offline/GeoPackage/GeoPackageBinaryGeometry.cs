@@ -180,7 +180,7 @@ internal static class GeoPackageBinaryGeometry
 
         var version = blob[2];
         var flags = blob[3];
-        if (version != HeaderVersion || ((flags >> 5) & 0x01) != 0)
+        if (version != HeaderVersion || (flags & 0xE0) != 0)
         {
             return false;
         }

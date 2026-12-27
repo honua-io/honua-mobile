@@ -6,6 +6,7 @@ using Honua.Mobile.Offline.GeoPackage;
 using Honua.Mobile.Offline.ScenePackages;
 using Honua.Mobile.Offline.Sync;
 using Honua.Sdk.Abstractions.Scenes;
+using Microsoft.Data.Sqlite;
 using NetTopologySuite.Geometries;
 
 namespace Honua.Mobile.Offline.Tests;
@@ -154,10 +155,13 @@ public sealed class OfflineAuditRegressionTests : IDisposable
         badVersion[2] = 0x01;
         Assert.False(GeoPackageBinaryGeometry.TryDecode(badVersion, out _, out _));
 
-        // Extended GeoPackageBinary flag (bit 5).
-        var extendedFlag = (byte[])validPoint.Clone();
-        extendedFlag[3] |= 0x20;
-        Assert.False(GeoPackageBinaryGeometry.TryDecode(extendedFlag, out _, out _));
+        // Extended GeoPackageBinary flag (bit 5) and reserved bits 6-7 (OGC GeoPackage 1.3 §2.1.3).
+        foreach (var flagMask in new byte[] { 0x20, 0x40, 0x80 })
+        {
+            var badFlag = (byte[])validPoint.Clone();
+            badFlag[3] |= flagMask;
+            Assert.False(GeoPackageBinaryGeometry.TryDecode(badFlag, out _, out _));
+        }
 
         // Deterministic byte-fuzz pass: TryDecode must never throw on arbitrary or mutated blobs.
         var rng = new Random(1337);
@@ -370,6 +374,395 @@ public sealed class OfflineAuditRegressionTests : IDisposable
                 OutputDirectory = Path.Combine(_rootDirectory, "bad-packages"),
                 UtcNow = Now,
             }));
+    }
+
+    [Fact]
+    public async Task MigratePlaintextPackageToEncryptedAsync_PreservesGeoPackageHeaderPragmasAndWalData()
+    {
+        const int gpkgApplicationId = 1196444487; // 'GPKG'
+        const int gpkgUserVersion = 10300;
+        const string key = "strong-test-encryption-key-2026";
+        var dbPath = Path.Combine(_rootDirectory, "migrate-header.gpkg");
+
+        await using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                PRAGMA journal_mode=WAL;
+                PRAGMA application_id={gpkgApplicationId};
+                PRAGMA user_version={gpkgUserVersion};
+                CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+                INSERT INTO items(id, label) VALUES (1, 'from-wal');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(dbPath, key, CancellationToken.None);
+
+        Assert.False(OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(dbPath));
+        await using var encrypted = OfflineSqliteConnectionFactory.CreatePackageConnection(dbPath, key, readOnly: true);
+        await encrypted.OpenAsync();
+
+        await using var appIdCmd = encrypted.CreateCommand();
+        appIdCmd.CommandText = "PRAGMA application_id;";
+        Assert.Equal(gpkgApplicationId, Convert.ToInt32(await appIdCmd.ExecuteScalarAsync()));
+
+        await using var verCmd = encrypted.CreateCommand();
+        verCmd.CommandText = "PRAGMA user_version;";
+        Assert.Equal(gpkgUserVersion, Convert.ToInt32(await verCmd.ExecuteScalarAsync()));
+
+        await using var selectCmd = encrypted.CreateCommand();
+        selectCmd.CommandText = "SELECT label FROM items WHERE id = 1;";
+        Assert.Equal("from-wal", Convert.ToString(await selectCmd.ExecuteScalarAsync()));
+    }
+
+    [Fact]
+    public async Task MigratePlaintextPackageToEncryptedAsync_ActiveReaderHoldingWalSnapshot_ThrowsAndPreservesWalData()
+    {
+        const string key = "strong-test-encryption-key-2026";
+        var dbPath = Path.Combine(_rootDirectory, "migrate-active-reader.gpkg");
+
+        await using (var setup = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await setup.OpenAsync();
+            await using var cmd = setup.CreateCommand();
+            cmd.CommandText = """
+                PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                INSERT INTO notes(id, body) VALUES (1, 'initial');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        // Hold an open read transaction snapshot so WAL checkpoint cannot truncate.
+        await using var readerConn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString());
+        await readerConn.OpenAsync();
+        await using (var beginRead = readerConn.CreateCommand())
+        {
+            beginRead.CommandText = "BEGIN DEFERRED; SELECT COUNT(*) FROM notes;";
+            _ = await beginRead.ExecuteScalarAsync();
+        }
+
+        // Write a new uncheckpointed WAL row while the reader holds its snapshot.
+        await using (var writerConn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Pooling = false,
+        }.ToString()))
+        {
+            await writerConn.OpenAsync();
+            await using var writeCmd = writerConn.CreateCommand();
+            writeCmd.CommandText = """
+                PRAGMA wal_autocheckpoint=0;
+                INSERT INTO notes(id, body) VALUES (2, 'uncheckpointed-wal-row');
+                """;
+            await writeCmd.ExecuteNonQueryAsync();
+        }
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            OfflineSqliteConnectionFactory.MigratePlaintextPackageToEncryptedAsync(dbPath, key, CancellationToken.None));
+
+        // Plaintext DB and uncheckpointed WAL row must both survive intact.
+        Assert.True(OfflineSqliteConnectionFactory.IsPlaintextSqliteFile(dbPath));
+        await using (var endRead = readerConn.CreateCommand())
+        {
+            endRead.CommandText = "COMMIT;";
+            await endRead.ExecuteNonQueryAsync();
+        }
+
+        await using var verifyConn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Pooling = false,
+        }.ToString());
+        await verifyConn.OpenAsync();
+        await using var verifyCmd = verifyConn.CreateCommand();
+        verifyCmd.CommandText = "SELECT body FROM notes WHERE id = 2;";
+        Assert.Equal("uncheckpointed-wal-row", Convert.ToString(await verifyCmd.ExecuteScalarAsync()));
+    }
+
+    [Fact]
+    public async Task ScenePackageDownloader_CompletePartialFile_ValidatesWithoutSendingRange416AndRecoversCorruptPartial()
+    {
+        var payload = Encoding.UTF8.GetBytes("scene-mesh-payload-1234567890");
+        var outputDir = Path.Combine(_rootDirectory, "resume-complete");
+        var manifest = CreateSingleAssetManifest("pkg_resume_full", "mesh", "tiles/mesh.bin", payload, maxPackageBytes: 1024);
+
+        var stagingDir = Path.Combine(outputDir, "pkg_resume_full.partial", "tiles");
+        Directory.CreateDirectory(stagingDir);
+        var partialPath = Path.Combine(stagingDir, "mesh.bin.partial");
+        await File.WriteAllBytesAsync(partialPath, payload);
+
+        var httpCalls = 0;
+        var store1 = CreateGeoPackageStore("scene-resume-full-valid.gpkg");
+        using var httpClient1 = new HttpClient(new StubHttpMessageHandler((_, _) =>
+        {
+            httpCalls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable));
+        }));
+        var downloader1 = new ScenePackageDownloader(httpClient1, store1);
+
+        var result1 = await downloader1.DownloadAsync(new ScenePackageDownloadRequest
+        {
+            Manifest = manifest,
+            AssetBaseUri = new Uri("https://cdn.honua.test/pkg_resume_full/"),
+            OutputDirectory = outputDir,
+            CleanupPartialPackageOnFailure = false,
+            UtcNow = Now,
+        });
+
+        Assert.Equal(0, httpCalls);
+        Assert.Equal(1, result1.DownloadedAssetCount);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(result1.PackageDirectory, "tiles", "mesh.bin")));
+
+        // Now test a corrupt .partial file of exact expected length: must delete .partial and redownload without Range.
+        var outputDir2 = Path.Combine(_rootDirectory, "resume-corrupt");
+        var stagingDir2 = Path.Combine(outputDir2, "pkg_resume_full.partial", "tiles");
+        Directory.CreateDirectory(stagingDir2);
+        var corruptBytes = new byte[payload.Length];
+        Array.Fill(corruptBytes, (byte)'X');
+        await File.WriteAllBytesAsync(Path.Combine(stagingDir2, "mesh.bin.partial"), corruptBytes);
+
+        var rangeHeaderObserved = false;
+        var calls2 = 0;
+        var store2 = CreateGeoPackageStore("scene-resume-full-corrupt.gpkg");
+        using var httpClient2 = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            calls2++;
+            if (req.Headers.Range is not null)
+            {
+                rangeHeaderObserved = true;
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) });
+        }));
+        var downloader2 = new ScenePackageDownloader(httpClient2, store2);
+
+        var result2 = await downloader2.DownloadAsync(new ScenePackageDownloadRequest
+        {
+            Manifest = manifest,
+            AssetBaseUri = new Uri("https://cdn.honua.test/pkg_resume_full/"),
+            OutputDirectory = outputDir2,
+            CleanupPartialPackageOnFailure = false,
+            UtcNow = Now,
+        });
+
+        Assert.Equal(1, calls2);
+        Assert.False(rangeHeaderObserved);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(result2.PackageDirectory, "tiles", "mesh.bin")));
+    }
+
+    [Fact]
+    public async Task ScenePackageDownloader_GuardsLongOverflowAndDuplicateOrTrailingDotAssetPaths()
+    {
+        // Overflow guard: storedPackageBytes + expectedBytes would wrap negative in unchecked long math.
+        var partialPath = Path.Combine(_rootDirectory, "overflow.partial");
+        using var content = new ByteArrayContent(new byte[4]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ScenePackageDownloader.CopyAssetAsync(
+                content,
+                partialPath,
+                assetKey: "big",
+                resumeBytes: 0,
+                expectedBytes: long.MaxValue,
+                maxPackageBytes: 100,
+                downloadedPackageBytes: 0,
+                storedPackageBytes: 98,
+                progress: null,
+                completedAssetCount: 0,
+                totalAssetCount: 1,
+                declaredBytes: long.MaxValue,
+                ct: CancellationToken.None));
+
+        // Duplicate / case-colliding asset paths must be rejected.
+        var payload = Encoding.UTF8.GetBytes("data");
+        var collidingManifest = new HonuaScenePackageManifest
+        {
+            SchemaVersion = HonuaScenePackageManifest.CurrentSchemaVersion,
+            PackageId = "pkg_collide",
+            SceneId = "scene-1",
+            DisplayName = "Colliding Path Test",
+            EditionGate = HonuaScenePackageEditionGates.Pro,
+            ServerRevision = "rev-1",
+            CreatedAtUtc = Now.AddHours(-1),
+            StaleAfterUtc = Now.AddDays(30),
+            OfflineUseExpiresAtUtc = Now.AddDays(60),
+            AuthExpiresAtUtc = Now.AddDays(1),
+            Extent = new HonuaSceneBounds
+            {
+                MinLongitude = -157.872,
+                MinLatitude = 21.293,
+                MaxLongitude = -157.841,
+                MaxLatitude = 21.319,
+            },
+            Lod = new HonuaScenePackageLod { MinZoom = 12, MaxZoom = 17, MaxGeometricErrorMeters = 4.0 },
+            ByteBudget = new HonuaScenePackageByteBudget { MaxPackageBytes = 1024, DeclaredBytes = payload.Length * 2 },
+            Attribution = ["Honua"],
+            Assets =
+            [
+                CreateAsset("a1", "tiles/Tile.bin", payload),
+                CreateAsset("a2", "tiles/tile.bin", payload),
+            ],
+        };
+
+        var store = CreateGeoPackageStore("scene-collide.gpkg");
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) })));
+        var downloader = new ScenePackageDownloader(httpClient, store);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            downloader.DownloadAsync(new ScenePackageDownloadRequest
+            {
+                Manifest = collidingManifest,
+                AssetBaseUri = new Uri("https://cdn.honua.test/pkg_collide/"),
+                OutputDirectory = Path.Combine(_rootDirectory, "collide-packages"),
+                UtcNow = Now,
+            }));
+
+        // Trailing dot and trailing space segments must be rejected.
+        foreach (var badTrailingPath in new[] { "manifest.json.", "manifest.json ", "tiles/a./b.bin", "tiles/c:d.bin" })
+        {
+            var trailingManifest = CreateSingleAssetManifest("pkg_trailing", "bad", badTrailingPath, payload, maxPackageBytes: 1024);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                downloader.DownloadAsync(new ScenePackageDownloadRequest
+                {
+                    Manifest = trailingManifest,
+                    AssetBaseUri = new Uri("https://cdn.honua.test/pkg_trailing/"),
+                    OutputDirectory = Path.Combine(_rootDirectory, "trailing-packages"),
+                    UtcNow = Now,
+                }));
+        }
+    }
+
+    [Fact]
+    public async Task OfflineSyncQueueStore_DoubleUlpRoundingNearDateTimeOffsetMax_NeverOverflows()
+    {
+        // Empirically proven timestamp where (DateTimeOffset.MaxValue - now).TotalMilliseconds rounds UP in IEEE 754 double.
+        var baseNow = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new MutableTimeProvider(baseNow.AddTicks(1037));
+        var store = new GeoPackageSyncStore(new GeoPackageSyncStoreOptions
+        {
+            DatabasePath = Path.Combine(_rootDirectory, "ulp-overflow.gpkg"),
+            AllowUnencryptedStore = true,
+            TimeProvider = clock,
+        });
+        await store.InitializeAsync();
+        await store.EnqueueAsync(new OfflineEditOperation
+        {
+            OperationId = "ulp-1",
+            LayerKey = "hydrants",
+            TargetCollection = "water/0",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = """{"updates":[]}""",
+        });
+
+        for (var offset = 1000; offset < 1200; offset++)
+        {
+            clock.SetUtcNow(baseNow.AddTicks(offset));
+            var maxDelay = DateTimeOffset.MaxValue - clock.GetUtcNow();
+            await store.MarkRetryAsync("ulp-1", "ulp-check", DateTimeOffset.MaxValue);
+            await store.ReleaseClaimAsync("ulp-1", maxDelay);
+        }
+
+        // Also exercise ReleaseClaimAsync on an actively claimed operation near DateTimeOffset.MaxValue.
+        await store.EnqueueAsync(new OfflineEditOperation
+        {
+            OperationId = "ulp-claim",
+            LayerKey = "hydrants",
+            TargetCollection = "water/0",
+            OperationType = OfflineOperationType.Update,
+            PayloadJson = """{"updates":[]}""",
+        });
+        clock.SetUtcNow(baseNow.AddTicks(1037));
+        var claimed = await store.ClaimEditsAsync(1);
+        var op = Assert.Single(claimed);
+        await store.ReleaseClaimAsync(op.OperationId, DateTimeOffset.MaxValue - clock.GetUtcNow());
+
+        Assert.Equal(2, await store.CountPendingAsync());
+    }
+
+    [Fact]
+    public async Task BackgroundPrefetchScheduler_ThrowingCancelCallback_StillAwaitsRunningWorkItems()
+    {
+        await using var scheduler = new BackgroundPrefetchScheduler();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishWork = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workCompleted = false;
+
+        var workItem = new DelegatePrefetchWorkItem("throwing-cb", async ct =>
+        {
+            using var _ = ct.Register(() => throw new InvalidOperationException("callback boom"));
+            started.TrySetResult();
+            await finishWork.Task;
+            workCompleted = true;
+        });
+
+        var scheduled = scheduler.ScheduleAsync(workItem);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var cancelTask = scheduler.CancelForLifecycleEventAsync(PrefetchLifecycleEvent.Suspend);
+        await Task.Delay(50);
+        Assert.False(cancelTask.IsCompleted);
+
+        finishWork.TrySetResult();
+        await cancelTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await scheduled.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(workCompleted);
+    }
+
+    private static HonuaScenePackageManifest CreateSingleAssetManifest(
+        string packageId,
+        string key,
+        string path,
+        byte[] payload,
+        long maxPackageBytes)
+        => new()
+        {
+            SchemaVersion = HonuaScenePackageManifest.CurrentSchemaVersion,
+            PackageId = packageId,
+            SceneId = "scene-1",
+            DisplayName = "Test Scene",
+            EditionGate = HonuaScenePackageEditionGates.Pro,
+            ServerRevision = "rev-1",
+            CreatedAtUtc = Now.AddHours(-1),
+            StaleAfterUtc = Now.AddDays(30),
+            OfflineUseExpiresAtUtc = Now.AddDays(60),
+            AuthExpiresAtUtc = Now.AddDays(1),
+            Extent = new HonuaSceneBounds
+            {
+                MinLongitude = -157.872,
+                MinLatitude = 21.293,
+                MaxLongitude = -157.841,
+                MaxLatitude = 21.319,
+            },
+            Lod = new HonuaScenePackageLod { MinZoom = 12, MaxZoom = 17, MaxGeometricErrorMeters = 4.0 },
+            ByteBudget = new HonuaScenePackageByteBudget { MaxPackageBytes = maxPackageBytes, DeclaredBytes = payload.Length },
+            Attribution = ["Honua"],
+            Assets = [CreateAsset(key, path, payload)],
+        };
+
+    private sealed class MutableTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = utcNow;
+
+        public void SetUtcNow(DateTimeOffset utcNow) => _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
     }
 
     private GeoPackageSyncStore CreateGeoPackageStore(string fileName)

@@ -16,7 +16,9 @@ namespace Honua.Mobile.Offline.Sync;
 /// Per-feature <c>applyEdits</c> error-classification codes published by Honua Server in the
 /// HTTP-200 edit result envelope (honua-server <c>GeoServicesEditErrorCodes</c>, renumbered in
 /// honua-server #12522 to align with the published feature service error table and Honua-specific
-/// 3001-3005 codes). Clients branch on these codes rather than parsing sanitized error text.
+/// 3001-3005 codes). Requires Honua Server with #12522 or later (earlier servers used 1003 for
+/// delete-not-found and 1002/1004/1005 for conflict/lock). Clients branch on these codes rather
+/// than parsing sanitized error text.
 /// </summary>
 internal static class GeoServicesEditErrorCodes
 {

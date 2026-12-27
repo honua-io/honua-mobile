@@ -651,9 +651,7 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         var baseMs = double.IsFinite(grownMs)
             ? Math.Min(grownMs, ceiling.TotalMilliseconds)
             : ceiling.TotalMilliseconds;
-        var baseDelay = baseMs >= maxDelay.TotalMilliseconds
-            ? maxDelay
-            : TimeSpan.FromMilliseconds(baseMs);
+        var baseDelay = ToClampedTimeSpan(baseMs, maxDelay);
         return AddJitter(baseDelay, maxDelay);
     }
 
@@ -665,12 +663,30 @@ FROM honua_upload_acknowledgements WHERE operation_id = $operation_id;
         }
 
         var jitteredMs = delay.TotalMilliseconds * (1 + (Random.Shared.NextDouble() * MaximumJitterFraction));
-        if (!double.IsFinite(jitteredMs) || jitteredMs >= maxDelay.TotalMilliseconds)
+        return ToClampedTimeSpan(jitteredMs, maxDelay);
+    }
+
+    private static TimeSpan ToClampedTimeSpan(double milliseconds, TimeSpan maxDelay)
+    {
+        if (!double.IsFinite(milliseconds) || milliseconds >= maxDelay.TotalMilliseconds)
         {
             return maxDelay;
         }
 
-        return TimeSpan.FromMilliseconds(jitteredMs);
+        if (milliseconds <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        try
+        {
+            var candidate = TimeSpan.FromMilliseconds(milliseconds);
+            return candidate > maxDelay ? maxDelay : candidate;
+        }
+        catch (OverflowException)
+        {
+            return maxDelay;
+        }
     }
 
     internal static string ToDbTimestamp(DateTimeOffset value)

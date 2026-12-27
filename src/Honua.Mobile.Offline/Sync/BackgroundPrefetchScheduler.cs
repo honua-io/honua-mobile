@@ -130,7 +130,15 @@ public sealed class BackgroundPrefetchScheduler : IAsyncDisposable
 
         try
         {
-            cancelledCts.Cancel();
+            try
+            {
+                cancelledCts.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // A throwing CancellationToken callback must not prevent waiting for active work items to finish.
+            }
+
             await Task.WhenAll(tasks).WaitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
