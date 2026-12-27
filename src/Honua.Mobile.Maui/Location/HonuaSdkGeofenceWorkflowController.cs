@@ -223,6 +223,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
     private readonly CancellationToken _disposeToken;
     private readonly Lock _transitionGate = new();
     private readonly Queue<HonuaGeofenceWorkflowEvent> _pendingEvents = new();
+    private readonly HashSet<Task> _inFlightLocateTasks = [];
     private MonitoredRegions? _monitored;
     private bool _isDeliveryActive;
     private Task _deliveryTask = Task.CompletedTask;
@@ -312,15 +313,24 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         HonuaLocationLifecycleEvent lifecycleEvent,
         CancellationToken ct = default)
     {
-        await _lifecycle.HandleLifecycleEventAsync(lifecycleEvent, ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _lifecycle.HandleLifecycleEventAsync(lifecycleEvent, ct).ConfigureAwait(false);
 
-        if (lifecycleEvent is HonuaLocationLifecycleEvent.Suspended or HonuaLocationLifecycleEvent.Shutdown)
-        {
-            SetMonitoredRegions(null);
+            if (lifecycleEvent is HonuaLocationLifecycleEvent.Suspended or HonuaLocationLifecycleEvent.Shutdown)
+            {
+                SetMonitoredRegions(null);
+            }
+            else
+            {
+                ApplyRuntimeStateToFollowing();
+            }
         }
-        else
+        finally
         {
-            ApplyRuntimeStateToFollowing();
+            _gate.Release();
         }
     }
 
@@ -399,6 +409,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         HonuaGeofenceTransition transition,
         CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(transition);
         transition.Validate();
 
@@ -488,7 +499,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         lock (_transitionGate)
         {
-            _monitored?.PauseFollowing();
+            var pauseTask = _monitored?.PauseFollowing() ?? Task.CompletedTask;
             _monitored = null;
             if (_pendingEvents.Count > 0)
             {
@@ -496,7 +507,13 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
                 _pendingEvents.Clear();
             }
 
-            return _deliveryTask;
+            if (_inFlightLocateTasks.Count == 0 && pauseTask.IsCompleted)
+            {
+                return _deliveryTask;
+            }
+
+            List<Task> tasks = [_deliveryTask, pauseTask, .. _inFlightLocateTasks];
+            return Task.WhenAll(tasks);
         }
     }
 
@@ -504,10 +521,42 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
     {
         if (!TryJudgeTransition(transition, _pendingEvents.Enqueue))
         {
-            _ = LocateAndDeliverAsync(transition);
+            StartTrackedLocateAndDeliver(transition);
         }
 
         DeliverPendingEvents();
+    }
+
+    private void StartTrackedLocateAndDeliver(HonuaGeofenceTransition transition)
+    {
+        Task? locateTask = null;
+        locateTask = RunTrackedAsync();
+
+        async Task RunTrackedAsync()
+        {
+            try
+            {
+                await LocateAndDeliverAsync(transition).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (locateTask is not null)
+                {
+                    lock (_transitionGate)
+                    {
+                        _inFlightLocateTasks.Remove(locateTask);
+                    }
+                }
+            }
+        }
+
+        lock (_transitionGate)
+        {
+            if (!locateTask.IsCompleted)
+            {
+                _inFlightLocateTasks.Add(locateTask);
+            }
+        }
     }
 
     private async Task LocateAndDeliverAsync(HonuaGeofenceTransition transition)
@@ -519,6 +568,10 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
         catch (OperationCanceledException) when (_disposeToken.IsCancellationRequested)
         {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to locate and deliver geofence transition for region {RegionId}.", transition.RegionId);
         }
     }
 
@@ -613,9 +666,9 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             monitored.FollowCancellation is null &&
             monitored.NearbyRegionIds.Count > 0)
         {
-            monitored.FollowCancellation = new CancellationTokenSource();
-            var ct = monitored.FollowCancellation.Token;
-            _ = Task.Run(() => CheckPositionsAsync(monitored, ct), CancellationToken.None);
+            var followCts = new CancellationTokenSource();
+            monitored.FollowCancellation = followCts;
+            monitored.FollowTask = Task.Run(() => CheckPositionsAsync(monitored, followCts), CancellationToken.None);
         }
     }
 
@@ -634,13 +687,14 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             }
             else
             {
-                _monitored.PauseFollowing();
+                _ = _monitored.PauseFollowing();
             }
         }
     }
 
-    private async Task CheckPositionsAsync(MonitoredRegions monitored, CancellationToken ct)
+    private async Task CheckPositionsAsync(MonitoredRegions monitored, CancellationTokenSource followCts)
     {
+        var ct = followCts.Token;
         try
         {
             while (true)
@@ -670,6 +724,28 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error while monitoring geofence positions.");
+        }
+        finally
+        {
+            var shouldDispose = false;
+            lock (_transitionGate)
+            {
+                if (ReferenceEquals(monitored.FollowCancellation, followCts))
+                {
+                    monitored.FollowCancellation = null;
+                    monitored.FollowTask = null;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                followCts.Dispose();
+            }
         }
     }
 
@@ -824,9 +900,58 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             throw new ArgumentException("SDK geofence geometry envelope cannot be empty.", nameof(geometry));
         }
 
-        return new HonuaMapCoordinate(
-            (envelope.MinY + envelope.MaxY) / 2,
-            (envelope.MinX + envelope.MaxX) / 2);
+        var centerLatitude = Math.Clamp((envelope.MinY + envelope.MaxY) / 2, -90d, 90d);
+        var centerLongitude = ComputeCircularCenterLongitude(geometry, envelope);
+        return new HonuaMapCoordinate(centerLatitude, centerLongitude);
+    }
+
+    private static double ComputeCircularCenterLongitude(Geometry geometry, Envelope envelope)
+    {
+        var rawSpan = envelope.MaxX - envelope.MinX;
+        var rawCenter = (envelope.MinX + envelope.MaxX) / 2;
+
+        if (rawSpan > 180d)
+        {
+            var shiftedMin = double.PositiveInfinity;
+            var shiftedMax = double.NegativeInfinity;
+            foreach (var coord in geometry.Coordinates)
+            {
+                if (!double.IsFinite(coord.X))
+                {
+                    continue;
+                }
+
+                var wrapped = NormalizeLongitude(coord.X);
+                var shifted = wrapped < 0d ? wrapped + 360d : wrapped;
+                if (shifted < shiftedMin)
+                {
+                    shiftedMin = shifted;
+                }
+
+                if (shifted > shiftedMax)
+                {
+                    shiftedMax = shifted;
+                }
+            }
+
+            if (double.IsFinite(shiftedMin) && double.IsFinite(shiftedMax) && (shiftedMax - shiftedMin) < rawSpan)
+            {
+                return NormalizeLongitude((shiftedMin + shiftedMax) / 2);
+            }
+        }
+
+        return NormalizeLongitude(rawCenter);
+    }
+
+    private static double NormalizeLongitude(double longitude)
+    {
+        if (longitude >= -180d && longitude <= 180d)
+        {
+            return longitude;
+        }
+
+        var normalized = longitude - (360d * Math.Round(longitude / 360d));
+        return Math.Clamp(normalized, -180d, 180d);
     }
 
     private static double EstimateNativeRadiusMeters(
@@ -931,19 +1056,52 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         public CancellationTokenSource? FollowCancellation { get; set; }
 
+        public Task? FollowTask { get; set; }
+
         public void StopFollowing(string regionId)
         {
             NearbyRegionIds.Remove(regionId);
             if (NearbyRegionIds.Count == 0)
             {
-                PauseFollowing();
+                _ = PauseFollowing();
             }
         }
 
-        public void PauseFollowing()
+        public Task PauseFollowing()
         {
-            _ = FollowCancellation?.CancelAsync();
+            var cts = FollowCancellation;
+            var followTask = FollowTask;
             FollowCancellation = null;
+            FollowTask = null;
+            return cts is not null
+                ? CancelAndDisposeFollowingAsync(cts, followTask)
+                : Task.CompletedTask;
+        }
+
+        private static async Task CancelAndDisposeFollowingAsync(CancellationTokenSource cts, Task? followTask)
+        {
+            try
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (followTask is not null)
+                {
+                    try
+                    {
+                        await followTask.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                cts.Dispose();
+            }
         }
     }
 }

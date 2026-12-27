@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -31,11 +33,12 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        var directory = GetQueueDirectory();
+        var directory = Path.GetFullPath(GetQueueDirectory());
         Directory.CreateDirectory(directory);
 
-        var path = Path.Combine(directory, $"{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{report.Id}.json");
-        var tempPath = Path.Combine(directory, $".{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{report.Id}-{Guid.NewGuid():N}.tmp");
+        var safeId = SanitizeReportId(report.Id);
+        var path = EnsurePathWithinDirectory(directory, Path.Combine(directory, $"{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{safeId}.json"));
+        var tempPath = EnsurePathWithinDirectory(directory, Path.Combine(directory, $".{report.OccurredAtUtc:yyyyMMddHHmmssfff}-{safeId}-{Guid.NewGuid():N}.tmp"));
         var json = JsonSerializer.Serialize(report, HonuaMobileMauiDiagnosticsJsonContext.Default.MobileExceptionReport);
         try
         {
@@ -89,8 +92,68 @@ public sealed class FileMobileExceptionReportQueue : IMobileExceptionReportQueue
     {
         ArgumentNullException.ThrowIfNull(report);
         cancellationToken.ThrowIfCancellationRequested();
-        DeleteFile(report.QueueId);
+        var directory = Path.GetFullPath(GetQueueDirectory());
+        if (IsPathWithinDirectory(directory, report.QueueId))
+        {
+            DeleteFile(Path.GetFullPath(report.QueueId));
+        }
+
         return Task.CompletedTask;
+    }
+
+    private static string SanitizeReportId(string? id)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            var trimmed = id.Trim();
+            if (trimmed.Length <= 64 &&
+                trimmed.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            {
+                return trimmed;
+            }
+
+            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(trimmed));
+            return Convert.ToHexString(digest).ToLowerInvariant()[..32];
+        }
+
+        return Guid.NewGuid().ToString("N");
+    }
+
+    private static string EnsurePathWithinDirectory(string directory, string candidatePath)
+    {
+        var fullPath = Path.GetFullPath(candidatePath);
+        if (!IsPathWithinDirectory(directory, fullPath))
+        {
+            throw new InvalidOperationException("Resolved exception report path is outside the queue directory.");
+        }
+
+        return fullPath;
+    }
+
+    private static bool IsPathWithinDirectory(string directory, string? candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+        {
+            return false;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(candidatePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var root = Path.EndsInDirectorySeparator(directory)
+            ? directory
+            : directory + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return fullPath.StartsWith(root, comparison);
     }
 
     private string GetQueueDirectory()

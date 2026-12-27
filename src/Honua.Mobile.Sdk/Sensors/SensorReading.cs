@@ -33,8 +33,8 @@ public readonly record struct SensorReading(
     DateTimeOffset TimestampUtc,
     SensorQuality Quality = SensorQuality.Good)
 {
-    /// <summary>Whether this reading is usable for aggregation or binding (its quality is not <see cref="SensorQuality.Bad"/>).</summary>
-    public bool IsUsable => Quality != SensorQuality.Bad;
+    /// <summary>Whether this reading is usable for aggregation or binding (its quality is not <see cref="SensorQuality.Bad"/> and its value is finite).</summary>
+    public bool IsUsable => Quality != SensorQuality.Bad && double.IsFinite(Value);
 
     /// <summary>The age of this reading relative to a reference instant (typically UTC now).</summary>
     /// <param name="asOfUtc">Reference instant.</param>

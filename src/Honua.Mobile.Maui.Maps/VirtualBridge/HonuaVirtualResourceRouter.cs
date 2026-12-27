@@ -84,7 +84,7 @@ public sealed class HonuaVirtualResourceRouter : IDisposable
         _proxyHttpClient = proxyTransport is null
             ? new HttpClient(HonuaCertificatePinning.CreatePinnedSocketsHttpHandler(
                 _options.CertificatePins,
-                _options.ServerBaseUri is null ? null : new[] { _options.ServerBaseUri.Host }))
+                _options.ServerBaseUri is null ? null : new[] { _options.ServerBaseUri.IdnHost }))
             : new HttpClient(proxyTransport, disposeHandler: false);
         if (proxyTransport is not null)
         {

@@ -234,8 +234,8 @@ public sealed partial class HonuaMobileClient
     }
 
     /// <summary>Compares the values as well as the identifiers, because all rows of a distinct query have the same identifier.</summary>
-    private static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
-        => first.Id is not null && first.Id == second.Id &&
+    internal static bool IsSameFeature(FeatureRecord first, FeatureRecord second)
+        => first.Id == second.Id &&
            first.Attributes.Count == second.Attributes.Count &&
            first.Attributes.All(attribute =>
                second.Attributes.TryGetValue(attribute.Key, out var value) && JsonElement.DeepEquals(attribute.Value, value)) &&

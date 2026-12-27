@@ -94,27 +94,39 @@ public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
         CancellationToken cancellationToken)
     {
         var current = request;
-        var response = await sendAsync(current, cancellationToken).ConfigureAwait(false);
-
-        for (var hop = 0; hop < MaxRedirects; hop++)
+        try
         {
-            var next = CreateRedirectRequest(current, response);
-            if (next is null)
+            var response = await sendAsync(current, cancellationToken).ConfigureAwait(false);
+
+            for (var hop = 0; hop < MaxRedirects; hop++)
             {
-                return response;
+                var next = CreateRedirectRequest(current, response);
+                if (next is null)
+                {
+                    return response;
+                }
+
+                response.Dispose();
+                if (!ReferenceEquals(current, request))
+                {
+                    current.Dispose();
+                }
+
+                current = next;
+                response = await sendAsync(current, cancellationToken).ConfigureAwait(false);
             }
 
-            response.Dispose();
+            return response;
+        }
+        catch
+        {
             if (!ReferenceEquals(current, request))
             {
                 current.Dispose();
             }
 
-            current = next;
-            response = await sendAsync(current, cancellationToken).ConfigureAwait(false);
+            throw;
         }
-
-        return response;
     }
 
     private static HttpRequestMessage? CreateRedirectRequest(HttpRequestMessage current, HttpResponseMessage response)
@@ -132,7 +144,15 @@ public sealed class HonuaCredentialSafeRedirectHandler : DelegatingHandler
             return null;
         }
 
-        var target = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+        Uri? target;
+        if (location.IsAbsoluteUri)
+        {
+            target = location;
+        }
+        else if (!Uri.TryCreate(currentUri, location, out target))
+        {
+            return null;
+        }
         if (target.Scheme != Uri.UriSchemeHttps && target.Scheme != Uri.UriSchemeHttp)
         {
             return null;
