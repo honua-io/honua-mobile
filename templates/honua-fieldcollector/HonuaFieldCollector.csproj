@@ -11,7 +11,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<MauiXamlInflator>SourceGen</MauiXamlInflator>
-		<MauiVersion Condition="'$(MauiVersion)' == ''">11.0.10</MauiVersion>
+		<MauiVersion Condition="'$(MauiVersion)' == ''">11.0.20</MauiVersion>
 
 		<!-- Display Version Info -->
 		<ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
@@ -65,8 +65,8 @@
 	<ItemGroup>
 		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" />
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
-		<PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
-		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.1" />
 
 		<!-- Honua Mobile SDK -->
 		<PackageReference Include="Honua.Mobile.Maui" Version="0.1.0" />
