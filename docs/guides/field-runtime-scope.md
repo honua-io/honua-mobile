@@ -1,6 +1,6 @@
 # Mobile GIS runtime package scope
 
-`honua-mobile` targets **.NET 11** (`net11.0`) and **.NET MAUI 11.0.10** as the
+`honua-mobile` targets **.NET 11** (`net11.0`) and **.NET MAUI 11.0.20** as the
 **reusable cross-platform mobile GIS runtime** for Honua Server — designed for
 field collection, inspection, routing, offline viewers, 3D/AR, and third-party
 MAUI apps, composable directly with `Honua.Sdk.*` packages and proved in

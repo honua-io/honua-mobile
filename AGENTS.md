@@ -22,7 +22,7 @@ ownership boundary.
 
 - **.NET 11** (`net11.0`) — library projects (`Sdk`, `Offline`, `Maui`)
   target `net11.0` and build on any platform without the MAUI workload.
-- **.NET MAUI** `11.0.10` — app/platform project (`apps/Honua.Mobile.App`). Android targets need a configured
+- **.NET MAUI** `11.0.20` — app/platform project (`apps/Honua.Mobile.App`). Android targets need a configured
   Android SDK; iOS targets need macOS + Xcode.
 - **Honua .NET SDK** (`Honua.Sdk.*`) uses the version pinned in
   `Directory.Build.props` and restores from nuget.org.
