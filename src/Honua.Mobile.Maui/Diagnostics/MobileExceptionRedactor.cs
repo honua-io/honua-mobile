@@ -38,25 +38,36 @@ public static partial class MobileExceptionRedactor
             return value;
         }
 
-        var redacted = UrlUserInfoRegex().Replace(value, "${scheme}[redacted]@");
-        redacted = AuthorizationHeaderRegex().Replace(redacted, static match =>
+        string redacted;
+        try
         {
-            var prefix = match.Groups["prefix"].Value;
-            var valQuote = match.Groups["valQuote"].Value;
-            var scheme = match.Groups["scheme"].Value;
-            return string.IsNullOrEmpty(scheme)
-                ? $"{prefix}{valQuote}[redacted]{valQuote}"
-                : $"{prefix}{valQuote}{scheme} [redacted]{valQuote}";
-        });
-        redacted = BearerOrBasicRegex().Replace(redacted, "${scheme} [redacted]");
-        redacted = CookieHeaderRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
-        redacted = SensitiveKeyValueRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
-        redacted = SensitiveQueryStringRegex().Replace(redacted, "${prefix}[redacted]");
-        redacted = BareJwtRegex().Replace(redacted, RedactedValue);
+            redacted = UrlUserInfoRegex().Replace(value, "${scheme}[redacted]@");
+            redacted = AuthorizationHeaderRegex().Replace(redacted, static match =>
+            {
+                var prefix = match.Groups["prefix"].Value;
+                var valQuote = match.Groups["valQuote"].Value;
+                var scheme = match.Groups["scheme"].Value;
+                return string.IsNullOrEmpty(scheme)
+                    ? $"{prefix}{valQuote}[redacted]{valQuote}"
+                    : $"{prefix}{valQuote}{scheme} [redacted]{valQuote}";
+            });
+            redacted = BearerOrBasicRegex().Replace(redacted, "${scheme} [redacted]");
+            redacted = CookieHeaderRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
+            redacted = SensitiveKeyValueRegex().Replace(redacted, "${keyQuote}${key}${keyQuote}${sep}${quote}[redacted]${quote}");
+            redacted = SensitiveQueryStringRegex().Replace(redacted, "${prefix}[redacted]");
+            redacted = BareJwtRegex().Replace(redacted, RedactedValue);
 
-        if (!options.IncludePreciseLocation)
+            if (!options.IncludePreciseLocation)
+            {
+                redacted = PreciseLocationTextRegex().Replace(
+                    redacted,
+                    "${keyQuote}${key}${keyQuote}${sep}${valQuote}[redacted]${valQuote}");
+            }
+        }
+        catch (RegexMatchTimeoutException)
         {
-            redacted = PreciseLocationTextRegex().Replace(redacted, "${key}=[redacted]");
+            // Fail closed so a pathological payload cannot leak unredacted text or crash diagnostics.
+            return Truncate(RedactedValue, maxLength);
         }
 
         return Truncate(redacted, maxLength);
@@ -140,7 +151,17 @@ public static partial class MobileExceptionRedactor
 
     private static string? Truncate(string? value, int? maxLength)
     {
-        if (string.IsNullOrEmpty(value) || maxLength is null || value.Length <= maxLength.Value)
+        if (string.IsNullOrEmpty(value) || maxLength is null)
+        {
+            return value;
+        }
+
+        if (maxLength.Value <= 0)
+        {
+            return string.Empty;
+        }
+
+        if (value.Length <= maxLength.Value)
         {
             return value;
         }
@@ -199,7 +220,7 @@ public static partial class MobileExceptionRedactor
         return new string(key.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
     }
 
-    [GeneratedRegex(@"(?<scheme>https?://)(?<userinfo>[^/?#\s@]+@)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<scheme>[a-z][a-z0-9+.-]*://)(?<userinfo>[^/?#\s@]+@)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex UrlUserInfoRegex();
 
     [GeneratedRegex(@"(?<prefix>(?<keyQuote>[""']?)\bauthorization\b\k<keyQuote>\s*[:=]\s*)(?:(?<valQuote>[""'])(?:(?<scheme>bearer|basic)\s+)?[^""']*\k<valQuote>|(?:(?<scheme>bearer|basic)\s+)?[A-Za-z0-9._~+/=-]+)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
@@ -220,6 +241,6 @@ public static partial class MobileExceptionRedactor
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*", RegexOptions.None, matchTimeoutMilliseconds: 250)]
     private static partial Regex BareJwtRegex();
 
-    [GeneratedRegex(@"\b(?<key>lat(?:itude)?|lon(?:gitude)?|lng)\s*[:=]\s*-?\d{1,3}(?:\.\d+)?\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<keyQuote>[""']?)\b(?<key>lat(?:itude)?|lon(?:gitude)?|lng)\b\k<keyQuote>(?<sep>\s*[:=]\s*)(?<valQuote>[""']?)[+-]?\d{1,3}(?:\.\d+)?\k<valQuote>(?!\d)", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
     private static partial Regex PreciseLocationTextRegex();
 }

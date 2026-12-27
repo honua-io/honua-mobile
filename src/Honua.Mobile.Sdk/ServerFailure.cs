@@ -138,7 +138,7 @@ internal static class ServerFailure
         }
     }
 
-    private static async Task<string> ReadBoundedBodyAsync(HttpContent content, CancellationToken ct)
+    internal static async Task<string> ReadBoundedBodyAsync(HttpContent content, CancellationToken ct)
     {
         await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var reader = new StreamReader(stream, ResolveEncoding(content), detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);

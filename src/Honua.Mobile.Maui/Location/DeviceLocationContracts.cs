@@ -127,22 +127,27 @@ public sealed record HonuaDeviceLocation
     /// <summary>More details from the provider.</summary>
     public IReadOnlyDictionary<string, object?> Metadata { get; init; } = new Dictionary<string, object?>();
 
-    /// <summary>Throws when the accuracy, speed or heading is out of range.</summary>
+    /// <summary>Throws when the accuracy, altitude, speed or heading is out of range or non-finite.</summary>
     public void Validate()
     {
-        if (AccuracyMeters is < 0)
+        if (AccuracyMeters is { } accuracy && (!double.IsFinite(accuracy) || accuracy < 0))
         {
-            throw new ArgumentOutOfRangeException(nameof(AccuracyMeters), "Location accuracy must be non-negative.");
+            throw new ArgumentOutOfRangeException(nameof(AccuracyMeters), "Location accuracy must be finite and non-negative.");
         }
 
-        if (SpeedMetersPerSecond is < 0)
+        if (AltitudeMeters is { } altitude && !double.IsFinite(altitude))
         {
-            throw new ArgumentOutOfRangeException(nameof(SpeedMetersPerSecond), "Location speed must be non-negative.");
+            throw new ArgumentOutOfRangeException(nameof(AltitudeMeters), "Location altitude must be finite.");
         }
 
-        if (HeadingDegrees is < 0 or >= 360)
+        if (SpeedMetersPerSecond is { } speed && (!double.IsFinite(speed) || speed < 0))
         {
-            throw new ArgumentOutOfRangeException(nameof(HeadingDegrees), "Location heading must be in [0, 360).");
+            throw new ArgumentOutOfRangeException(nameof(SpeedMetersPerSecond), "Location speed must be finite and non-negative.");
+        }
+
+        if (HeadingDegrees is { } heading && (!double.IsFinite(heading) || heading is < 0 or >= 360))
+        {
+            throw new ArgumentOutOfRangeException(nameof(HeadingDegrees), "Location heading must be finite and in [0, 360).");
         }
     }
 }
@@ -213,9 +218,9 @@ public sealed record HonuaBackgroundLocationOptions
             throw new ArgumentOutOfRangeException(nameof(MinimumInterval), "Background location interval must be positive.");
         }
 
-        if (MinimumDistanceMeters < 0)
+        if (!double.IsFinite(MinimumDistanceMeters) || MinimumDistanceMeters < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(MinimumDistanceMeters), "Background location distance must be non-negative.");
+            throw new ArgumentOutOfRangeException(nameof(MinimumDistanceMeters), "Background location distance must be finite and non-negative.");
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(Purpose);

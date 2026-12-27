@@ -101,6 +101,11 @@ public static class SensorAggregator
                     $"Cannot aggregate incompatible sensor units '{reading.Unit}' and '{targetUnit}'.");
             }
 
+            if (!double.IsFinite(converted))
+            {
+                continue;
+            }
+
             count++;
             sum += converted;
             min = Math.Min(min, converted);
@@ -110,6 +115,11 @@ public static class SensorAggregator
             {
                 quality = reading.Quality;
             }
+        }
+
+        if (count == 0)
+        {
+            return null;
         }
 
         var value = aggregation switch

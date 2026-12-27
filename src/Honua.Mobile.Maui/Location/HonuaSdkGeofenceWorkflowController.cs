@@ -312,15 +312,23 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         HonuaLocationLifecycleEvent lifecycleEvent,
         CancellationToken ct = default)
     {
-        await _lifecycle.HandleLifecycleEventAsync(lifecycleEvent, ct).ConfigureAwait(false);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _lifecycle.HandleLifecycleEventAsync(lifecycleEvent, ct).ConfigureAwait(false);
 
-        if (lifecycleEvent is HonuaLocationLifecycleEvent.Suspended or HonuaLocationLifecycleEvent.Shutdown)
-        {
-            SetMonitoredRegions(null);
+            if (lifecycleEvent is HonuaLocationLifecycleEvent.Suspended or HonuaLocationLifecycleEvent.Shutdown)
+            {
+                SetMonitoredRegions(null);
+            }
+            else
+            {
+                ApplyRuntimeStateToFollowing();
+            }
         }
-        else
+        finally
         {
-            ApplyRuntimeStateToFollowing();
+            _gate.Release();
         }
     }
 
@@ -399,6 +407,7 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         HonuaGeofenceTransition transition,
         CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(transition);
         transition.Validate();
 
@@ -520,6 +529,10 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
         catch (OperationCanceledException) when (_disposeToken.IsCancellationRequested)
         {
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to locate and deliver geofence transition for region {RegionId}.", transition.RegionId);
+        }
     }
 
     /// <summary>
@@ -613,9 +626,9 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
             monitored.FollowCancellation is null &&
             monitored.NearbyRegionIds.Count > 0)
         {
-            monitored.FollowCancellation = new CancellationTokenSource();
-            var ct = monitored.FollowCancellation.Token;
-            _ = Task.Run(() => CheckPositionsAsync(monitored, ct), CancellationToken.None);
+            var followCts = new CancellationTokenSource();
+            monitored.FollowCancellation = followCts;
+            monitored.FollowTask = Task.Run(() => CheckPositionsAsync(monitored, followCts.Token), CancellationToken.None);
         }
     }
 
@@ -931,6 +944,8 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         public CancellationTokenSource? FollowCancellation { get; set; }
 
+        public Task? FollowTask { get; set; }
+
         public void StopFollowing(string regionId)
         {
             NearbyRegionIds.Remove(regionId);
@@ -942,8 +957,40 @@ public sealed class HonuaSdkGeofenceWorkflowController : IDisposable, IAsyncDisp
 
         public void PauseFollowing()
         {
-            _ = FollowCancellation?.CancelAsync();
+            var cts = FollowCancellation;
+            var followTask = FollowTask;
             FollowCancellation = null;
+            FollowTask = null;
+            if (cts is not null)
+            {
+                _ = CancelAndDisposeFollowingAsync(cts, followTask);
+            }
+        }
+
+        private static async Task CancelAndDisposeFollowingAsync(CancellationTokenSource cts, Task? followTask)
+        {
+            try
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (followTask is not null)
+                {
+                    try
+                    {
+                        await followTask.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                cts.Dispose();
+            }
         }
     }
 }

@@ -1,9 +1,11 @@
 // Copyright (c) Honua, Inc. and contributors.
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
+using System.Globalization;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace Honua.Mobile.Sdk.Security;
 
@@ -22,6 +24,7 @@ namespace Honua.Mobile.Sdk.Security;
 public static class HonuaCertificatePinning
 {
     private const string Sha256Prefix = "sha256/";
+    private static readonly IdnMapping Idn = new();
 
     /// <summary>
     /// Default connection lifetime applied by <see cref="CreatePinnedSocketsHttpHandler(HonuaMobileClientOptions)"/> so
@@ -226,7 +229,7 @@ public static class HonuaCertificatePinning
         ArgumentNullException.ThrowIfNull(options);
         return CreatePinnedSocketsHttpHandler(
             options.CertificatePins,
-            [.. HonuaMobileClient.GetHonuaOrigins(options).Select(origin => origin.Host)]);
+            [.. HonuaMobileClient.GetHonuaOrigins(options).Select(origin => origin.IdnHost)]);
     }
 
     internal static bool IsTrustedForHost(
@@ -302,7 +305,24 @@ public static class HonuaCertificatePinning
             trimmed = trimmed[1..^1];
         }
 
-        return trimmed.Length == 0 ? null : trimmed;
+        if (trimmed.Length == 0)
+        {
+            return null;
+        }
+
+        if (!Ascii.IsValid(trimmed))
+        {
+            try
+            {
+                trimmed = Idn.GetAscii(trimmed);
+            }
+            catch (ArgumentException)
+            {
+                // Preserve non-IDN strings verbatim if IdnMapping rejects them.
+            }
+        }
+
+        return trimmed;
     }
 
     private static bool IsTrustedNormalized(

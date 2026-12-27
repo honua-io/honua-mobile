@@ -294,7 +294,17 @@ public sealed class HonuaNativeMapDisplayController
         })
         {
             var (longitude, latitude) = transform.Transform(x, y);
+            if (!double.IsFinite(longitude) || !double.IsFinite(latitude))
+            {
+                return null;
+            }
+
             envelope.ExpandToInclude(longitude, latitude);
+        }
+
+        if (envelope.IsNull)
+        {
+            return null;
         }
 
         return new FeatureBoundingBox

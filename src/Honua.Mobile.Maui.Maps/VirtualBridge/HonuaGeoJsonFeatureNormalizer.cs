@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See the LICENSE file in the repository root.
 
 using System.Buffers;
+using System.Globalization;
 using System.Text.Json;
 using Honua.Sdk.Geometry;
 using NetTopologySuite.Geometries;
@@ -214,12 +215,18 @@ public sealed class HonuaGeoJsonFeatureNormalizer
     {
         if (element.TryGetProperty("spatialReference", out var srElement) && srElement.ValueKind == JsonValueKind.Object)
         {
-            if (srElement.TryGetProperty("latestWkid", out var latestWkidProp) && latestWkidProp.TryGetInt32(out var latestWkid))
+            if (srElement.TryGetProperty("latestWkid", out var latestWkidProp) &&
+                latestWkidProp.ValueKind == JsonValueKind.Number &&
+                latestWkidProp.TryGetInt32(out var latestWkid) &&
+                latestWkid > 0)
             {
                 return HonuaSpatialReference.FromWkid(latestWkid);
             }
 
-            if (srElement.TryGetProperty("wkid", out var wkidProp) && wkidProp.TryGetInt32(out var wkid))
+            if (srElement.TryGetProperty("wkid", out var wkidProp) &&
+                wkidProp.ValueKind == JsonValueKind.Number &&
+                wkidProp.TryGetInt32(out var wkid) &&
+                wkid > 0)
             {
                 return HonuaSpatialReference.FromWkid(wkid);
             }
@@ -268,9 +275,9 @@ public sealed class HonuaGeoJsonFeatureNormalizer
             return HonuaSpatialReference.Wgs84;
         }
 
-        if (int.TryParse(trimmed, out var rawWkid))
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rawWkid))
         {
-            return HonuaSpatialReference.FromWkid(rawWkid);
+            return rawWkid > 0 ? HonuaSpatialReference.FromWkid(rawWkid) : null;
         }
 
         return HonuaSpatialReference.TryParse(trimmed, out var parsed) ? parsed : null;

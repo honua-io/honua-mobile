@@ -216,7 +216,7 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
 
             if (!response.IsSuccessStatusCode)
             {
-                var raw = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var raw = await ServerFailure.ReadBoundedBodyAsync(response.Content, ct).ConfigureAwait(false);
                 throw HonuaAuthProblemDetails.CreateRefreshException(response.StatusCode, response.ReasonPhrase, raw);
             }
 
@@ -329,6 +329,11 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
         HonuaAuthToken current,
         DateTimeOffset nowUtc)
     {
+        if (payload.ValueKind != JsonValueKind.Object)
+        {
+            throw new HonuaMobileAuthException("Honua auth token refresh returned a non-object JSON payload.");
+        }
+
         var accessToken = ReadString(payload, "accessToken", "access_token")
             ?? throw new HonuaMobileAuthException("Honua auth token refresh returned no access token.");
         var refreshToken = ReadString(payload, "refreshToken", "refresh_token") ?? current.RefreshToken;
@@ -349,7 +354,10 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
             if (payload.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
             {
                 var text = value.GetString();
-                return string.IsNullOrWhiteSpace(text) ? null : text;
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    return text;
+                }
             }
         }
 
@@ -364,15 +372,40 @@ public sealed class RefreshingAuthTokenProvider : IAuthTokenProvider, IDisposabl
             return parsed.ToUniversalTime();
         }
 
-        if (payload.TryGetProperty("expiresIn", out var expiresIn) || payload.TryGetProperty("expires_in", out expiresIn))
+        if (TryReadInt64Property(payload, out var seconds, "expiresIn", "expires_in"))
         {
-            if (expiresIn.TryGetInt64(out var seconds))
+            var minSeconds = (long)(DateTimeOffset.MinValue - nowUtc).TotalSeconds;
+            var maxSeconds = (long)(DateTimeOffset.MaxValue - nowUtc).TotalSeconds;
+            if (seconds <= minSeconds)
             {
-                return nowUtc.AddSeconds(seconds);
+                return DateTimeOffset.MinValue;
             }
+
+            if (seconds >= maxSeconds)
+            {
+                return DateTimeOffset.MaxValue;
+            }
+
+            return nowUtc.AddSeconds(seconds);
         }
 
         return null;
+    }
+
+    private static bool TryReadInt64Property(JsonElement payload, out long value, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (payload.TryGetProperty(name, out var element) &&
+                element.ValueKind == JsonValueKind.Number &&
+                element.TryGetInt64(out value))
+            {
+                return true;
+            }
+        }
+
+        value = 0;
+        return false;
     }
 
     private Uri ResolveRefreshEndpoint(Uri refreshEndpoint)

@@ -20,6 +20,7 @@ internal sealed class GeofenceRegionEvaluator
     private static readonly Coordinate LocalCenter = new(0, 0);
 
     private readonly AffineTransformation _toLocalMeters;
+    private readonly double _centerLongitude;
     private readonly HonuaGeofenceEvaluator _evaluator;
     private readonly HonuaGeofenceEvaluationState _state = new();
     private readonly Coordinate _beyondWakeRegion;
@@ -27,6 +28,7 @@ internal sealed class GeofenceRegionEvaluator
     public GeofenceRegionEvaluator(HonuaSdkGeofenceRegionBinding binding, HonuaGeofenceRegion wakeRegion)
     {
         Binding = binding;
+        _centerLongitude = wakeRegion.Center.Longitude;
         _toLocalMeters = CreateLocalMetersTransformation(wakeRegion.Center);
         _beyondWakeRegion = new Coordinate(0, 2 * wakeRegion.RadiusMeters);
         _evaluator = new HonuaGeofenceEvaluator(
@@ -63,7 +65,15 @@ internal sealed class GeofenceRegionEvaluator
         => ToLocalMeters(position).Distance(LocalCenter) >= _beyondWakeRegion.Distance(LocalCenter);
 
     private Coordinate ToLocalMeters(HonuaMapCoordinate position)
-        => _toLocalMeters.Transform(new Coordinate(position.Longitude, position.Latitude), new Coordinate());
+    {
+        var deltaLon = position.Longitude - _centerLongitude;
+        if (deltaLon > 180d || deltaLon < -180d)
+        {
+            deltaLon -= 360d * Math.Round(deltaLon / 360d);
+        }
+
+        return _toLocalMeters.Transform(new Coordinate(_centerLongitude + deltaLon, position.Latitude), new Coordinate());
+    }
 
     private HonuaGeofenceEvaluation EvaluateLocal(Coordinate position)
         => _evaluator.Evaluate(new HonuaGeofencePosition { Location = LocalPlane.CreatePoint(position) }, _state)[0];

@@ -357,6 +357,18 @@ public static class FieldLocationMetadataMapper
         ArgumentNullException.ThrowIfNull(point);
         ArgumentNullException.ThrowIfNull(evidence);
 
+        if (!double.IsFinite(point.Latitude) ||
+            !double.IsFinite(point.Longitude) ||
+            !double.IsFinite(evidence.Latitude) ||
+            !double.IsFinite(evidence.Longitude) ||
+            !double.IsFinite(coordinateTolerance) ||
+            coordinateTolerance < 0 ||
+            !double.IsFinite(accuracyTolerance) ||
+            accuracyTolerance < 0)
+        {
+            return false;
+        }
+
         if (Math.Abs(point.Latitude - evidence.Latitude) > coordinateTolerance ||
             Math.Abs(point.Longitude - evidence.Longitude) > coordinateTolerance)
         {
@@ -460,6 +472,11 @@ public static class FieldLocationMetadataMapper
         if (!left.HasValue || !right.HasValue)
         {
             return left.HasValue == right.HasValue;
+        }
+
+        if (!double.IsFinite(left.Value) || !double.IsFinite(right.Value))
+        {
+            return false;
         }
 
         return Math.Abs(left.Value - right.Value) <= tolerance;
